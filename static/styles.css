@@ -346,7 +346,7 @@ button { cursor: pointer; }
 .typing i:nth-child(3) { animation-delay: .3s; }
 
 /* ---------- 输入区 ---------- */
-.composer-wrap { padding: 16px 34px 22px; background: linear-gradient(transparent, #fff 20%); flex: none; }
+.composer-wrap { padding: 16px 34px 22px; background: linear-gradient(transparent, #fff 20%); flex: none; user-select: none; }
 
 .composer {
   border: 1px solid #dfe2e9;
@@ -368,6 +368,7 @@ button { cursor: pointer; }
   max-height: 130px;
   color: var(--ink);
   background: transparent;
+  user-select: text;
 }
 
 .composer textarea::placeholder { color: #a4a9b2; }

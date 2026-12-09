@@ -101,6 +101,19 @@ class ApiTestCase(unittest.TestCase):
             self.assertIn("/api/tasks", js.text)
             self.assertIn("EventSource", js.text)
 
+    def test_composer_blank_area_focuses_textarea(self):
+        """点击输入框周边空白必须回到 textarea，避免产生不可输入的 DOM 长光标。"""
+        with self.make_client(ScriptedModel()) as client:
+            js = client.get("/static/app.js").text
+            css = client.get("/static/styles.css").text
+            self.assertIn('composerWrap.addEventListener("mousedown"', js)
+            self.assertIn("event.preventDefault();", js)
+            self.assertIn("clearDocumentSelection", js)
+            self.assertIn("focusInputIfIdle", js)
+            self.assertIn('inputEl.addEventListener("focus", clearDocumentSelection)', js)
+            self.assertRegex(css, r"\.composer-wrap\s*\{[^}]*user-select:\s*none")
+            self.assertRegex(css, r"\.composer textarea\s*\{[^}]*user-select:\s*text")
+
     def test_submit_task_completes_with_tool_loop(self):
         model = ScriptedModel(
             [

@@ -4,6 +4,7 @@
   const $ = (id) => document.getElementById(id);
   const messagesEl = $("messages");
   const inputEl = $("input");
+  const composerWrap = document.querySelector(".composer-wrap");
   const sendBtn = $("send");
   const stopBtn = $("stop");
   const workspaceInput = $("workspace");
@@ -101,6 +102,18 @@
     return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 180;
   }
 
+  function clearDocumentSelection() {
+    const selection = window.getSelection();
+    if (selection && selection.rangeCount) selection.removeAllRanges();
+  }
+
+  function focusInputIfIdle() {
+    if (inputEl.disabled) return;
+    const selection = window.getSelection();
+    if (selection && !selection.isCollapsed) return;
+    inputEl.focus({ preventScroll: true });
+  }
+
   function scrollBottom(wasNearBottom = true) {
     if (wasNearBottom) messagesEl.scrollTop = messagesEl.scrollHeight;
   }
@@ -189,6 +202,7 @@
     messagesEl.querySelectorAll(".suggestion").forEach((button) => {
       button.addEventListener("click", () => {
         inputEl.value = button.dataset.prompt || "";
+        clearDocumentSelection();
         inputEl.focus();
         autoSize();
       });
@@ -522,7 +536,7 @@
     submitting = false;
     sendBtn.textContent = "发送";
     closeEvents();
-    if (status === "completed") inputEl.focus();
+    focusInputIfIdle();
   }
 
   async function readJson(response) {
@@ -642,7 +656,10 @@
       applyWorkspace({});
       addNotice("failed", `无法获取本地服务状态：${err.message}`);
     }
-    if (window.matchMedia("(min-width: 761px)").matches) inputEl.focus();
+    if (window.matchMedia("(min-width: 761px)").matches) {
+      clearDocumentSelection();
+      inputEl.focus({ preventScroll: true });
+    }
   }
 
   async function submitTask() {
@@ -756,6 +773,22 @@
       localStorage.setItem(WS_KEY, workspaceInput.value.trim());
       updateDirDetail();
     });
+    composerWrap.addEventListener("mousedown", (event) => {
+      if (event.button !== 0) return;
+      const target = event.target;
+      if (
+        target instanceof Element &&
+        target.closest("textarea, input, button, a, select, [contenteditable='true']")
+      ) {
+        return;
+      }
+      // 点击输入区周边空白时，避免浏览器在普通元素上生成 DOM 文本光标（长光标），
+      // 直接把焦点交还给输入框。
+      event.preventDefault();
+      clearDocumentSelection();
+      if (!inputEl.disabled) inputEl.focus({ preventScroll: true });
+    });
+    inputEl.addEventListener("focus", clearDocumentSelection);
     inputEl.addEventListener("input", autoSize);
     inputEl.addEventListener("keydown", (event) => {
       if (event.isComposing || event.keyCode === 229) return;
