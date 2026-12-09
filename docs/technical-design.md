@@ -237,13 +237,15 @@ MVP 不实现命令审批 UI 和完整权限系统，但必须保留以下基础
 - 默认绑定 `127.0.0.1`，不直接暴露到局域网或公网。
 - 文件读写与目录枚举限制在当前工作目录内。
 - 命令默认在当前工作目录执行，禁止交互式命令。
-- 模型密钥只通过环境变量配置。
+- 模型密钥通过环境变量或本地 `.env` 配置；`.env` 加入 `.gitignore`，不提交到仓库。
 - 日志不记录密钥、完整敏感文件内容或无边界命令输出。
 - 对请求体、工具参数、输出长度和命令超时设置明确上限。
 
 这些限制用于减少误操作，不等同于完整沙箱。后续需要执行不可信任务时，应引入独立的权限和隔离方案。
 
 ## 11. 配置项
+
+配置优先从真实环境变量读取，缺失时回退到项目根目录的 `.env`；密钥不提供默认值。
 
 | 环境变量 | 说明 | 是否必需 |
 |---|---|---|
@@ -285,7 +287,8 @@ python -m venv .venv
 .venv/Scripts/pip install -r requirements.txt        # Windows
 # source .venv/bin/activate && pip install -r requirements.txt  # macOS / Linux
 
-# 配置模型（密钥只放在环境变量中）
+# 方式一：复制 .env.example 为 .env 并填写 DEEPSEEK_API_KEY
+# 方式二：直接设置环境变量（优先级更高）
 export DEEPSEEK_API_KEY="..."
 export DEEPSEEK_BASE_URL="https://api.deepseek.com/v1"
 export DEEPSEEK_MODEL="deepseek-chat"

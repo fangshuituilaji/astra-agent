@@ -29,9 +29,9 @@ python -m venv .venv
 
 ## 配置
 
-密钥只通过环境变量读取，不写入代码、文档或前端。
+密钥通过环境变量或项目根目录的 `.env` 读取，优先使用真实环境变量。`.env` 已被 `.gitignore` 忽略，不会提交到仓库，也不会进入前端。
 
-| 环境变量 | 说明 | 必需 |
+| 配置项 | 说明 | 必需 |
 |---|---|---|
 | `DEEPSEEK_API_KEY` | DeepSeek API 密钥 | 是 |
 | `DEEPSEEK_BASE_URL` | OpenAI 兼容接口地址，例如 `https://api.deepseek.com/v1` | 是 |
@@ -39,7 +39,21 @@ python -m venv .venv
 | `MYAGENT_HOST` | 监听地址，默认 `127.0.0.1` | 否 |
 | `MYAGENT_PORT` | 监听端口，默认 `8000` | 否 |
 
-PowerShell 示例：
+推荐使用 `.env`：
+
+```bash
+cp .env.example .env          # Windows: Copy-Item .env.example .env
+```
+
+然后编辑 `.env`，把第一行的 Key 替换成真实值：
+
+```dotenv
+DEEPSEEK_API_KEY=sk-你的密钥
+DEEPSEEK_BASE_URL=https://api.deepseek.com/v1
+DEEPSEEK_MODEL=deepseek-chat
+```
+
+也可以直接使用系统环境变量（优先级更高）。PowerShell 示例：
 
 ```powershell
 $env:DEEPSEEK_API_KEY="sk-..."
@@ -59,7 +73,7 @@ export DEEPSEEK_MODEL="deepseek-chat"
 
 打开 <http://127.0.0.1:8000/>，在顶部填写一个已存在的工作目录绝对路径，然后提交任务。
 
-未配置模型时服务仍可启动，但任务提交会返回可读的配置缺失提示。
+`.env` 加载逻辑是项目内置的，不需要额外安装 `python-dotenv`。未配置模型时服务仍可启动，但任务提交会返回可读的配置缺失提示。
 
 ## 使用说明
 
