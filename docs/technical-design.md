@@ -9,7 +9,7 @@
 ```text
 用户提交任务
   → 流式调用 DeepSeek
-  → 实时展示思考，并按 500 字分段生成摘要
+  → 内部累积思考，并按 500 字分段流式生成摘要
   → 模型请求工具
   → 本地执行工具
   → 将结果回传模型
@@ -56,7 +56,7 @@ FastAPI
 - **Agent Runner**：维护当前会话上下文，执行模型与工具之间的循环。
 - **思考摘要器**：累积流式思考内容，按 500 字分块触发摘要，管理并发、超时与降级。
 - **Tool Registry**：保存工具定义，负责参数校验、路径检查和调用分发。
-- **模型适配层**：封装 DeepSeek 流式请求，统一思考增量、回复、工具调用和异常格式。
+- **模型适配层**：封装 DeepSeek 流式请求，统一流式思考、回复、工具调用和异常格式。
 
 ## 4. 项目结构
 
@@ -110,7 +110,7 @@ MVP 仅保留当前进程内的当前会话。新建任务时清空消息区和�
 ### 5.2 执行步骤
 
 1. 将系统提示词、会话记录和用户任务以流式方式发送给 DeepSeek。
-2. 流式读取 `reasoning_content` 增量，按批次推送思考事件，并按 500 字分段触发摘要。
+2. 流式读取 `reasoning_content` 增量，在服务端累积并按 500 字分段触发摘要；思考原文不推送增量，摘要完成后按段推送。
 3. 流式读取 `content` 与 `tool_calls` 增量，在本地聚合为完整回复。
 4. 如果模型返回最终文本，推送消息并将任务标记为已完成。
 5. 如果模型返回工具调用，逐个解析并校验参数。
@@ -142,11 +142,13 @@ MVP 不设置自动最大调用轮数，但用户始终可以手动停止任务�
 - 分段严格按字符数切分、互不重叠；中文按 Python 字符计数，不按字节。
 - 2000 字思考产生 4 段摘要；2020 字思考仍为 4 段，最后 20 字不触发摘要。
 
-#### 流式展示节流
+#### 展示策略
 
-- 思考增量不逐 token 推送 SSE，按累计约 100 字或 100ms 批量推送，避免事件数量失控。
-- 首次收到思考增量时推送 `model.thinking.started`，后续推送 `model.thinking.delta`，本轮思考结束时推送 `model.thinking.finished`。
-- 正式回复仍聚合完成后一次性推送 `model.message`，不逐字展示，避免与思考流式叠加造成界面抖动。
+- 模型请求保持流式接收，但思考原文只在服务端累积，不向前端推送增量。
+- 首次收到思考增量时推送 `model.thinking.started`，前端创建“思考中”占位卡片。
+- 每段摘要完成时推送 `model.thinking.summary`；前端按 `chunk_index` 追加，形成流式摘要。
+- 本轮思考结束时推送 `model.thinking.finished`，携带完整思考原文；前端一次性填入折叠区并收尾。
+- 正式回复仍聚合完成后一次性推送 `model.message`，不逐字展示。
 
 #### 摘要请求
 
@@ -260,10 +262,9 @@ MVP 同一时间只运行一个任务。已有任务运行时，新的提交请�
 | 事件类型 | 触发时机 |
 |---|---|
 | `task.state` | 任务状态变化 |
-| `model.thinking.started` | 本轮首次收到思考增量 |
-| `model.thinking.delta` | 思考增量批次到达 |
+| `model.thinking.started` | 本轮首次收到思考增量，创建占位卡片 |
 | `model.thinking.summary` | 某一段思考摘要完成或失败 |
-| `model.thinking.finished` | 本轮思考结束 |
+| `model.thinking.finished` | 本轮思考结束，携带完整原文 |
 | `model.message` | 模型产生可展示的正式文本 |
 | `tool.started` | 工具开始执行 |
 | `tool.finished` | 工具执行结束 |
@@ -275,12 +276,11 @@ MVP 同一时间只运行一个任务。已有任务运行时，新的提交请�
 
 ```json
 {"thinking_id": "t-1", "length": 0}
-{"thinking_id": "t-1", "delta": "增量思考文本", "length": 120}
 {"thinking_id": "t-1", "chunk_index": 0, "total_chunks": 4, "summary": "第一段摘要", "status": "ready"}
 {"thinking_id": "t-1", "content": "完整思考内容", "length": 2000, "total_chunks": 4, "summary_status": "completed"}
 ```
 
-前端按事件类型更新思考卡片、摘要段落、工具卡片、运行状态和耗时。思考增量用于流式渲染原文，摘要事件按 `chunk_index` 追加；长输出由后端截断或限流后再发送，避免阻塞界面。
+前端按事件类型更新思考卡片、摘要段落、工具卡片、运行状态和耗时。思考原文只在 `model.thinking.finished` 中一次性下发，摘要按 `chunk_index` 流式追加；长输出由后端截断或限流后再发送，避免阻塞界面。
 
 ## 8. 执行控制
 
@@ -323,7 +323,7 @@ pending → running → completed
 
 前端只通过 API 与后端通信，不直接调用模型或执行本地命令。提交任务后使用 `EventSource` 订阅事件，任务结束后关闭连接。停止按钮调用停止接口，不直接修改前端状态作为最终依据。
 
-思考卡片按 `thinking_id` 建立映射，收到 `model.thinking.started` 时创建卡片，收到 `model.thinking.delta` 时追加原文，收到 `model.thinking.summary` 时按 `chunk_index` 填充摘要段落，收到 `model.thinking.finished` 时收尾。思考原文默认折叠，摘要区保持可见；滚动遵循现有“接近底部才自动跟随”的策略，避免打断用户阅读。
+思考卡片按 `thinking_id` 建立映射，收到 `model.thinking.started` 时创建占位卡片，收到 `model.thinking.summary` 时按 `chunk_index` 追加摘要段落，收到 `model.thinking.finished` 时一次性填入完整原文并收尾。思考原文默认折叠，摘要区保持可见；滚动遵循现有“接近底部才自动跟随”的策略，避免打断用户阅读。
 
 ## 10. 安全边界
 
@@ -383,11 +383,11 @@ MVP 不实现 Token/费用统计、长期记忆、上下文压缩、任务恢复
 6. 长输出被截断，界面保持可操作。
 7. 当前会话和任务状态在页面刷新前持续可见。
 8. API 密钥不出现在前端、响应或日志中。
-9. 模型返回思考内容时，界面流式展示思考卡片，2000 字思考按 500 字分段生成 4 段摘要并拼接成一段话。
+9. 模型返回思考内容时，界面按段流式展示思考摘要，2000 字思考生成 4 段摘要并拼接成一段话；思考结束后可展开完整原文。
 10. 思考不足 50 字时不触发摘要；最后一段不足 50 字时忽略该段。
 11. 思考原文可展开查看，摘要失败不影响任务完成和原文展示。
 12. 带工具的多轮请求正确回传 `reasoning_content`，切换模型后不出现 400 错误。
-13. 思考流式展示与摘要生成过程中，用户停止任务能够立即中断并取消未完成摘要。
+13. 思考累积与摘要生成过程中，用户停止任务能够立即中断并取消未完成摘要。
 
 ## 14. 本地运行与验证
 
@@ -407,4 +407,4 @@ export DEEPSEEK_MODEL="deepseek-flash"
 
 打开 `http://127.0.0.1:8000/`，填写工作目录后提交任务。自动化测试使用 `python -m unittest discover -s tests -v` 运行；浏览器端到端验证可使用 `tests/support/fake_openai_server.py` 启动本地假模型，避免消耗真实 API 配额，具体步骤见 README。
 
-假模型服务需同时支持两类请求：`stream=true` 时按 OpenAI SSE 格式返回 `reasoning_content`、`content` 和 `tool_calls` 增量；摘要请求（system prompt 含“思考摘要器”）返回普通 JSON 短摘要。浏览器验证至少覆盖：长思考分段摘要、短思考不摘要、原文展开、刷新后思考与摘要恢复、思考过程中停止任务。
+假模型服务需同时支持两类请求：`stream=true` 时按 OpenAI SSE 格式返回 `reasoning_content`、`content` 和 `tool_calls` 增量；摘要请求（system prompt 含“思考摘要器”）返回普通 JSON 短摘要。浏览器验证至少覆盖：思考期间摘要逐段出现、思考结束后原文展开、短思考不摘要、刷新后思考与摘要恢复、思考过程中停止任务。
