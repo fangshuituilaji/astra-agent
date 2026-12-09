@@ -264,6 +264,36 @@ button { cursor: pointer; }
   animation: appear .25s ease;
 }
 
+/* 用户消息右对齐气泡，Agent 回复左对齐、不带头像。 */
+.message.user {
+  justify-content: flex-end;
+  margin-bottom: 22px;
+}
+
+.message.user .avatar,
+.message.user .meta {
+  display: none;
+}
+
+.message.user .content {
+  flex: 0 1 auto;
+  max-width: 76%;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.message.user .text {
+  background: #eceef2;
+  color: #2f3540;
+  border-radius: 16px 16px 4px 16px;
+  padding: 10px 14px;
+  line-height: 1.65;
+}
+
+.message.agent .avatar {
+  display: none;
+}
+
 .avatar {
   width: 30px;
   height: 30px;
@@ -305,15 +335,24 @@ button { cursor: pointer; }
 
 /* ---------- 工具卡片 ---------- */
 .tool {
-  background: #fafbfc;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  margin: 12px 0;
+  background: #fbfcfd;
+  border: 1px solid #eef0f4;
+  border-radius: 9px;
+  margin: 6px 0;
   overflow: hidden;
 }
 
-.tool-head { display: flex; align-items: center; gap: 9px; padding: 11px 13px; font-size: 12px; }
-.tool-icon { width: 23px; height: 23px; display: grid; place-items: center; background: #edf0f6; border-radius: 6px; color: #626d80; }
+.tool-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 11px;
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+.tool-head:hover { background: #f4f6f9; }
+.tool-icon { width: 20px; height: 20px; display: grid; place-items: center; background: transparent; color: #626d80; }
 .tool-icon svg { width: 13px; height: 13px; }
 .tool-name { font-weight: 650; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; white-space: nowrap; }
 .tool-path { color: #8a919c; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
@@ -323,6 +362,14 @@ button { cursor: pointer; }
 .status.error { color: var(--red); }
 .status.stopped { color: var(--amber); }
 .spinner { width: 10px; height: 10px; border: 1.5px solid #ccd3ff; border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+
+.tool-caret {
+  margin-left: 2px;
+  font-size: 9px;
+  color: #a3a9b4;
+  transition: transform .15s ease;
+}
+.tool.open .tool-caret { transform: rotate(90deg); }
 
 .tool-body {
   border-top: 1px solid var(--line);
@@ -337,8 +384,7 @@ button { cursor: pointer; }
 }
 
 .tool-body.error { color: #a84c4c; background: #fffafa; }
-.tool-meta { padding: 0 13px 10px; color: #9aa1ad; font-size: 11px; }
-.tool-meta:empty { display: none; }
+.tool-meta { display: none; }
 
 /* ---------- 思考卡片 ---------- */
 .thinking {

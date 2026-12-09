@@ -183,7 +183,7 @@
   function showTyping() {
     clearTyping();
     const el = document.createElement("div");
-    el.className = "message";
+    el.className = "message agent";
     el.innerHTML = `<div class="avatar agent">${icon("spark")}</div>
       <div class="content"><div class="meta"><strong>MyAgent</strong></div>
       <div class="typing"><i></i><i></i><i></i></div></div>`;
@@ -218,7 +218,7 @@
   function appendMessage(role, bodyBuilder, metaName, timestamp) {
     const wasNearBottom = shouldStickToBottom();
     const wrapper = document.createElement("div");
-    wrapper.className = "message";
+    wrapper.className = `message ${role}`;
     const avatar = document.createElement("div");
     avatar.className = `avatar ${role}`;
     if (role === "user") avatar.textContent = "你";
@@ -349,11 +349,20 @@
         <span class="tool-name"></span>
         <span class="tool-path"></span>
         ${toolStatusMarkup(call.status || "running")}
+        <span class="tool-caret">▶</span>
       </div>
       <div class="tool-meta"></div>
       <div class="tool-body" hidden></div>`;
     wrapper.querySelector(".tool-name").textContent = call.name || "tool";
     wrapper.querySelector(".tool-path").textContent = toolSummary(call.name, call.arguments);
+    const head = wrapper.querySelector(".tool-head");
+    head.addEventListener("click", () => {
+      const body = wrapper.querySelector(".tool-body");
+      if (!body.textContent.trim()) return;
+      const willOpen = body.hidden;
+      body.hidden = !willOpen;
+      wrapper.classList.toggle("open", willOpen);
+    });
     messagesEl.appendChild(wrapper);
     toolCards.set(key, wrapper);
     scrollBottom(wasNearBottom);
@@ -392,7 +401,9 @@
       meta.textContent = "";
     }
     const body = wrapper.querySelector(".tool-body");
-    body.hidden = false;
+    // 工具结果默认折叠，由用户点击头部展开。
+    body.hidden = true;
+    wrapper.classList.remove("open");
     body.className = `tool-body${status === "error" ? " error" : ""}`;
     body.textContent = formatToolOutput(payload.name, payload.data, payload.error);
     scrollBottom(wasNearBottom);
