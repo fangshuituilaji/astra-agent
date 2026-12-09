@@ -1,14 +1,15 @@
 # MyAgent
 
-本地运行的个人 Agent Harness。用自然语言提交任务，MyAgent 通过 DeepSeek 决策，在当前工作目录内读取/写入文件、执行命令，并实时展示每一步工具调用与结果。
+本地运行的个人 Agent Harness。用自然语言提交任务，MyAgent 通过 DeepSeek 决策，在当前工作目录内读取/写入文件、执行命令，并实时展示每一步思考、工具调用与结果。
 
 ## 功能
 
-- DeepSeek 官方 API（OpenAI 兼容接口）接入。
+- DeepSeek 官方 API（OpenAI 兼容接口）接入，使用思考模式模型 `deepseek-flash`。
 - Agent 主循环：模型回复 → 工具调用 → 本地执行 → 结果回传模型 → 最终回复。
 - 四个内置工具：`read_file`、`write_file`、`list_files`、`run_command`。
-- 本地 Web 工作台：工作目录、对话记录、工具卡片、状态、耗时、停止与新建任务。
-- SSE 实时推送任务状态、模型消息和工具执行事件。
+- 思考过程展示：流式接收 `reasoning_content`，按 600 字分段生成 40 字内摘要并逐段拼接展示；不足 100 字的短思考直接展示原文，长思考点开可查看完整原文。
+- 本地 Web 工作台：工作目录、对话记录、思考行、工具卡片、状态、耗时、停止与新建任务。
+- SSE 实时推送任务状态、思考摘要、模型消息和工具执行事件。
 - 执行控制：命令超时、输出截断、工作目录边界、手动停止。
 - 页面刷新后恢复当前会话与正在运行的任务状态。
 
@@ -35,7 +36,14 @@ python -m venv .venv
 |---|---|---|
 | `DEEPSEEK_API_KEY` | DeepSeek API 密钥 | 是 |
 | `DEEPSEEK_BASE_URL` | OpenAI 兼容接口地址，例如 `https://api.deepseek.com/v1` | 是 |
-| `DEEPSEEK_MODEL` | 模型名称，例如 `deepseek-chat` | 是 |
+| `DEEPSEEK_MODEL` | 支持思考模式的模型名称，默认使用 `deepseek-flash` | 是 |
+| `DEEPSEEK_REASONING_EFFORT` | 思考强度，可选 `low` / `high` / `max`，默认 `high` | 否 |
+| `THINKING_SUMMARY_ENABLED` | 是否启用思考摘要，默认 `true` | 否 |
+| `THINKING_SUMMARY_THRESHOLD` | 触发摘要的单段最小字符数，默认 `100` | 否 |
+| `THINKING_SUMMARY_CHUNK_CHARS` | 思考分段上限，默认 `600`；向前回看 100 字寻找句号或换行分界 | 否 |
+| `THINKING_SUMMARY_MAX_CHARS` | 每段摘要目标长度，默认 `40` | 否 |
+| `THINKING_SUMMARY_TIMEOUT_SECONDS` | 单段摘要超时秒数，默认 `30` | 否 |
+| `THINKING_SUMMARY_CONCURRENCY` | 摘要并发上限，默认 `3` | 否 |
 | `MYAGENT_HOST` | 监听地址，默认 `127.0.0.1` | 否 |
 | `MYAGENT_PORT` | 监听端口，默认 `8000` | 否 |
 
@@ -50,7 +58,7 @@ cp .env.example .env          # Windows: Copy-Item .env.example .env
 ```dotenv
 DEEPSEEK_API_KEY=sk-你的密钥
 DEEPSEEK_BASE_URL=https://api.deepseek.com/v1
-DEEPSEEK_MODEL=deepseek-chat
+DEEPSEEK_MODEL=deepseek-flash
 ```
 
 也可以直接使用系统环境变量（优先级更高）。PowerShell 示例：
@@ -58,7 +66,7 @@ DEEPSEEK_MODEL=deepseek-chat
 ```powershell
 $env:DEEPSEEK_API_KEY="sk-..."
 $env:DEEPSEEK_BASE_URL="https://api.deepseek.com/v1"
-$env:DEEPSEEK_MODEL="deepseek-chat"
+$env:DEEPSEEK_MODEL="deepseek-flash"
 .venv\Scripts\python.exe -m app.main
 ```
 
@@ -67,22 +75,23 @@ Git Bash / macOS / Linux：
 ```bash
 export DEEPSEEK_API_KEY="sk-..."
 export DEEPSEEK_BASE_URL="https://api.deepseek.com/v1"
-export DEEPSEEK_MODEL="deepseek-chat"
+export DEEPSEEK_MODEL="deepseek-flash"
 .venv/Scripts/python.exe -m app.main
 ```
 
 打开 <http://127.0.0.1:8000/>，在顶部填写一个已存在的工作目录绝对路径，然后提交任务。
 
-`.env` 加载逻辑是项目内置的，不需要额外安装 `python-dotenv`。未配置模型时服务仍可启动，但任务提交会返回可读的配置缺失提示。
+`.env` 加载逻辑是项目内置的，不需要额外安装 `python-dotenv`。未配置模型时服务仍可启动，但任务提交会返回可读的配置缺失提示。思考相关配置都有默认值，不写也能正常使用。
 
 ## 使用说明
 
 - **工作目录**：文件读写、目录枚举和命令执行都限制在该目录内；相对路径基于工作目录解析。
 - **任务执行**：同一时间只运行一个任务；运行期间会禁用发送并显示停止按钮。
+- **思考行**：与工具行样式一致，行内显示“思考”和按段拼接的摘要；不足 100 字的短思考直接显示原文，长思考点击行可展开完整原文。
 - **工具卡片**：展示工具名、关键参数、运行状态、耗时和输出；命令输出与文件内容有长度上限，超出会标记截断。
-- **停止**：停止会终止当前子进程并中断模型等待，任务进入“已停止”状态。
+- **停止**：停止会终止当前子进程、中断模型等待并取消未完成的摘要请求，任务进入“已停止”状态。
 - **新建任务**：清空当前会话（进程内存）并回到欢迎页；任务运行中不能新建。
-- **刷新恢复**：页面重新加载后会从 `/api/state` 恢复会话，并重新订阅正在运行任务的 SSE 事件。
+- **刷新恢复**：页面重新加载后会从 `/api/state` 恢复会话（含思考原文与摘要），并重新订阅正在运行任务的 SSE 事件。
 
 ## 测试
 
@@ -94,8 +103,9 @@ export DEEPSEEK_MODEL="deepseek-chat"
 
 - 工具路径穿越（`..`、绝对路径、Windows 目录联接/符号链接）、文件不存在、参数错误、读写与列表、命令超时/非零退出/输出截断。
 - Agent 单轮回复、工具结果回传、多工具调用、工具失败、参数非法、模型异常、停止模型等待、停止运行中命令。
+- 思考分段（600 字上限、标点回看、硬切兜底）、100 字阈值、摘要并发与超时、单段摘要失败降级、停止时取消未完成摘要、`reasoning_content` 回传。
 - API 校验、任务冲突、停止幂等、SSE 事件与断点续传、请求体上限、密钥不出现在响应中。
-- 技术文档关键约束。
+- 技术文档与文档一致性约束。
 
 ### 浏览器端到端验证（不消耗真实 API）
 
@@ -117,10 +127,13 @@ MYAGENT_PORT=8123 \
 
 打开 <http://127.0.0.1:8123/>。假模型会按任务关键词返回不同脚本：
 
-- 普通任务：`list_files` → `read_file AGENTS.md` → 最终总结。
+- 普通任务：长思考分段摘要 → `list_files` → `read_file AGENTS.md` → 最终总结。
+- 包含“短思考”：思考不足阈值，直接行内展示原文，不触发摘要。
 - 包含“停止”：执行长命令，用于验证运行状态与停止按钮。
 - 包含“错误”：读取不存在的文件，用于验证失败工具卡片和错误回传。
 - 包含“写入”：写入 `generated/hello.txt`，用于验证写文件与结果展示。
+
+假模型同时响应摘要请求（system prompt 含“思考摘要器”），因此可以完整验证摘要逐段出现、点击思考行展开原文、刷新后思考与摘要恢复。
 
 ## 项目结构
 
@@ -130,6 +143,7 @@ app/
   config.py          环境变量与运行配置
   schemas.py         API 与工具数据结构
   agent.py           Agent 主循环
+  thinking.py        思考累积、分段、摘要任务与降级
   model.py           DeepSeek 调用与响应解析
   events.py          SSE 事件定义与序列化
   tasks.py           当前任务、停止状态和会话记录
@@ -151,7 +165,7 @@ docs/                产品设计文档与技术文档
 - 所有文件操作在解析真实路径后校验是否仍位于工作目录内，阻止 `..`、绝对路径和符号链接逃逸。
 - 命令工作目录固定为所选工作目录，stdin 置空以避免交互式命令挂起。
 - 请求体、文件读写内容、命令输出、目录条目数和命令超时均有上限。
-- 日志不记录 API 密钥、完整文件内容或无边界命令输出。
+- 日志不记录 API 密钥、完整文件内容或思考原文，只记录长度、分块数和摘要状态。
 - 这些限制用于降低误操作风险，不等同于完整沙箱。
 
 ## MVP 范围
