@@ -54,7 +54,7 @@ FastAPI
 - **前端**：采集任务和工作目录，展示思考、回复、工具事件，提供发送与停止操作。
 - **API 层**：启动任务、订阅事件、停止任务，不实现 Agent 决策逻辑。
 - **Agent Runner**：维护当前会话上下文，执行模型与工具之间的循环。
-- **思考摘要器**：累积流式思考内容，按 500 字分块触发摘要，管理并发、超时与降级。
+- **思考摘要器**：累积流式思考内容，按配置的分段上限分块触发摘要，管理并发、超时与降级。
 - **Tool Registry**：保存工具定义，负责参数校验、路径检查和调用分发。
 - **模型适配层**：封装 DeepSeek 流式请求，统一流式思考、回复、工具调用和异常格式。
 
@@ -110,7 +110,7 @@ MVP 仅保留当前进程内的当前会话。新建任务时清空消息区和�
 ### 5.2 执行步骤
 
 1. 将系统提示词、会话记录和用户任务以流式方式发送给 DeepSeek。
-2. 流式读取 `reasoning_content` 增量，在服务端累积并按 500 字分段触发摘要；思考原文不推送增量，摘要完成后按段推送。
+2. 流式读取 `reasoning_content` 增量，在服务端累积并按配置的分段上限触发摘要；思考原文不推送增量，摘要完成后按段推送。
 3. 流式读取 `content` 与 `tool_calls` 增量，在本地聚合为完整回复。
 4. 如果模型返回最终文本，推送消息并将任务标记为已完成。
 5. 如果模型返回工具调用，逐个解析并校验参数。
@@ -136,12 +136,12 @@ MVP 不设置自动最大调用轮数，但用户始终可以手动停止任务�
 #### 分段与触发
 
 - 维护 `reasoning` 累积缓冲和 `summarized_upto` 指针。
-- 当 `len(reasoning) - summarized_upto >= 500` 时，在 `[summarized_upto + 400, summarized_upto + 500]` 范围内向前搜索最近的分界符：中文句号 `。`、后接空白的英文句号、换行 `\n`。
-- 找到分界符时切在其后，避免截断句子；400–500 字内找不到时在 500 字处硬切，保证摘要及时触发。
-- 切出的段长度大于 50 字时启动摘要任务；不足 50 字时只移动指针，不生成摘要。
-- 流结束后处理剩余尾巴 `reasoning[summarized_upto:]`，长度大于 50 才生成摘要。
+- 当 `len(reasoning) - summarized_upto >= CHUNK_CHARS`（`THINKING_SUMMARY_CHUNK_CHARS`，默认 500）时，在 `[summarized_upto + CHUNK_CHARS - 100, summarized_upto + CHUNK_CHARS]` 范围内向前搜索最近的分界符：中文句号 `。`、后接空白的英文句号、换行 `\n`。
+- 找到分界符时切在其后，避免截断句子；窗口内找不到时在 `CHUNK_CHARS` 处硬切，保证摘要及时触发。
+- 切出的段长度大于 `THRESHOLD`（`THINKING_SUMMARY_THRESHOLD`，默认 50）时启动摘要任务；不足时只移动指针，不生成摘要。
+- 流结束后处理剩余尾巴 `reasoning[summarized_upto:]`，长度大于 `THRESHOLD` 才生成摘要。
 - 分段互不重叠；中文按 Python 字符计数，不按字节。
-- 由于分界符位置不固定，实际段长在 400–500 字之间浮动，2000 字思考通常产生 4–5 段；总段数在流结束前无法精确预知，由 transcript 和 `model.thinking.finished` 在收尾时给出最终值。
+- 由于分界符位置不固定，实际段长在 `CHUNK_CHARS - 100` 到 `CHUNK_CHARS` 之间浮动，2000 字思考（默认配置）通常产生 4–5 段；总段数在流结束前无法精确预知，由 transcript 和 `model.thinking.finished` 在收尾时给出最终值。
 
 #### 展示策略
 
@@ -156,7 +156,7 @@ MVP 不设置自动最大调用轮数，但用户始终可以手动停止任务�
 - 摘要模型与主模型相同，均为 `deepseek-flash`，复用 `DEEPSEEK_MODEL`，不单独配置。
 - 摘要请求显式携带 `thinking: {"type": "disabled"}`：关闭思考可避免额外的思考 token，并显著加快短摘要输出。
 - 每个摘要请求独立发起，不携带 `tools`，避免与思考内容回传协议耦合。
-- system prompt 要求把思考片段压缩为不超过 40 个汉字的一句中文，保留关键判断和下一步动作，不添加原文没有的信息，不带前缀或引号。
+- system prompt 要求把思考片段压缩为不超过 `THINKING_SUMMARY_MAX_CHARS`（默认 40）个汉字的一句中文，保留关键判断和下一步动作，不添加原文没有的信息，不带前缀或引号。
 - 请求参数：`temperature=0.2`、`max_tokens=120`、独立超时 `THINKING_SUMMARY_TIMEOUT_SECONDS`。
 - 摘要并发受 `THINKING_SUMMARY_CONCURRENCY` 限制，默认 3，避免瞬时打满模型限流。
 - 摘要完成后按段索引更新 transcript，并推送 `model.thinking.summary`；前端按索引排序拼接成一段话。
@@ -351,14 +351,14 @@ MVP 不实现命令审批 UI 和完整权限系统，但必须保留以下基础
 | `DEEPSEEK_REASONING_EFFORT` | 思考强度，取值 `low` / `high` / `max`，默认 `high` | 否 |
 | `THINKING_SUMMARY_ENABLED` | 是否启用思考摘要，默认 `true` | 否 |
 | `THINKING_SUMMARY_THRESHOLD` | 单段触发摘要的最小字符数，默认 `50` | 否 |
-| `THINKING_SUMMARY_CHUNK_CHARS` | 思考分段上限，默认 `500`；向前回看 100 字寻找标点分界 | 否 |
+| `THINKING_SUMMARY_CHUNK_CHARS` | 思考分段上限，默认 `500`；向前回看 100 字寻找标点分界，需大于 `100` | 否 |
 | `THINKING_SUMMARY_MAX_CHARS` | 每段摘要目标长度，默认 `40` | 否 |
 | `THINKING_SUMMARY_TIMEOUT_SECONDS` | 单段摘要超时秒数，默认 `30` | 否 |
 | `THINKING_SUMMARY_CONCURRENCY` | 摘要并发上限，默认 `3` | 否 |
 | `MYAGENT_HOST` | 服务监听地址，默认 `127.0.0.1` | 否 |
 | `MYAGENT_PORT` | 服务端口，默认 `8000` | 否 |
 
-密钥不提供默认值。配置缺失时服务给出可读错误，不向前端返回密钥内容。数值型配置需在加载时校验为正整数，非法值给出可读配置错误。
+密钥不提供默认值。配置缺失时服务给出可读错误，不向前端返回密钥内容。数值型配置需在加载时校验为正整数，非法值给出可读配置错误。思考分段、触发阈值和摘要长度均从配置读取，实现中不得硬编码。
 
 ## 12. 错误处理与可观测性
 
