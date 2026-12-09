@@ -8,7 +8,8 @@
 
 ```text
 用户提交任务
-  → 调用 DeepSeek
+  → 流式调用 DeepSeek
+  → 实时展示思考，并按 500 字分段生成摘要
   → 模型请求工具
   → 本地执行工具
   → 将结果回传模型
@@ -23,11 +24,11 @@
 | Web 框架 | FastAPI | 提供 HTTP API、静态页面和 SSE 接口 |
 | ASGI 服务 | Uvicorn | 本地运行 FastAPI 服务 |
 | 数据校验 | Pydantic | 校验工具参数、API 请求和事件结构 |
-| 模型 SDK | OpenAI Python SDK | 通过兼容接口调用 DeepSeek |
+| 模型 SDK | OpenAI Python SDK | 通过兼容接口流式调用 DeepSeek，读取思考与回复增量 |
 | 前端 | 原生 HTML + CSS + JavaScript | 复用现有 GUI Demo，构建本地单页工作台 |
-| 实时通信 | Server-Sent Events（SSE） | 推送模型输出、工具状态和任务状态 |
+| 实时通信 | Server-Sent Events（SSE） | 推送思考、模型输出、工具状态和任务状态 |
 | 文件与进程 | Python 标准库 | 文件读写、目录枚举和子进程管理 |
-| 状态存储 | 进程内存 | 保存当前任务和当前会话记录 |
+| 状态存储 | 进程内存 | 保存当前任务、当前会话记录和摘要状态 |
 
 MVP 不引入数据库、前端框架、消息队列、向量数据库或容器编排。模型密钥仅从环境变量读取，不进入前端、日志或代码仓库。
 
@@ -41,7 +42,8 @@ FastAPI
   ├─ 静态页面与 API 路由
   ├─ 当前会话与任务状态
   └─ Agent Runner
-       ├─ DeepSeek 模型调用
+       ├─ DeepSeek 流式模型调用
+       ├─ 思考分块与摘要器
        ├─ 工具注册与参数校验
        ├─ 文件工具
        └─ 命令执行与停止控制
@@ -49,11 +51,12 @@ FastAPI
 
 职责划分：
 
-- **前端**：采集任务和工作目录，展示事件，提供发送与停止操作。
+- **前端**：采集任务和工作目录，展示思考、回复、工具事件，提供发送与停止操作。
 - **API 层**：启动任务、订阅事件、停止任务，不实现 Agent 决策逻辑。
 - **Agent Runner**：维护当前会话上下文，执行模型与工具之间的循环。
+- **思考摘要器**：累积流式思考内容，按 500 字分块触发摘要，管理并发、超时与降级。
 - **Tool Registry**：保存工具定义，负责参数校验、路径检查和调用分发。
-- **模型适配层**：封装 DeepSeek 请求，统一模型回复、工具调用和异常格式。
+- **模型适配层**：封装 DeepSeek 流式请求，统一思考增量、回复、工具调用和异常格式。
 
 ## 4. 项目结构
 
@@ -64,7 +67,8 @@ myagent/
 │  ├─ config.py             # 环境变量与运行配置
 │  ├─ schemas.py            # API 与工具数据结构
 │  ├─ agent.py              # Agent 主循环
-│  ├─ model.py              # DeepSeek 调用与响应解析
+│  ├─ thinking.py           # 思考累积、分块、摘要任务与降级
+│  ├─ model.py              # DeepSeek 流式调用与响应解析
 │  ├─ events.py             # SSE 事件定义与推送
 │  ├─ tasks.py              # 当前任务、停止状态和会话记录
 │  └─ tools/
@@ -80,6 +84,7 @@ myagent/
 │  ├─ test_config.py
 │  ├─ test_tools.py
 │  ├─ test_agent.py
+│  ├─ test_thinking.py      # 分块、阈值、摘要降级与停止
 │  ├─ test_api.py
 │  └─ support/fake_openai_server.py   # 本地端到端验证用的假模型服务
 ├─ requirements.txt
@@ -104,16 +109,89 @@ MVP 仅保留当前进程内的当前会话。新建任务时清空消息区和�
 
 ### 5.2 执行步骤
 
-1. 将系统提示词、会话记录和用户任务发送给 DeepSeek。
-2. 如果模型返回最终文本，推送消息并将任务标记为已完成。
-3. 如果模型返回工具调用，逐个解析并校验参数。
-4. 检查目标路径是否位于当前工作目录内。
-5. 推送工具开始事件，执行工具并记录耗时。
-6. 推送工具完成事件，将结构化结果追加到会话上下文。
-7. 将工具结果回传模型，继续循环。
-8. 工具失败时返回结构化错误，让模型决定重试、调整方案或说明失败。
+1. 将系统提示词、会话记录和用户任务以流式方式发送给 DeepSeek。
+2. 流式读取 `reasoning_content` 增量，按批次推送思考事件，并按 500 字分段触发摘要。
+3. 流式读取 `content` 与 `tool_calls` 增量，在本地聚合为完整回复。
+4. 如果模型返回最终文本，推送消息并将任务标记为已完成。
+5. 如果模型返回工具调用，逐个解析并校验参数。
+6. 检查目标路径是否位于当前工作目录内。
+7. 推送工具开始事件，执行工具并记录耗时。
+8. 推送工具完成事件，将结构化结果追加到会话上下文。
+9. 将工具结果回传模型，继续循环。
+10. 工具失败时返回结构化错误，让模型决定重试、调整方案或说明失败。
 
-MVP 不设置自动最大调用轮数，但用户始终可以手动停止任务。每次发起模型请求、执行工具和等待子进程时，都需要检查当前任务是否已请求停止。
+MVP 不设置自动最大调用轮数，但用户始终可以手动停止任务。流式读取、执行工具和等待子进程时，都需要检查当前任务是否已请求停止；停止时关闭流式连接并取消未完成的摘要任务。
+
+### 5.3 思考过程与分段摘要
+
+#### 数据来源
+
+- 主模型使用官方当前模型名 `deepseek-flash`（DeepSeek-V4.1-Flash-1017）；旧模型名 `deepseek-v4-flash` 仍可调用，但已由新模型提供服务。
+- 请求显式携带 `thinking: {"type": "enabled"}`（OpenAI SDK 通过 `extra_body` 传入）和 `reasoning_effort`。官方默认开启思考，effort 默认 `high`，可选 `low` / `high` / `max`。
+- 思考内容来自流式响应的 `delta.reasoning_content` 增量，与 `delta.content`、`delta.tool_calls` 同级。
+- OpenAI Python SDK 的类型定义可能不包含该字段，统一使用 `getattr(delta, "reasoning_content", None)` 读取。
+- 模型未返回该字段时视为无思考内容，不展示思考卡片，也不产生错误。
+- 思考模式下 `temperature`、`presence_penalty`、`frequency_penalty` 不生效；主回复请求不依赖这些参数。
+
+#### 分段与触发
+
+- 维护 `reasoning` 累积缓冲和 `summarized_upto` 指针。
+- 每当 `len(reasoning) - summarized_upto >= 500`，取 `[summarized_upto:summarized_upto+500]` 作为一段。
+- 段长大于 50 字时启动该段摘要任务，然后 `summarized_upto += 500`；不足 50 字时只移动指针，不生成摘要。
+- 流结束后处理剩余尾巴 `reasoning[summarized_upto:]`，长度大于 50 才生成摘要。
+- 分段严格按字符数切分、互不重叠；中文按 Python 字符计数，不按字节。
+- 2000 字思考产生 4 段摘要；2020 字思考仍为 4 段，最后 20 字不触发摘要。
+
+#### 流式展示节流
+
+- 思考增量不逐 token 推送 SSE，按累计约 100 字或 100ms 批量推送，避免事件数量失控。
+- 首次收到思考增量时推送 `model.thinking.started`，后续推送 `model.thinking.delta`，本轮思考结束时推送 `model.thinking.finished`。
+- 正式回复仍聚合完成后一次性推送 `model.message`，不逐字展示，避免与思考流式叠加造成界面抖动。
+
+#### 摘要请求
+
+- 每个摘要请求独立发起，不携带 `tools`，避免与思考内容回传协议耦合。
+- 摘要请求显式携带 `thinking: {"type": "disabled"}`，避免摘要模型自身产生思考 token。
+- system prompt 要求把思考片段压缩为不超过 40 个汉字的一句中文，保留关键判断和下一步动作，不添加原文没有的信息，不带前缀或引号。
+- 请求参数：`temperature=0.2`、`max_tokens=120`、独立超时 `THINKING_SUMMARY_TIMEOUT_SECONDS`。
+- 摘要并发受 `THINKING_SUMMARY_CONCURRENCY` 限制，默认 3，避免瞬时打满模型限流。
+- 摘要完成后按段索引更新 transcript，并推送 `model.thinking.summary`；前端按索引排序拼接成一段话。
+- 摘要结果只写入 transcript 和 SSE，不写入 `session.messages`。
+
+#### 失败与停止
+
+- 单段摘要异常记为 `failed`，跳过该段并继续其他段，不影响任务状态。
+- 全部摘要失败时思考卡片展示“摘要生成失败”，完整原文仍可展开。
+- 用户停止任务时取消所有未完成的摘要任务和流式连接；已生成的摘要保留。
+- 任务进入终态前等待未完成摘要，总超时 10 秒；超时未完成的部分标记为 `failed`，保证 SSE 关闭前状态已落定。
+
+#### 上下文回传规则
+
+- DeepSeek 思考模式规定：请求携带 `tools` 参数时，历史 assistant 消息必须回传完整的 `reasoning_content`，否则接口返回 400。
+- 因此每轮 assistant 消息在写入 `session.messages` 时，需同时保留 `content`、`reasoning_content` 和 `tool_calls`；最终回复轮同样保留 `reasoning_content`。
+- 模型未返回思考内容时，不添加空的 `reasoning_content` 字段。
+- 摘要只用于展示，不得写入 `session.messages`，避免重复占用上下文。
+
+#### 会话记录结构
+
+```json
+{
+  "kind": "thinking",
+  "task_id": "task-id",
+  "thinking_id": "thinking-id",
+  "content": "完整思考内容",
+  "length": 2000,
+  "summaries": [
+    {"index": 0, "summary": "第一段摘要", "status": "ready"},
+    {"index": 1, "summary": "第二段摘要", "status": "ready"},
+    {"index": 2, "summary": "", "status": "failed"}
+  ],
+  "summary_status": "partial",
+  "timestamp": "2026-12-09T12:00:00.000Z"
+}
+```
+
+`summary_status` 取值：`streaming`、`completed`、`partial`、`failed`、`skipped`、`stopped`。`summaries` 按 `index` 排序，缺失或失败的段在渲染时跳过。
 
 ## 6. 工具协议
 
@@ -181,14 +259,27 @@ MVP 同一时间只运行一个任务。已有任务运行时，新的提交请�
 | 事件类型 | 触发时机 |
 |---|---|
 | `task.state` | 任务状态变化 |
-| `model.message` | 模型产生可展示文本 |
+| `model.thinking.started` | 本轮首次收到思考增量 |
+| `model.thinking.delta` | 思考增量批次到达 |
+| `model.thinking.summary` | 某一段思考摘要完成或失败 |
+| `model.thinking.finished` | 本轮思考结束 |
+| `model.message` | 模型产生可展示的正式文本 |
 | `tool.started` | 工具开始执行 |
 | `tool.finished` | 工具执行结束 |
 | `task.completed` | 模型给出最终回复 |
 | `task.failed` | 发生无法继续的任务错误 |
 | `task.stopped` | 用户停止任务 |
 
-前端按事件类型更新对话区、工具卡片、运行状态和耗时。长输出由后端截断后再发送，避免阻塞界面。
+思考相关事件的主要字段：
+
+```json
+{"thinking_id": "t-1", "length": 0}
+{"thinking_id": "t-1", "delta": "增量思考文本", "length": 120}
+{"thinking_id": "t-1", "chunk_index": 0, "total_chunks": 4, "summary": "第一段摘要", "status": "ready"}
+{"thinking_id": "t-1", "content": "完整思考内容", "length": 2000, "total_chunks": 4, "summary_status": "completed"}
+```
+
+前端按事件类型更新思考卡片、摘要段落、工具卡片、运行状态和耗时。思考增量用于流式渲染原文，摘要事件按 `chunk_index` 追加；长输出由后端截断或限流后再发送，避免阻塞界面。
 
 ## 8. 执行控制
 
@@ -224,11 +315,14 @@ pending → running → completed
 沿用现有 GUI Demo 的视觉和交互结构：
 
 - 顶部展示当前工作目录。
-- 中间展示用户消息、模型回复和工具调用卡片。
+- 中间展示用户消息、思考卡片、模型回复和工具调用卡片。
+- 思考卡片默认展示按段拼接的摘要，正文区流式更新原文，展开按钮切换完整思考。
 - 底部提供任务输入、发送和停止按钮。
 - 右侧展示任务状态、工具调用次数、耗时和工具列表。
 
 前端只通过 API 与后端通信，不直接调用模型或执行本地命令。提交任务后使用 `EventSource` 订阅事件，任务结束后关闭连接。停止按钮调用停止接口，不直接修改前端状态作为最终依据。
+
+思考卡片按 `thinking_id` 建立映射，收到 `model.thinking.started` 时创建卡片，收到 `model.thinking.delta` 时追加原文，收到 `model.thinking.summary` 时按 `chunk_index` 填充摘要段落，收到 `model.thinking.finished` 时收尾。思考原文默认折叠，摘要区保持可见；滚动遵循现有“接近底部才自动跟随”的策略，避免打断用户阅读。
 
 ## 10. 安全边界
 
@@ -251,19 +345,28 @@ MVP 不实现命令审批 UI 和完整权限系统，但必须保留以下基础
 |---|---|---|
 | `DEEPSEEK_API_KEY` | DeepSeek API 密钥 | 是 |
 | `DEEPSEEK_BASE_URL` | DeepSeek 兼容接口地址 | 是 |
-| `DEEPSEEK_MODEL` | 默认模型名称 | 是 |
+| `DEEPSEEK_MODEL` | 默认模型名称，使用支持思考模式的 `deepseek-flash` | 是 |
+| `DEEPSEEK_REASONING_EFFORT` | 思考强度，取值 `low` / `high` / `max`，默认 `high` | 否 |
+| `THINKING_SUMMARY_ENABLED` | 是否启用思考摘要，默认 `true` | 否 |
+| `THINKING_SUMMARY_THRESHOLD` | 单段触发摘要的最小字符数，默认 `50` | 否 |
+| `THINKING_SUMMARY_CHUNK_CHARS` | 思考分段字符数，默认 `500` | 否 |
+| `THINKING_SUMMARY_MAX_CHARS` | 每段摘要目标长度，默认 `40` | 否 |
+| `THINKING_SUMMARY_TIMEOUT_SECONDS` | 单段摘要超时秒数，默认 `30` | 否 |
+| `THINKING_SUMMARY_CONCURRENCY` | 摘要并发上限，默认 `3` | 否 |
 | `MYAGENT_HOST` | 服务监听地址，默认 `127.0.0.1` | 否 |
 | `MYAGENT_PORT` | 服务端口，默认 `8000` | 否 |
 
-密钥不提供默认值。配置缺失时服务给出可读错误，不向前端返回密钥内容。
+密钥不提供默认值。配置缺失时服务给出可读错误，不向前端返回密钥内容。数值型配置需在加载时校验为正整数，非法值给出可读配置错误。
 
 ## 12. 错误处理与可观测性
 
 - 模型请求失败：展示可读错误，保留当前会话，不使服务退出。
+- 流式中断：保留已接收的思考与文本，按模型错误结束当前任务。
+- 思考摘要失败：单段标记失败并跳过，其他段和主任务不受影响。
 - 工具参数错误：作为工具结果回传模型，并展示失败卡片。
 - 文件或命令执行失败：记录结构化错误和耗时，不显示误导性的成功状态。
 - SSE 连接断开：前端展示连接状态，并允许重新获取当前任务状态。
-- 服务端记录任务 ID、工具名称、状态、耗时和错误类型，便于本地调试。
+- 服务端记录任务 ID、工具名称、状态、耗时和错误类型，便于本地调试；日志不记录完整思考内容，只记录长度、分块数和摘要状态。
 
 MVP 不实现 Token/费用统计、长期记忆、上下文压缩、任务恢复和持久化历史。
 
@@ -279,6 +382,11 @@ MVP 不实现 Token/费用统计、长期记忆、上下文压缩、任务恢复
 6. 长输出被截断，界面保持可操作。
 7. 当前会话和任务状态在页面刷新前持续可见。
 8. API 密钥不出现在前端、响应或日志中。
+9. 模型返回思考内容时，界面流式展示思考卡片，2000 字思考按 500 字分段生成 4 段摘要并拼接成一段话。
+10. 思考不足 50 字时不触发摘要；最后一段不足 50 字时忽略该段。
+11. 思考原文可展开查看，摘要失败不影响任务完成和原文展示。
+12. 带工具的多轮请求正确回传 `reasoning_content`，切换模型后不出现 400 错误。
+13. 思考流式展示与摘要生成过程中，用户停止任务能够立即中断并取消未完成摘要。
 
 ## 14. 本地运行与验证
 
@@ -291,9 +399,11 @@ python -m venv .venv
 # 方式二：直接设置环境变量（优先级更高）
 export DEEPSEEK_API_KEY="..."
 export DEEPSEEK_BASE_URL="https://api.deepseek.com/v1"
-export DEEPSEEK_MODEL="deepseek-chat"
+export DEEPSEEK_MODEL="deepseek-flash"
 
 .venv/Scripts/python -m app.main
 ```
 
 打开 `http://127.0.0.1:8000/`，填写工作目录后提交任务。自动化测试使用 `python -m unittest discover -s tests -v` 运行；浏览器端到端验证可使用 `tests/support/fake_openai_server.py` 启动本地假模型，避免消耗真实 API 配额，具体步骤见 README。
+
+假模型服务需同时支持两类请求：`stream=true` 时按 OpenAI SSE 格式返回 `reasoning_content`、`content` 和 `tool_calls` 增量；摘要请求（system prompt 含“思考摘要器”）返回普通 JSON 短摘要。浏览器验证至少覆盖：长思考分段摘要、短思考不摘要、原文展开、刷新后思考与摘要恢复、思考过程中停止任务。
