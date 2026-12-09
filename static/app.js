@@ -426,14 +426,24 @@
     });
   }
 
-  function thinkingMetaText(length, total, status) {
-    const size = Number(length) || 0;
-    const chunks = Number(total) || 0;
-    if (status === "stopped") return `思考 ${size} 字 · 已停止`;
-    if (status === "failed") return `思考 ${size} 字 · 摘要失败`;
-    if (status === "partial") return `思考 ${size} 字 · ${chunks} 段摘要（部分缺失）`;
-    if (status === "completed") return `思考 ${size} 字 · ${chunks} 段摘要`;
-    return `思考 ${size} 字`;
+  function thinkingSummaryText(wrapper) {
+    const summaries = wrapper._summaries || new Map();
+    const ordered = [...summaries.values()].sort(
+      (a, b) => (a.index || 0) - (b.index || 0),
+    );
+    const ready = ordered.filter((item) => item.status === "ready" && item.summary);
+    const failed = ordered.filter((item) => item.status === "failed");
+    if (ready.length && failed.length) {
+      return `${ready.map((item) => item.summary).join(" ")}（部分摘要缺失）`;
+    }
+    if (ready.length) return ready.map((item) => item.summary).join(" ");
+    if (failed.length) return "摘要生成失败，点击展开原文";
+    return "";
+  }
+
+  function setThinkingText(wrapper, text) {
+    const target = wrapper.querySelector(".thinking-text");
+    if (target) target.textContent = text;
   }
 
   function addThinkingCard(payload) {
@@ -448,18 +458,19 @@
       <div class="thinking-head">
         <span class="thinking-icon">${icon("spark")}</span>
         <span class="thinking-title">思考</span>
-        <span class="thinking-meta">思考中…</span>
-        <button class="thinking-toggle" type="button" hidden>展开原文</button>
+        <span class="thinking-text">思考中…</span>
+        <span class="thinking-caret" hidden>▶</span>
       </div>
-      <div class="thinking-live"></div>
-      <div class="thinking-summary" hidden></div>
       <div class="thinking-body" hidden></div>`;
     wrapper._summaries = new Map();
-    const toggle = wrapper.querySelector(".thinking-toggle");
-    toggle.addEventListener("click", () => {
+    wrapper._hasSummary = false;
+    const head = wrapper.querySelector(".thinking-head");
+    head.addEventListener("click", () => {
       const body = wrapper.querySelector(".thinking-body");
-      body.hidden = !body.hidden;
-      toggle.textContent = body.hidden ? "展开原文" : "收起原文";
+      if (!body.textContent.trim()) return;
+      const willOpen = body.hidden;
+      body.hidden = !willOpen;
+      wrapper.classList.toggle("open", willOpen);
     });
     messagesEl.appendChild(wrapper);
     thinkingCards.set(id, wrapper);
@@ -467,38 +478,12 @@
     return wrapper;
   }
 
-  function applyThinkingSummaries(wrapper) {
-    const summaries = wrapper._summaries || new Map();
-    const ordered = [...summaries.values()].sort(
-      (a, b) => (a.index || 0) - (b.index || 0),
-    );
-    const ready = ordered.filter((item) => item.status === "ready" && item.summary);
-    const failed = ordered.filter((item) => item.status === "failed");
-    const summaryEl = wrapper.querySelector(".thinking-summary");
-    if (!ordered.length) {
-      summaryEl.hidden = true;
-      summaryEl.textContent = "";
-      return;
-    }
-    summaryEl.hidden = false;
-    if (ready.length && failed.length) {
-      summaryEl.textContent = `${ready.map((item) => item.summary).join(" ")}（部分摘要缺失）`;
-    } else if (ready.length) {
-      summaryEl.textContent = ready.map((item) => item.summary).join(" ");
-    } else if (failed.length) {
-      summaryEl.textContent = "摘要生成失败，可展开原文查看。";
-    } else {
-      summaryEl.textContent = "正在整理思考…";
-    }
-  }
-
   function appendThinkingDelta(id, delta) {
     const wrapper = thinkingCards.get(id);
-    if (!wrapper || !delta) return;
-    const live = wrapper.querySelector(".thinking-live");
-    live.hidden = false;
-    live.classList.remove("final");
-    live.textContent += delta;
+    if (!wrapper || !delta || wrapper._hasSummary) return;
+    const text = wrapper.querySelector(".thinking-text");
+    if (text.textContent === "思考中…") text.textContent = "";
+    text.textContent += delta;
   }
 
   function setThinkingSummary(id, data) {
@@ -509,7 +494,8 @@
       summary: data.summary || "",
       status: data.status || "failed",
     });
-    applyThinkingSummaries(wrapper);
+    wrapper._hasSummary = true;
+    setThinkingText(wrapper, thinkingSummaryText(wrapper) || "思考中…");
   }
 
   function finishThinkingCard(id, data) {
@@ -517,32 +503,29 @@
     if (!wrapper) wrapper = addThinkingCard({ thinking_id: id });
     const status = data.summary_status || "completed";
     const content = data.content || "";
-    const length = Number(data.length) || content.length;
-    const total = Number(data.total_chunks) || 0;
-    const meta = wrapper.querySelector(".thinking-meta");
-    const live = wrapper.querySelector(".thinking-live");
-    const summaryEl = wrapper.querySelector(".thinking-summary");
+    const text = wrapper.querySelector(".thinking-text");
     const body = wrapper.querySelector(".thinking-body");
-    const toggle = wrapper.querySelector(".thinking-toggle");
+    const caret = wrapper.querySelector(".thinking-caret");
+    const head = wrapper.querySelector(".thinking-head");
 
     if (status === "skipped") {
-      // 短思考：直接展示真正的思考内容，不折叠、不生成摘要。
-      live.hidden = !content;
-      live.classList.add("final");
-      live.textContent = content;
-      summaryEl.hidden = true;
+      // 短思考：摘要位置直接展示真正的思考内容，不折叠、不生成摘要。
+      text.textContent = content || "思考完成。";
       body.hidden = true;
-      toggle.hidden = true;
-      meta.textContent = thinkingMetaText(length, 0, status);
+      body.textContent = "";
+      caret.hidden = true;
+      head.classList.remove("expandable");
     } else {
-      live.hidden = true;
-      live.textContent = "";
+      let label = thinkingSummaryText(wrapper);
+      if (status === "stopped") {
+        label = label ? `${label}（已停止）` : "思考已停止";
+      }
+      text.textContent = label || "点击展开思考原文";
       body.textContent = content;
       body.hidden = true;
-      toggle.hidden = !content;
-      toggle.textContent = "展开原文";
-      applyThinkingSummaries(wrapper);
-      meta.textContent = thinkingMetaText(length, total, status);
+      wrapper.classList.remove("open");
+      caret.hidden = !content;
+      head.classList.toggle("expandable", Boolean(content));
     }
     thinkingCards.delete(id);
   }
@@ -552,51 +535,25 @@
     wrapper._summaries = new Map(
       (item.summaries || []).map((record) => [record.index, record]),
     );
-    const status = item.summary_status || "skipped";
-    const content = item.content || "";
-    const length = Number(item.length) || content.length;
-    const total = (item.summaries || []).length;
-    const meta = wrapper.querySelector(".thinking-meta");
-    const live = wrapper.querySelector(".thinking-live");
-    const summaryEl = wrapper.querySelector(".thinking-summary");
-    const body = wrapper.querySelector(".thinking-body");
-    const toggle = wrapper.querySelector(".thinking-toggle");
-
-    if (status === "streaming") {
-      live.hidden = !content;
-      live.textContent = content;
-      meta.textContent = "思考中…";
-      applyThinkingSummaries(wrapper);
+    wrapper._hasSummary = (item.summaries || []).some(
+      (record) => record.status === "ready" || record.status === "failed",
+    );
+    if (item.summary_status === "streaming") {
+      const label = thinkingSummaryText(wrapper);
+      setThinkingText(wrapper, label || item.content || "思考中…");
       return;
     }
-    if (status === "skipped") {
-      live.hidden = !content;
-      live.classList.add("final");
-      live.textContent = content;
-      summaryEl.hidden = true;
-      body.hidden = true;
-      toggle.hidden = true;
-      meta.textContent = thinkingMetaText(length, 0, status);
-    } else {
-      live.hidden = true;
-      live.textContent = "";
-      body.textContent = content;
-      body.hidden = true;
-      toggle.hidden = !content;
-      applyThinkingSummaries(wrapper);
-      meta.textContent = thinkingMetaText(length, total, status);
-    }
-    thinkingCards.delete(item.thinking_id);
+    finishThinkingCard(item.thinking_id, item);
   }
 
   function markThinkingStopped() {
     thinkingCards.forEach((wrapper) => {
-      const meta = wrapper.querySelector(".thinking-meta");
-      if (meta && meta.textContent === "思考中…") {
-        const live = wrapper.querySelector(".thinking-live");
-        meta.textContent = live.textContent
-          ? `思考 ${live.textContent.length} 字 · 已停止`
-          : "思考已停止";
+      const text = wrapper.querySelector(".thinking-text");
+      if (!text) return;
+      if (!text.textContent || text.textContent === "思考中…") {
+        text.textContent = "思考已停止";
+      } else if (!text.textContent.endsWith("（已停止）")) {
+        text.textContent += "（已停止）";
       }
     });
   }
