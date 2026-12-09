@@ -23,8 +23,8 @@ STOP_POLL_SECONDS = 0.2
 @dataclass(frozen=True)
 class ThinkingConfig:
     enabled: bool = True
-    threshold: int = 50
-    chunk_chars: int = 500
+    threshold: int = 100
+    chunk_chars: int = 600
     max_chars: int = 40
     timeout_seconds: float = 30.0
     concurrency: int = 3

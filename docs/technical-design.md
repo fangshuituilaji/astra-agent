@@ -9,7 +9,7 @@
 ```text
 用户提交任务
   → 流式调用 DeepSeek
-  → 内部累积思考，并按 500 字分段流式生成摘要
+  → 内部累积思考，并按 600 字分段流式生成摘要
   → 模型请求工具
   → 本地执行工具
   → 将结果回传模型
@@ -136,12 +136,12 @@ MVP 不设置自动最大调用轮数，但用户始终可以手动停止任务�
 #### 分段与触发
 
 - 维护 `reasoning` 累积缓冲和 `summarized_upto` 指针。
-- 当 `len(reasoning) - summarized_upto >= CHUNK_CHARS`（`THINKING_SUMMARY_CHUNK_CHARS`，默认 500）时，在 `[summarized_upto + CHUNK_CHARS - 100, summarized_upto + CHUNK_CHARS]` 范围内向前搜索最近的分界符：中文句号 `。`、后接空白的英文句号、换行 `\n`。
+- 当 `len(reasoning) - summarized_upto >= CHUNK_CHARS`（`THINKING_SUMMARY_CHUNK_CHARS`，默认 600）时，在 `[summarized_upto + CHUNK_CHARS - 100, summarized_upto + CHUNK_CHARS]` 范围内向前搜索最近的分界符：中文句号 `。`、后接空白的英文句号、换行 `\n`。
 - 找到分界符时切在其后，避免截断句子；窗口内找不到时在 `CHUNK_CHARS` 处硬切，保证摘要及时触发。
-- 切出的段长度大于 `THRESHOLD`（`THINKING_SUMMARY_THRESHOLD`，默认 50）时启动摘要任务；不足时只移动指针，不生成摘要。
+- 切出的段长度大于 `THRESHOLD`（`THINKING_SUMMARY_THRESHOLD`，默认 100）时启动摘要任务；不足时只移动指针，不生成摘要。
 - 流结束后处理剩余尾巴 `reasoning[summarized_upto:]`，长度大于 `THRESHOLD` 才生成摘要。
 - 分段互不重叠；中文按 Python 字符计数，不按字节。
-- 由于分界符位置不固定，实际段长在 `CHUNK_CHARS - 100` 到 `CHUNK_CHARS` 之间浮动，2000 字思考（默认配置）通常产生 4–5 段；总段数在流结束前无法精确预知，由 transcript 和 `model.thinking.finished` 在收尾时给出最终值。
+- 由于分界符位置不固定，实际段长在 `CHUNK_CHARS - 100` 到 `CHUNK_CHARS` 之间浮动，2000 字思考（默认配置）通常产生 3–4 段；总段数在流结束前无法精确预知，由 transcript 和 `model.thinking.finished` 在收尾时给出最终值。
 
 #### 展示策略
 
@@ -352,8 +352,8 @@ MVP 不实现命令审批 UI 和完整权限系统，但必须保留以下基础
 | `DEEPSEEK_MODEL` | 默认模型名称，使用支持思考模式的 `deepseek-flash` | 是 |
 | `DEEPSEEK_REASONING_EFFORT` | 思考强度，取值 `low` / `high` / `max`，默认 `high` | 否 |
 | `THINKING_SUMMARY_ENABLED` | 是否启用思考摘要，默认 `true` | 否 |
-| `THINKING_SUMMARY_THRESHOLD` | 单段触发摘要的最小字符数，默认 `50` | 否 |
-| `THINKING_SUMMARY_CHUNK_CHARS` | 思考分段上限，默认 `500`；向前回看 100 字寻找标点分界，需大于 `100` | 否 |
+| `THINKING_SUMMARY_THRESHOLD` | 单段触发摘要的最小字符数，默认 `100` | 否 |
+| `THINKING_SUMMARY_CHUNK_CHARS` | 思考分段上限，默认 `600`；向前回看 100 字寻找标点分界，需大于 `100` | 否 |
 | `THINKING_SUMMARY_MAX_CHARS` | 每段摘要目标长度，默认 `40` | 否 |
 | `THINKING_SUMMARY_TIMEOUT_SECONDS` | 单段摘要超时秒数，默认 `30` | 否 |
 | `THINKING_SUMMARY_CONCURRENCY` | 摘要并发上限，默认 `3` | 否 |
@@ -386,8 +386,8 @@ MVP 不实现 Token/费用统计、长期记忆、上下文压缩、任务恢复
 6. 长输出被截断，界面保持可操作。
 7. 当前会话和任务状态在页面刷新前持续可见。
 8. API 密钥不出现在前端、响应或日志中。
-9. 模型返回思考内容时，界面按段流式展示思考摘要，2000 字思考通常生成 4–5 段摘要并拼接成一段话；思考结束后可展开完整原文。
-10. 思考不足 50 字时直接流式展示原文，不触发摘要；最后一段不足 50 字时忽略该段。
+9. 模型返回思考内容时，界面按段流式展示思考摘要，2000 字思考通常生成 3–4 段摘要并拼接成一段话；思考结束后可展开完整原文。
+10. 思考不足 100 字时直接流式展示原文，不触发摘要；最后一段不足 100 字时忽略该段。
 11. 思考原文可展开查看，摘要失败不影响任务完成和原文展示。
 12. 带工具的多轮请求正确回传 `reasoning_content`，切换模型后不出现 400 错误。
 13. 思考累积与摘要生成过程中，用户停止任务能够立即中断并取消未完成摘要。

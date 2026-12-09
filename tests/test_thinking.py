@@ -44,28 +44,28 @@ class FlakyModel(FakeModel):
 
 class ChunkBoundaryTests(unittest.TestCase):
     def test_cut_at_chinese_period(self):
-        text = "甲" * 400 + "。" + "乙" * 99
-        self.assertEqual(find_chunk_cut(text, 0, 500), 401)
+        text = "甲" * 500 + "。" + "乙" * 99
+        self.assertEqual(find_chunk_cut(text, 0, 600), 501)
 
     def test_cut_at_newline(self):
-        text = "甲" * 450 + "\n" + "乙" * 49
-        self.assertEqual(find_chunk_cut(text, 0, 500), 451)
+        text = "甲" * 550 + "\n" + "乙" * 49
+        self.assertEqual(find_chunk_cut(text, 0, 600), 551)
 
     def test_hard_cut_without_boundary(self):
-        text = "甲" * 600
-        self.assertEqual(find_chunk_cut(text, 0, 500), 500)
+        text = "甲" * 700
+        self.assertEqual(find_chunk_cut(text, 0, 600), 600)
 
     def test_cut_at_english_period_before_space(self):
-        text = "a" * 480 + ". " + "b" * 18
-        self.assertEqual(find_chunk_cut(text, 0, 500), 481)
+        text = "a" * 580 + ". " + "b" * 18
+        self.assertEqual(find_chunk_cut(text, 0, 600), 581)
 
     def test_ignore_english_period_inside_word(self):
-        text = "a" * 480 + ".b" + "c" * 18
-        self.assertEqual(find_chunk_cut(text, 0, 500), 500)
+        text = "a" * 580 + ".b" + "c" * 18
+        self.assertEqual(find_chunk_cut(text, 0, 600), 600)
 
     def test_lookback_keeps_cut_inside_window(self):
-        text = "甲" * 450 + "。" + "乙" * 150
-        self.assertEqual(find_chunk_cut(text, 0, 500), 451)
+        text = "甲" * 550 + "。" + "乙" * 150
+        self.assertEqual(find_chunk_cut(text, 0, 600), 551)
 
 
 class ThinkingTrackerTests(unittest.IsolatedAsyncioTestCase):
@@ -112,15 +112,15 @@ class ThinkingTrackerTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(deltas, text)
 
-    async def test_exactly_50_chars_skips_summary(self):
+    async def test_exactly_100_chars_skips_summary(self):
         tracker = self.make_tracker()
-        await self.feed(tracker, "字" * 50)
+        await self.feed(tracker, "字" * 100)
         await tracker.finish()
         self.assertEqual(self.model.calls, [])
 
-    async def test_51_chars_triggers_one_summary(self):
+    async def test_101_chars_triggers_one_summary(self):
         tracker = self.make_tracker()
-        await self.feed(tracker, "字" * 51)
+        await self.feed(tracker, "字" * 101)
         await tracker.finish()
         self.assertEqual(len(self.model.calls), 1)
         record = self.session.transcript[0]
@@ -136,8 +136,8 @@ class ThinkingTrackerTests(unittest.IsolatedAsyncioTestCase):
             for event in self.task.events
             if event.type == "model.thinking.delta"
         )
-        self.assertEqual(len(deltas), 50)
-        self.assertEqual(deltas, text[:50])
+        self.assertEqual(len(deltas), 100)
+        self.assertEqual(deltas, text[:100])
 
     async def test_long_thinking_produces_multiple_chunks(self):
         tracker = self.make_tracker()

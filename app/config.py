@@ -25,8 +25,8 @@ class Settings:
     port: int = 8000
     reasoning_effort: str = "high"
     thinking_summary_enabled: bool = True
-    thinking_summary_threshold: int = 50
-    thinking_summary_chunk_chars: int = 500
+    thinking_summary_threshold: int = 100
+    thinking_summary_chunk_chars: int = 600
     thinking_summary_max_chars: int = 40
     thinking_summary_timeout_seconds: float = 30.0
     thinking_summary_concurrency: int = 3
@@ -169,7 +169,7 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         values = env
     chunk_chars = _read_int(
         values.get("THINKING_SUMMARY_CHUNK_CHARS"),
-        500,
+        600,
         "THINKING_SUMMARY_CHUNK_CHARS",
         minimum=101,
     )
@@ -187,7 +187,7 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         ),
         thinking_summary_threshold=_read_int(
             values.get("THINKING_SUMMARY_THRESHOLD"),
-            50,
+            100,
             "THINKING_SUMMARY_THRESHOLD",
         ),
         thinking_summary_chunk_chars=chunk_chars,
