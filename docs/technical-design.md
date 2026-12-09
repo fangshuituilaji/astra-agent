@@ -150,8 +150,9 @@ MVP 不设置自动最大调用轮数，但用户始终可以手动停止任务�
 
 #### 摘要请求
 
+- 摘要模型与主模型相同，均为 `deepseek-flash`，复用 `DEEPSEEK_MODEL`，不单独配置。
+- 摘要请求显式携带 `thinking: {"type": "disabled"}`：关闭思考可避免额外的思考 token，并显著加快短摘要输出。
 - 每个摘要请求独立发起，不携带 `tools`，避免与思考内容回传协议耦合。
-- 摘要请求显式携带 `thinking: {"type": "disabled"}`，避免摘要模型自身产生思考 token。
 - system prompt 要求把思考片段压缩为不超过 40 个汉字的一句中文，保留关键判断和下一步动作，不添加原文没有的信息，不带前缀或引号。
 - 请求参数：`temperature=0.2`、`max_tokens=120`、独立超时 `THINKING_SUMMARY_TIMEOUT_SECONDS`。
 - 摘要并发受 `THINKING_SUMMARY_CONCURRENCY` 限制，默认 3，避免瞬时打满模型限流。
