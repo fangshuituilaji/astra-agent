@@ -11,6 +11,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 ENV_FILE = PROJECT_ROOT / ".env"
 _ENV_KEY_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_REASONING_EFFORTS = ("low", "high", "max")
 
 
 @dataclass(frozen=True)
@@ -22,6 +23,13 @@ class Settings:
     model: str | None = None
     host: str = "127.0.0.1"
     port: int = 8000
+    reasoning_effort: str = "high"
+    thinking_summary_enabled: bool = True
+    thinking_summary_threshold: int = 50
+    thinking_summary_chunk_chars: int = 500
+    thinking_summary_max_chars: int = 40
+    thinking_summary_timeout_seconds: float = 30.0
+    thinking_summary_concurrency: int = 3
 
     @property
     def model_ready(self) -> bool:
@@ -60,6 +68,61 @@ def _read_port(raw: str | None) -> int:
     if not 1 <= port <= 65535:
         raise ValueError("MYAGENT_PORT 必须在 1-65535 之间。")
     return port
+
+
+def _read_int(
+    raw: str | None,
+    default: int,
+    name: str,
+    minimum: int = 1,
+) -> int:
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} 必须是整数。") from exc
+    if value < minimum:
+        raise ValueError(f"{name} 必须大于等于 {minimum}。")
+    return value
+
+
+def _read_float(
+    raw: str | None,
+    default: float,
+    name: str,
+) -> float:
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} 必须是数字。") from exc
+    if value <= 0:
+        raise ValueError(f"{name} 必须大于 0。")
+    return value
+
+
+def _read_bool(raw: str | None, default: bool, name: str) -> bool:
+    if raw is None or not raw.strip():
+        return default
+    value = raw.strip().lower()
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"{name} 必须是布尔值（true/false）。")
+
+
+def _read_effort(raw: str | None) -> str:
+    if raw is None or not raw.strip():
+        return "high"
+    value = raw.strip().lower()
+    if value not in _REASONING_EFFORTS:
+        raise ValueError(
+            "DEEPSEEK_REASONING_EFFORT 必须是 low、high 或 max。"
+        )
+    return value
 
 
 def load_dotenv_into(
@@ -104,10 +167,43 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         values: dict[str, str] = os.environ
     else:
         values = env
+    chunk_chars = _read_int(
+        values.get("THINKING_SUMMARY_CHUNK_CHARS"),
+        500,
+        "THINKING_SUMMARY_CHUNK_CHARS",
+        minimum=101,
+    )
     return Settings(
         api_key=values.get("DEEPSEEK_API_KEY") or None,
         base_url=values.get("DEEPSEEK_BASE_URL") or None,
         model=values.get("DEEPSEEK_MODEL") or None,
         host=values.get("MYAGENT_HOST") or "127.0.0.1",
         port=_read_port(values.get("MYAGENT_PORT")),
+        reasoning_effort=_read_effort(values.get("DEEPSEEK_REASONING_EFFORT")),
+        thinking_summary_enabled=_read_bool(
+            values.get("THINKING_SUMMARY_ENABLED"),
+            True,
+            "THINKING_SUMMARY_ENABLED",
+        ),
+        thinking_summary_threshold=_read_int(
+            values.get("THINKING_SUMMARY_THRESHOLD"),
+            50,
+            "THINKING_SUMMARY_THRESHOLD",
+        ),
+        thinking_summary_chunk_chars=chunk_chars,
+        thinking_summary_max_chars=_read_int(
+            values.get("THINKING_SUMMARY_MAX_CHARS"),
+            40,
+            "THINKING_SUMMARY_MAX_CHARS",
+        ),
+        thinking_summary_timeout_seconds=_read_float(
+            values.get("THINKING_SUMMARY_TIMEOUT_SECONDS"),
+            30.0,
+            "THINKING_SUMMARY_TIMEOUT_SECONDS",
+        ),
+        thinking_summary_concurrency=_read_int(
+            values.get("THINKING_SUMMARY_CONCURRENCY"),
+            3,
+            "THINKING_SUMMARY_CONCURRENCY",
+        ),
     )

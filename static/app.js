@@ -58,6 +58,7 @@
   let typingEl = null;
   let toolCount = 0;
   const toolCards = new Map();
+  const thinkingCards = new Map();
 
   function icon(id) {
     return `<svg><use href="#${id}"/></svg>`;
@@ -414,11 +415,188 @@
     });
   }
 
+  function thinkingMetaText(length, total, status) {
+    const size = Number(length) || 0;
+    const chunks = Number(total) || 0;
+    if (status === "stopped") return `思考 ${size} 字 · 已停止`;
+    if (status === "failed") return `思考 ${size} 字 · 摘要失败`;
+    if (status === "partial") return `思考 ${size} 字 · ${chunks} 段摘要（部分缺失）`;
+    if (status === "completed") return `思考 ${size} 字 · ${chunks} 段摘要`;
+    return `思考 ${size} 字`;
+  }
+
+  function addThinkingCard(payload) {
+    const id = payload.thinking_id || "";
+    const existing = thinkingCards.get(id);
+    if (existing) return existing;
+    const wasNearBottom = shouldStickToBottom();
+    const wrapper = document.createElement("div");
+    wrapper.className = "thinking";
+    wrapper.dataset.thinkingId = id;
+    wrapper.innerHTML = `
+      <div class="thinking-head">
+        <span class="thinking-icon">${icon("spark")}</span>
+        <span class="thinking-title">思考</span>
+        <span class="thinking-meta">思考中…</span>
+        <button class="thinking-toggle" type="button" hidden>展开原文</button>
+      </div>
+      <div class="thinking-live"></div>
+      <div class="thinking-summary" hidden></div>
+      <div class="thinking-body" hidden></div>`;
+    wrapper._summaries = new Map();
+    const toggle = wrapper.querySelector(".thinking-toggle");
+    toggle.addEventListener("click", () => {
+      const body = wrapper.querySelector(".thinking-body");
+      body.hidden = !body.hidden;
+      toggle.textContent = body.hidden ? "展开原文" : "收起原文";
+    });
+    messagesEl.appendChild(wrapper);
+    thinkingCards.set(id, wrapper);
+    scrollBottom(wasNearBottom);
+    return wrapper;
+  }
+
+  function applyThinkingSummaries(wrapper) {
+    const summaries = wrapper._summaries || new Map();
+    const ordered = [...summaries.values()].sort(
+      (a, b) => (a.index || 0) - (b.index || 0),
+    );
+    const ready = ordered.filter((item) => item.status === "ready" && item.summary);
+    const failed = ordered.filter((item) => item.status === "failed");
+    const summaryEl = wrapper.querySelector(".thinking-summary");
+    if (!ordered.length) {
+      summaryEl.hidden = true;
+      summaryEl.textContent = "";
+      return;
+    }
+    summaryEl.hidden = false;
+    if (ready.length && failed.length) {
+      summaryEl.textContent = `${ready.map((item) => item.summary).join(" ")}（部分摘要缺失）`;
+    } else if (ready.length) {
+      summaryEl.textContent = ready.map((item) => item.summary).join(" ");
+    } else if (failed.length) {
+      summaryEl.textContent = "摘要生成失败，可展开原文查看。";
+    } else {
+      summaryEl.textContent = "正在整理思考…";
+    }
+  }
+
+  function appendThinkingDelta(id, delta) {
+    const wrapper = thinkingCards.get(id);
+    if (!wrapper || !delta) return;
+    const live = wrapper.querySelector(".thinking-live");
+    live.hidden = false;
+    live.classList.remove("final");
+    live.textContent += delta;
+  }
+
+  function setThinkingSummary(id, data) {
+    const wrapper = thinkingCards.get(id);
+    if (!wrapper) return;
+    wrapper._summaries.set(data.chunk_index, {
+      index: data.chunk_index,
+      summary: data.summary || "",
+      status: data.status || "failed",
+    });
+    applyThinkingSummaries(wrapper);
+  }
+
+  function finishThinkingCard(id, data) {
+    let wrapper = thinkingCards.get(id);
+    if (!wrapper) wrapper = addThinkingCard({ thinking_id: id });
+    const status = data.summary_status || "completed";
+    const content = data.content || "";
+    const length = Number(data.length) || content.length;
+    const total = Number(data.total_chunks) || 0;
+    const meta = wrapper.querySelector(".thinking-meta");
+    const live = wrapper.querySelector(".thinking-live");
+    const summaryEl = wrapper.querySelector(".thinking-summary");
+    const body = wrapper.querySelector(".thinking-body");
+    const toggle = wrapper.querySelector(".thinking-toggle");
+
+    if (status === "skipped") {
+      // 短思考：直接展示真正的思考内容，不折叠、不生成摘要。
+      live.hidden = !content;
+      live.classList.add("final");
+      live.textContent = content;
+      summaryEl.hidden = true;
+      body.hidden = true;
+      toggle.hidden = true;
+      meta.textContent = thinkingMetaText(length, 0, status);
+    } else {
+      live.hidden = true;
+      live.textContent = "";
+      body.textContent = content;
+      body.hidden = true;
+      toggle.hidden = !content;
+      toggle.textContent = "展开原文";
+      applyThinkingSummaries(wrapper);
+      meta.textContent = thinkingMetaText(length, total, status);
+    }
+    thinkingCards.delete(id);
+  }
+
+  function renderThinkingItem(item) {
+    const wrapper = addThinkingCard({ thinking_id: item.thinking_id });
+    wrapper._summaries = new Map(
+      (item.summaries || []).map((record) => [record.index, record]),
+    );
+    const status = item.summary_status || "skipped";
+    const content = item.content || "";
+    const length = Number(item.length) || content.length;
+    const total = (item.summaries || []).length;
+    const meta = wrapper.querySelector(".thinking-meta");
+    const live = wrapper.querySelector(".thinking-live");
+    const summaryEl = wrapper.querySelector(".thinking-summary");
+    const body = wrapper.querySelector(".thinking-body");
+    const toggle = wrapper.querySelector(".thinking-toggle");
+
+    if (status === "streaming") {
+      live.hidden = !content;
+      live.textContent = content;
+      meta.textContent = "思考中…";
+      applyThinkingSummaries(wrapper);
+      return;
+    }
+    if (status === "skipped") {
+      live.hidden = !content;
+      live.classList.add("final");
+      live.textContent = content;
+      summaryEl.hidden = true;
+      body.hidden = true;
+      toggle.hidden = true;
+      meta.textContent = thinkingMetaText(length, 0, status);
+    } else {
+      live.hidden = true;
+      live.textContent = "";
+      body.textContent = content;
+      body.hidden = true;
+      toggle.hidden = !content;
+      applyThinkingSummaries(wrapper);
+      meta.textContent = thinkingMetaText(length, total, status);
+    }
+    thinkingCards.delete(item.thinking_id);
+  }
+
+  function markThinkingStopped() {
+    thinkingCards.forEach((wrapper) => {
+      const meta = wrapper.querySelector(".thinking-meta");
+      if (meta && meta.textContent === "思考中…") {
+        const live = wrapper.querySelector(".thinking-live");
+        meta.textContent = live.textContent
+          ? `思考 ${live.textContent.length} 字 · 已停止`
+          : "思考已停止";
+      }
+    });
+  }
+
   function renderTranscriptItem(item) {
     if (item.kind === "user") {
       addUserMessage(item.content, item.timestamp);
     } else if (item.kind === "assistant") {
       addAssistantMessage(item.content, item.timestamp);
+    } else if (item.kind === "thinking") {
+      renderThinkingItem(item);
     } else if (item.kind === "tool") {
       addToolCard({
         tool_call_id: item.tool_call_id,
@@ -486,6 +664,25 @@
         }
         break;
       }
+      case "model.thinking.started": {
+        clearTyping();
+        addThinkingCard(data);
+        break;
+      }
+      case "model.thinking.delta": {
+        clearTyping();
+        appendThinkingDelta(data.thinking_id, data.delta || "");
+        break;
+      }
+      case "model.thinking.summary": {
+        setThinkingSummary(data.thinking_id, data);
+        break;
+      }
+      case "model.thinking.finished": {
+        finishThinkingCard(data.thinking_id, data);
+        if (running) showTyping();
+        break;
+      }
       case "model.message": {
         clearTyping();
         if (data.content) addAssistantMessage(data.content, event.timestamp);
@@ -512,12 +709,14 @@
         break;
       }
       case "task.failed": {
+        markThinkingStopped();
         addNotice("failed", data.message || data.error || "任务执行失败。");
         finishRun("failed", data);
         break;
       }
       case "task.stopped": {
         markRunningToolsStopped(event.task_id);
+        markThinkingStopped();
         addNotice("stopped", data.message || "任务已停止。");
         finishRun("stopped", data);
         break;
@@ -744,6 +943,7 @@
       closeEvents();
       taskId = null;
       toolCards.clear();
+      thinkingCards.clear();
       updateToolCount(0);
       setStatus("idle");
       setRunning(false);

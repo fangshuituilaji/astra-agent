@@ -37,6 +37,48 @@ class SettingsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             load_settings({"MYAGENT_PORT": "70000"})
 
+    def test_thinking_defaults(self):
+        settings = load_settings({})
+        self.assertEqual(settings.reasoning_effort, "high")
+        self.assertTrue(settings.thinking_summary_enabled)
+        self.assertEqual(settings.thinking_summary_threshold, 50)
+        self.assertEqual(settings.thinking_summary_chunk_chars, 500)
+        self.assertEqual(settings.thinking_summary_max_chars, 40)
+        self.assertEqual(settings.thinking_summary_timeout_seconds, 30.0)
+        self.assertEqual(settings.thinking_summary_concurrency, 3)
+
+    def test_thinking_env_values(self):
+        settings = load_settings(
+            {
+                "DEEPSEEK_REASONING_EFFORT": "max",
+                "THINKING_SUMMARY_ENABLED": "false",
+                "THINKING_SUMMARY_THRESHOLD": "80",
+                "THINKING_SUMMARY_CHUNK_CHARS": "800",
+                "THINKING_SUMMARY_MAX_CHARS": "60",
+                "THINKING_SUMMARY_TIMEOUT_SECONDS": "12.5",
+                "THINKING_SUMMARY_CONCURRENCY": "2",
+            }
+        )
+        self.assertEqual(settings.reasoning_effort, "max")
+        self.assertFalse(settings.thinking_summary_enabled)
+        self.assertEqual(settings.thinking_summary_threshold, 80)
+        self.assertEqual(settings.thinking_summary_chunk_chars, 800)
+        self.assertEqual(settings.thinking_summary_max_chars, 60)
+        self.assertEqual(settings.thinking_summary_timeout_seconds, 12.5)
+        self.assertEqual(settings.thinking_summary_concurrency, 2)
+
+    def test_invalid_thinking_config_is_rejected(self):
+        for env in (
+            {"THINKING_SUMMARY_CHUNK_CHARS": "100"},
+            {"THINKING_SUMMARY_THRESHOLD": "0"},
+            {"THINKING_SUMMARY_ENABLED": "maybe"},
+            {"THINKING_SUMMARY_TIMEOUT_SECONDS": "0"},
+            {"THINKING_SUMMARY_CONCURRENCY": "0"},
+            {"DEEPSEEK_REASONING_EFFORT": "ultra"},
+        ):
+            with self.assertRaises(ValueError):
+                load_settings(env)
+
     def test_deepseek_client_requires_complete_config(self):
         with self.assertRaises(ModelError):
             DeepSeekClient(Settings())

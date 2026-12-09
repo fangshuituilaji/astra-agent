@@ -145,10 +145,10 @@ MVP 不设置自动最大调用轮数，但用户始终可以手动停止任务�
 
 #### 展示策略
 
-- 模型请求保持流式接收，但思考原文只在服务端累积，不向前端推送增量。
+- 模型请求保持流式接收。短思考需要流式展示原文，因此在累计长度不超过 `THRESHOLD` 时推送 `model.thinking.delta`；累计达到阈值后停止推送原文，切换为摘要模式。
 - 首次收到思考增量时推送 `model.thinking.started`，前端创建“思考中”占位卡片。
 - 每段摘要完成时推送 `model.thinking.summary`；前端按 `chunk_index` 追加，形成流式摘要。
-- 本轮思考结束时推送 `model.thinking.finished`，携带完整思考原文；前端一次性填入折叠区并收尾。
+- 本轮思考结束时推送 `model.thinking.finished`，携带完整思考原文：短思考直接保留原文展示（`summary_status=skipped`），长思考把完整原文一次性填入折叠区。
 - 正式回复仍聚合完成后一次性推送 `model.message`，不逐字展示。
 
 #### 摘要请求
@@ -173,7 +173,7 @@ MVP 不设置自动最大调用轮数，但用户始终可以手动停止任务�
 
 - DeepSeek 思考模式规定：请求携带 `tools` 参数时，历史 assistant 消息必须回传完整的 `reasoning_content`，否则接口返回 400。
 - 因此每轮 assistant 消息在写入 `session.messages` 时，需同时保留 `content`、`reasoning_content` 和 `tool_calls`；最终回复轮同样保留 `reasoning_content`。
-- 模型未返回思考内容时，不添加空的 `reasoning_content` 字段。
+- 思考模式下每轮 assistant 消息都回传 `reasoning_content`，即使本轮为空字符串；模型完全没有返回该字段时按空字符串处理，避免后续携带 tools 的请求返回 400。
 - 摘要只用于展示，不得写入 `session.messages`，避免重复占用上下文。
 
 #### 会话记录结构
@@ -264,6 +264,7 @@ MVP 同一时间只运行一个任务。已有任务运行时，新的提交请�
 |---|---|
 | `task.state` | 任务状态变化 |
 | `model.thinking.started` | 本轮首次收到思考增量，创建占位卡片 |
+| `model.thinking.delta` | 短思考或长思考开头预览的增量，累计不超过阈值 |
 | `model.thinking.summary` | 某一段思考摘要完成或失败 |
 | `model.thinking.finished` | 本轮思考结束，携带完整原文 |
 | `model.message` | 模型产生可展示的正式文本 |
@@ -277,11 +278,12 @@ MVP 同一时间只运行一个任务。已有任务运行时，新的提交请�
 
 ```json
 {"thinking_id": "t-1", "length": 0}
+{"thinking_id": "t-1", "delta": "增量思考文本", "length": 120}
 {"thinking_id": "t-1", "chunk_index": 0, "summary": "第一段摘要", "status": "ready"}
 {"thinking_id": "t-1", "content": "完整思考内容", "length": 2000, "total_chunks": 4, "summary_status": "completed"}
 ```
 
-前端按事件类型更新思考卡片、摘要段落、工具卡片、运行状态和耗时。思考原文只在 `model.thinking.finished` 中一次性下发，摘要按 `chunk_index` 流式追加；长输出由后端截断或限流后再发送，避免阻塞界面。
+前端按事件类型更新思考卡片、摘要段落、工具卡片、运行状态和耗时。思考增量只用于短思考或开头预览，摘要按 `chunk_index` 流式追加；长输出由后端截断或限流后再发送，避免阻塞界面。
 
 ## 8. 执行控制
 
@@ -324,7 +326,7 @@ pending → running → completed
 
 前端只通过 API 与后端通信，不直接调用模型或执行本地命令。提交任务后使用 `EventSource` 订阅事件，任务结束后关闭连接。停止按钮调用停止接口，不直接修改前端状态作为最终依据。
 
-思考卡片按 `thinking_id` 建立映射，收到 `model.thinking.started` 时创建占位卡片，收到 `model.thinking.summary` 时按 `chunk_index` 追加摘要段落，收到 `model.thinking.finished` 时一次性填入完整原文并收尾。思考原文默认折叠，摘要区保持可见；滚动遵循现有“接近底部才自动跟随”的策略，避免打断用户阅读。
+思考卡片按 `thinking_id` 建立映射，收到 `model.thinking.started` 时创建占位卡片，收到 `model.thinking.delta` 时追加短思考或开头预览原文，收到 `model.thinking.summary` 时按 `chunk_index` 追加摘要段落，收到 `model.thinking.finished` 时根据 `summary_status` 决定直接保留原文还是填入折叠区并收尾。思考原文默认折叠（短思考除外），摘要区保持可见；滚动遵循现有“接近底部才自动跟随”的策略，避免打断用户阅读。
 
 ## 10. 安全边界
 
@@ -385,7 +387,7 @@ MVP 不实现 Token/费用统计、长期记忆、上下文压缩、任务恢复
 7. 当前会话和任务状态在页面刷新前持续可见。
 8. API 密钥不出现在前端、响应或日志中。
 9. 模型返回思考内容时，界面按段流式展示思考摘要，2000 字思考通常生成 4–5 段摘要并拼接成一段话；思考结束后可展开完整原文。
-10. 思考不足 50 字时不触发摘要；最后一段不足 50 字时忽略该段。
+10. 思考不足 50 字时直接流式展示原文，不触发摘要；最后一段不足 50 字时忽略该段。
 11. 思考原文可展开查看，摘要失败不影响任务完成和原文展示。
 12. 带工具的多轮请求正确回传 `reasoning_content`，切换模型后不出现 400 错误。
 13. 思考累积与摘要生成过程中，用户停止任务能够立即中断并取消未完成摘要。
@@ -408,4 +410,4 @@ export DEEPSEEK_MODEL="deepseek-flash"
 
 打开 `http://127.0.0.1:8000/`，填写工作目录后提交任务。自动化测试使用 `python -m unittest discover -s tests -v` 运行；浏览器端到端验证可使用 `tests/support/fake_openai_server.py` 启动本地假模型，避免消耗真实 API 配额，具体步骤见 README。
 
-假模型服务需同时支持两类请求：`stream=true` 时按 OpenAI SSE 格式返回 `reasoning_content`、`content` 和 `tool_calls` 增量；摘要请求（system prompt 含“思考摘要器”）返回普通 JSON 短摘要。浏览器验证至少覆盖：思考期间摘要逐段出现、思考结束后原文展开、短思考不摘要、刷新后思考与摘要恢复、思考过程中停止任务。
+假模型服务需同时支持两类请求：`stream=true` 时按 OpenAI SSE 格式返回 `reasoning_content`、`content` 和 `tool_calls` 增量；摘要请求（system prompt 含“思考摘要器”）返回普通 JSON 短摘要。浏览器验证至少覆盖：长思考摘要逐段出现、短思考直接展示原文、思考结束后原文展开、刷新后思考与摘要恢复、思考过程中停止任务。

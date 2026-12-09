@@ -28,20 +28,29 @@ class ScriptedModel:
         self.replies = list(replies or [])
         self.calls: list[list[dict[str, Any]]] = []
 
-    async def complete(self, messages, tools):
+    async def stream(self, messages, tools, on_reasoning_delta=None):
         self.calls.append(copy.deepcopy(messages))
         if not self.replies:
             return ModelReply(content="默认回复。")
-        return self.replies.pop(0)
+        reply = self.replies.pop(0)
+        if reply.reasoning_content and on_reasoning_delta is not None:
+            await on_reasoning_delta(reply.reasoning_content)
+        return reply
+
+    async def summarize(self, text, max_chars):
+        return "思考摘要。"
 
 
 class BlockingModel:
     def __init__(self) -> None:
         self.started = threading.Event()
 
-    async def complete(self, messages, tools):
+    async def stream(self, messages, tools, on_reasoning_delta=None):
         self.started.set()
         await asyncio.Event().wait()
+
+    async def summarize(self, text, max_chars):
+        return "思考摘要。"
 
 
 class ApiTestCase(unittest.TestCase):
@@ -225,6 +234,60 @@ class ApiTestCase(unittest.TestCase):
                     set(event),
                     {"type", "task_id", "timestamp", "data"},
                 )
+
+    def test_sse_stream_contains_thinking_events(self):
+        reasoning = "我先检查目录结构，确认可以读取的文件。" * 40
+        model = ScriptedModel(
+            [
+                ModelReply(
+                    content=None,
+                    reasoning_content=reasoning,
+                    tool_calls=[
+                        ToolCallRequest(
+                            id="call_1",
+                            name="read_file",
+                            arguments='{"path":"demo.txt"}',
+                        )
+                    ],
+                ),
+                ModelReply(content="读取完成。"),
+            ]
+        )
+        with self.make_client(model) as client:
+            response = client.post(
+                "/api/tasks",
+                json={"prompt": "读取 demo.txt", "workspace": self.workspace},
+            )
+            task_id = response.json()["task_id"]
+            events = []
+            with client.stream("GET", f"/api/tasks/{task_id}/events") as stream:
+                for line in stream.iter_lines():
+                    if not line.startswith("data: "):
+                        continue
+                    event = json.loads(line[len("data: "):])
+                    events.append(event)
+                    if event["type"] in ("task.completed", "task.failed", "task.stopped"):
+                        break
+
+            types = [event["type"] for event in events]
+            for thinking_event in (
+                "model.thinking.started",
+                "model.thinking.delta",
+                "model.thinking.summary",
+                "model.thinking.finished",
+            ):
+                self.assertIn(thinking_event, types)
+
+            state = client.get("/api/state").json()
+            thinkings = [
+                item
+                for item in state["session"]["transcript"]
+                if item["kind"] == "thinking"
+            ]
+            self.assertEqual(len(thinkings), 1)
+            self.assertEqual(thinkings[0]["content"], reasoning)
+            self.assertEqual(thinkings[0]["summary_status"], "completed")
+            self.assertGreaterEqual(len(thinkings[0]["summaries"]), 2)
 
     def test_conflict_stop_and_reset(self):
         model = BlockingModel()

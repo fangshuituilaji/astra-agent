@@ -1,6 +1,9 @@
 """本地 OpenAI 兼容假模型服务，仅用于端到端验证。
 
 用法：python tests/support/fake_openai_server.py 8765
+
+- stream=true 时按 OpenAI SSE 格式返回 reasoning_content、content 和 tool_calls 增量。
+- 摘要请求（system prompt 含“思考摘要器”）返回普通 JSON 短摘要。
 """
 
 from __future__ import annotations
@@ -12,6 +15,39 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 MODEL_NAME = "fake-deepseek"
+SUMMARY_MARKER = "思考摘要器"
+
+LONG_REASONING_SENTENCE = (
+    "我先检查当前工作目录的结构，确认有哪些文件和目录可以读取。"
+    "然后我会查看项目说明文件，了解项目的运行方式和约束。"
+    "如果目录中存在配置文件，我会读取它并核对关键参数。"
+)
+SHORT_REASONING = "目录结构已经确认，接下来读取项目说明文件。"
+MEDIUM_REASONING = (
+    "我已经读完项目说明，确认了提交和测试的约定。"
+    "现在需要把关键结论整理成简洁的回复告诉用户。"
+)
+
+
+def summary_response(text: str) -> dict:
+    del text
+    return {
+        "id": "chatcmpl-fake-summary",
+        "object": "chat.completion",
+        "created": 0,
+        "model": MODEL_NAME,
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": "模型确认了目录和说明文件，准备整理结论。",
+                },
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 8, "total_tokens": 18},
+    }
 
 
 def tool_response(name: str, arguments: dict, call_id: str = "call_fake_1") -> dict:
@@ -61,6 +97,16 @@ def text_response(content: str) -> dict:
     }
 
 
+def stream_chunk(delta: dict, finish_reason: str | None = None) -> dict:
+    return {
+        "id": "chatcmpl-fake-stream",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": MODEL_NAME,
+        "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler 约定
         if not self.path.rstrip("/").endswith("/chat/completions"):
@@ -74,6 +120,15 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         messages = body.get("messages") or []
+        system_text = "\n".join(
+            str(message.get("content") or "")
+            for message in messages
+            if message.get("role") == "system"
+        )
+        if SUMMARY_MARKER in system_text:
+            self.write_json(summary_response(self.last_user_text(messages)))
+            return
+
         prompts = [
             str(message.get("content") or "")
             for message in messages
@@ -94,6 +149,15 @@ class Handler(BaseHTTPRequestHandler):
             if message.get("role") == "tool"
         )
 
+        reasoning, payload = self.pick_response(prompt, tool_count)
+        if body.get("stream"):
+            self.write_stream(reasoning, payload)
+        else:
+            message = payload["choices"][0]["message"]
+            message["reasoning_content"] = reasoning
+            self.write_json(payload)
+
+    def pick_response(self, prompt: str, tool_count: int) -> tuple[str, dict]:
         if "停止" in prompt:
             if tool_count == 0:
                 command = (
@@ -101,43 +165,95 @@ class Handler(BaseHTTPRequestHandler):
                     if os.name == "nt"
                     else "sleep 30"
                 )
-                payload = tool_response(
+                return SHORT_REASONING, tool_response(
                     "run_command", {"command": command, "timeout_seconds": 60}
                 )
-            else:
-                payload = text_response("命令已结束。")
-        elif "错误" in prompt:
+            return SHORT_REASONING, text_response("命令已结束。")
+        if "错误" in prompt:
             if tool_count == 0:
-                payload = tool_response("read_file", {"path": "not-exist.txt"})
-            else:
-                payload = text_response("目标文件不存在，错误已按预期返回。")
-        elif "写入" in prompt:
+                return SHORT_REASONING, tool_response(
+                    "read_file", {"path": "not-exist.txt"}
+                )
+            return MEDIUM_REASONING, text_response("目标文件不存在，错误已按预期返回。")
+        if "写入" in prompt:
             if tool_count == 0:
-                payload = tool_response(
+                return MEDIUM_REASONING, tool_response(
                     "write_file",
-                    {"path": "generated/hello.txt", "content": "hello from fake model\n"},
+                    {
+                        "path": "generated/hello.txt",
+                        "content": "hello from fake model\n",
+                    },
                 )
-            else:
-                payload = text_response("文件已创建。")
-        else:
-            if tool_count == 0:
-                payload = tool_response("list_files", {"path": "."})
-            elif tool_count == 1:
-                payload = tool_response(
-                    "read_file", {"path": "AGENTS.md"}, call_id="call_fake_2"
-                )
-            else:
-                payload = text_response(
-                    "我已经查看了当前目录并读取了 AGENTS.md。"
-                    "项目要求每次改动创建中文 Git commit，并通过内置浏览器完成验证。"
-                )
+            return SHORT_REASONING, text_response("文件已创建。")
+        if "短思考" in prompt:
+            return SHORT_REASONING, text_response("短思考场景完成。")
+        if tool_count == 0:
+            return LONG_REASONING_SENTENCE * 14, tool_response(
+                "list_files", {"path": "."}
+            )
+        if tool_count == 1:
+            return SHORT_REASONING, tool_response(
+                "read_file", {"path": "AGENTS.md"}, call_id="call_fake_2"
+            )
+        return MEDIUM_REASONING, text_response(
+            "我已经查看了当前目录并读取了 AGENTS.md。"
+            "项目要求每次改动创建中文 Git commit，并通过内置浏览器完成验证。"
+        )
 
+    def last_user_text(self, messages: list[dict]) -> str:
+        for message in reversed(messages):
+            if message.get("role") == "user":
+                return str(message.get("content") or "")
+        return ""
+
+    def write_json(self, payload: dict) -> None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
+
+    def write_stream(self, reasoning: str, payload: dict) -> None:
+        message = payload["choices"][0]["message"]
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.end_headers()
+
+        def send(chunk: dict) -> None:
+            data = json.dumps(chunk, ensure_ascii=False)
+            self.wfile.write(f"data: {data}\n\n".encode("utf-8"))
+            self.wfile.flush()
+
+        for index in range(0, len(reasoning), 40):
+            send(stream_chunk({"reasoning_content": reasoning[index:index + 40]}))
+
+        tool_calls = message.get("tool_calls") or []
+        if tool_calls:
+            deltas = []
+            for index, call in enumerate(tool_calls):
+                deltas.append(
+                    {
+                        "index": index,
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["function"]["name"],
+                            "arguments": call["function"]["arguments"],
+                        },
+                    }
+                )
+            send(stream_chunk({"tool_calls": deltas}, finish_reason="tool_calls"))
+        else:
+            content = message.get("content") or ""
+            for index in range(0, len(content), 24):
+                send(stream_chunk({"content": content[index:index + 24]}))
+            send(stream_chunk({}, finish_reason="stop"))
+
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002
         return

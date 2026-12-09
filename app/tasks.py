@@ -54,6 +54,70 @@ class Session:
             }
         )
 
+    def record_thinking_started(self, task_id: str, thinking_id: str) -> None:
+        self.transcript.append(
+            {
+                "kind": "thinking",
+                "task_id": task_id,
+                "thinking_id": thinking_id,
+                "content": "",
+                "length": 0,
+                "summaries": [],
+                "summary_status": "streaming",
+                "timestamp": utc_now_iso(),
+            }
+        )
+
+    def _find_thinking(self, thinking_id: str) -> dict[str, Any] | None:
+        for item in reversed(self.transcript):
+            if item.get("kind") == "thinking" and item.get("thinking_id") == thinking_id:
+                return item
+        return None
+
+    def update_thinking_content(
+        self, thinking_id: str, content: str, length: int
+    ) -> None:
+        item = self._find_thinking(thinking_id)
+        if item is None:
+            return
+        item["content"] = content
+        item["length"] = length
+
+    def update_thinking_summary(
+        self,
+        thinking_id: str,
+        index: int,
+        summary: str,
+        status: str,
+    ) -> None:
+        item = self._find_thinking(thinking_id)
+        if item is None:
+            return
+        summaries = item.setdefault("summaries", [])
+        for record in summaries:
+            if record.get("index") == index:
+                record["summary"] = summary
+                record["status"] = status
+                return
+        summaries.append({"index": index, "summary": summary, "status": status})
+        summaries.sort(key=lambda record: record.get("index", 0))
+
+    def finish_thinking(
+        self,
+        thinking_id: str,
+        content: str,
+        length: int,
+        summaries: list[dict[str, Any]],
+        summary_status: str,
+    ) -> None:
+        item = self._find_thinking(thinking_id)
+        if item is None:
+            return
+        item["content"] = content
+        item["length"] = length
+        item["summaries"] = list(summaries)
+        item["summary_status"] = summary_status
+
     def record_notice(self, task_id: str, status: str, message: str) -> None:
         self.transcript.append(
             {

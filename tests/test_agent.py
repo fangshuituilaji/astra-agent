@@ -22,28 +22,49 @@ class ScriptedModel:
     def __init__(self, replies: list[ModelReply]) -> None:
         self.replies = list(replies)
         self.calls: list[dict[str, Any]] = []
+        self.summary_calls: list[str] = []
 
-    async def complete(self, messages, tools):
+    async def stream(self, messages, tools, on_reasoning_delta=None):
         self.calls.append(
             {"messages": copy.deepcopy(messages), "tools": copy.deepcopy(tools)}
         )
         if not self.replies:
             raise AssertionError("模型脚本已耗尽")
-        return self.replies.pop(0)
+        reply = self.replies.pop(0)
+        if reply.reasoning_content and on_reasoning_delta is not None:
+            chunk = reply.reasoning_content
+            for index in range(0, len(chunk), 20):
+                await on_reasoning_delta(chunk[index:index + 20])
+        return reply
+
+    async def summarize(self, text, max_chars):
+        self.summary_calls.append(text)
+        return "思考摘要。"
 
 
 class BlockingModel:
     def __init__(self) -> None:
         self.started = asyncio.Event()
 
-    async def complete(self, messages, tools):
+    async def stream(self, messages, tools, on_reasoning_delta=None):
         self.started.set()
         await asyncio.Event().wait()
 
+    async def summarize(self, text, max_chars):
+        return "思考摘要。"
+
 
 class FailingModel:
-    async def complete(self, messages, tools):
+    async def stream(self, messages, tools, on_reasoning_delta=None):
         raise ModelError("模型认证失败，请检查 DEEPSEEK_API_KEY 是否正确。")
+
+    async def summarize(self, text, max_chars):
+        raise ModelError("摘要失败。")
+
+
+class FailingSummaryModel(ScriptedModel):
+    async def summarize(self, text, max_chars):
+        raise ModelError("摘要失败。")
 
 
 def tool_reply(call_id: str, name: str, arguments: dict[str, Any]) -> ModelReply:
@@ -250,6 +271,128 @@ class AgentTestCase(unittest.IsolatedAsyncioTestCase):
             if item["kind"] == "tool" and item["status"] == "stopped"
         ]
         self.assertEqual(len(stopped_tools), 1)
+
+    async def test_long_reasoning_is_streamed_and_summarized(self):
+        reasoning = "我先检查目录结构，确认可以读取的文件。" * 40
+        (Path(self.workspace) / "hello.txt").write_text("hello", encoding="utf-8")
+        task, model = await self.run_with(
+            [
+                ModelReply(
+                    content=None,
+                    reasoning_content=reasoning,
+                    tool_calls=[
+                        ToolCallRequest(
+                            id="call_read",
+                            name="read_file",
+                            arguments='{"path":"hello.txt"}',
+                        )
+                    ],
+                ),
+                ModelReply(content="文件内容已经读取完成。"),
+            ]
+        )
+
+        self.assertEqual(task.state, TaskState.COMPLETED)
+        self.assertTrue(model.summary_calls)
+        event_types = [event.type for event in task.events]
+        for event_type in (
+            "model.thinking.started",
+            "model.thinking.delta",
+            "model.thinking.summary",
+            "model.thinking.finished",
+        ):
+            self.assertIn(event_type, event_types)
+
+        thinkings = [
+            item
+            for item in self.manager.session.transcript
+            if item["kind"] == "thinking"
+        ]
+        self.assertEqual(len(thinkings), 1)
+        self.assertEqual(thinkings[0]["content"], reasoning)
+        self.assertEqual(thinkings[0]["summary_status"], "completed")
+        self.assertGreaterEqual(len(thinkings[0]["summaries"]), 2)
+
+        second_messages = model.calls[1]["messages"]
+        assistants = [
+            message for message in second_messages if message["role"] == "assistant"
+        ]
+        self.assertEqual(assistants[0]["reasoning_content"], reasoning)
+
+    async def test_short_reasoning_skips_summary_and_streams_original(self):
+        reasoning = "目录结构已经确认，接下来读取说明文件。"
+        task, model = await self.run_with(
+            [ModelReply(content="完成。", reasoning_content=reasoning)]
+        )
+
+        self.assertEqual(task.state, TaskState.COMPLETED)
+        self.assertEqual(model.summary_calls, [])
+        thinkings = [
+            item
+            for item in self.manager.session.transcript
+            if item["kind"] == "thinking"
+        ]
+        self.assertEqual(len(thinkings), 1)
+        self.assertEqual(thinkings[0]["summary_status"], "skipped")
+        self.assertEqual(thinkings[0]["length"], len(reasoning))
+
+        event_types = [event.type for event in task.events]
+        self.assertIn("model.thinking.delta", event_types)
+        self.assertNotIn("model.thinking.summary", event_types)
+        deltas = "".join(
+            event.data["delta"]
+            for event in task.events
+            if event.type == "model.thinking.delta"
+        )
+        self.assertEqual(deltas, reasoning)
+
+    async def test_empty_reasoning_content_is_still_returned(self):
+        (Path(self.workspace) / "hello.txt").write_text("hello", encoding="utf-8")
+        task, model = await self.run_with(
+            [
+                ModelReply(
+                    content=None,
+                    reasoning_content="",
+                    tool_calls=[
+                        ToolCallRequest(
+                            id="call_read",
+                            name="read_file",
+                            arguments='{"path":"hello.txt"}',
+                        )
+                    ],
+                ),
+                ModelReply(content="完成。"),
+            ]
+        )
+
+        self.assertEqual(task.state, TaskState.COMPLETED)
+        assistants = [
+            message
+            for message in model.calls[1]["messages"]
+            if message["role"] == "assistant"
+        ]
+        self.assertIn("reasoning_content", assistants[0])
+        self.assertEqual(assistants[0]["reasoning_content"], "")
+
+    async def test_thinking_summary_failure_degrades_without_failing_task(self):
+        task, runner = self.make_task()
+        reasoning = "我先检查目录结构，确认可以读取的文件。" * 40
+        runner.model = FailingSummaryModel(
+            [ModelReply(content="完成。", reasoning_content=reasoning)]
+        )
+        await runner.run()
+
+        self.assertEqual(task.state, TaskState.COMPLETED)
+        thinkings = [
+            item
+            for item in self.manager.session.transcript
+            if item["kind"] == "thinking"
+        ]
+        self.assertEqual(thinkings[0]["summary_status"], "failed")
+        self.assertTrue(
+            all(record["status"] == "failed" for record in thinkings[0]["summaries"])
+        )
+        self.assertEqual(task.events[-1].type, "task.completed")
 
 
 class TaskManagerTests(unittest.IsolatedAsyncioTestCase):

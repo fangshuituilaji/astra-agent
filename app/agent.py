@@ -10,6 +10,7 @@ from typing import Any, Awaitable, TypeVar
 from app.model import ModelClient, ModelError
 from app.schemas import TaskState, ToolCallRequest
 from app.tasks import Session, TaskRecord
+from app.thinking import ThinkingConfig, ThinkingTracker
 from app.tools.base import ToolContext
 from app.tools.registry import ToolRegistry
 
@@ -44,11 +45,14 @@ class AgentRunner:
         session: Session,
         model: ModelClient,
         registry: ToolRegistry,
+        thinking_config: ThinkingConfig | None = None,
     ) -> None:
         self.task = task
         self.session = session
         self.model = model
         self.registry = registry
+        self.thinking_config = thinking_config or ThinkingConfig()
+        self._thinking: ThinkingTracker | None = None
         self._finished = False
 
     async def run(self) -> None:
@@ -59,18 +63,36 @@ class AgentRunner:
         try:
             while True:
                 self._raise_if_stopped()
-                reply = await self._await_or_stop(
-                    self.model.complete(self._chat_messages(), self.registry.definitions())
+                tracker = ThinkingTracker(
+                    task, self.session, self.model, self.thinking_config
                 )
+                self._thinking = tracker
+                reply = await self._await_or_stop(
+                    self.model.stream(
+                        self._chat_messages(),
+                        self.registry.definitions(),
+                        tracker.on_reasoning_delta,
+                    )
+                )
+                await tracker.finish()
+                self._raise_if_stopped()
 
                 if reply.tool_calls:
-                    await self._handle_tool_calls(reply.tool_calls, reply.content)
+                    await self._handle_tool_calls(
+                        reply.tool_calls, reply.content, reply.reasoning_content
+                    )
                     continue
 
                 content = (reply.content or "").strip()
                 if not content:
                     raise ModelError("模型既没有返回文本，也没有请求工具。")
-                self.session.messages.append({"role": "assistant", "content": content})
+                assistant_message: dict[str, Any] = {
+                    "role": "assistant",
+                    "content": content,
+                }
+                if reply.reasoning_content is not None:
+                    assistant_message["reasoning_content"] = reply.reasoning_content
+                self.session.messages.append(assistant_message)
                 self.session.record_assistant(task.id, content)
                 await task.publish("model.message", {"content": content, "final": True})
                 await self._finish(
@@ -80,6 +102,7 @@ class AgentRunner:
                 )
                 return
         except TaskStopped:
+            await self._safe_cancel_thinking()
             self.session.close_running_tools()
             self.session.record_notice(task.id, "stopped", "任务已停止。")
             await self._finish(
@@ -88,6 +111,7 @@ class AgentRunner:
                 {"message": "任务已停止。"},
             )
         except ModelError as exc:
+            await self._safe_cancel_thinking()
             task.error = exc.message
             self.session.close_running_tools()
             self.session.record_notice(task.id, "failed", exc.message)
@@ -97,6 +121,7 @@ class AgentRunner:
                 {"message": exc.message},
             )
         except asyncio.CancelledError:
+            await self._safe_cancel_thinking()
             self.session.close_running_tools()
             task.error = "任务已停止。"
             self.session.record_notice(task.id, "stopped", "任务已停止。")
@@ -108,6 +133,7 @@ class AgentRunner:
             raise
         except Exception as exc:  # noqa: BLE001 - 任务边界必须兜底，服务不能退出
             logger.warning("任务异常 task=%s type=%s", task.id, type(exc).__name__)
+            await self._safe_cancel_thinking()
             message = f"任务执行异常：{type(exc).__name__}"
             task.error = message
             self.session.close_running_tools()
@@ -136,6 +162,7 @@ class AgentRunner:
         self,
         tool_calls: list[ToolCallRequest],
         content: str | None,
+        reasoning_content: str | None,
     ) -> None:
         task = self.task
         if content and content.strip():
@@ -155,6 +182,8 @@ class AgentRunner:
                 for call in tool_calls
             ],
         }
+        if reasoning_content is not None:
+            assistant_message["reasoning_content"] = reasoning_content
         self.session.messages.append(assistant_message)
 
         for call in tool_calls:
@@ -259,6 +288,15 @@ class AgentRunner:
     def _raise_if_stopped(self) -> None:
         if self.task.stop_requested:
             raise TaskStopped()
+
+    async def _safe_cancel_thinking(self) -> None:
+        tracker = self._thinking
+        if tracker is None:
+            return
+        try:
+            await tracker.cancel()
+        except asyncio.CancelledError:
+            pass
 
     async def _finish(
         self,

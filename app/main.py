@@ -20,6 +20,7 @@ from app.tasks import (
     TaskManager,
     TaskNotFoundError,
 )
+from app.thinking import ThinkingConfig
 from app.tools.base import ToolError
 from app.tools.files import resolve_workspace
 from app.tools.registry import ToolRegistry, build_default_registry
@@ -55,6 +56,7 @@ def create_app(
     app.state.registry = tool_registry
     app.state.manager = task_manager
     app.state.model = model
+    thinking_config = ThinkingConfig.from_settings(resolved_settings)
     if model is None and resolved_settings.model_ready:
         app.state.model = DeepSeekClient(resolved_settings)
     if resolved_settings.config_error:
@@ -150,6 +152,7 @@ def create_app(
             session=task_manager.session,
             model=app.state.model,
             registry=tool_registry,
+            thinking_config=thinking_config,
         )
         task_manager.start_runner(task, runner.run())
         return {"task_id": task.id, "status": task.state.value}
