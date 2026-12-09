@@ -1,0 +1,771 @@
+(() => {
+  "use strict";
+
+  const $ = (id) => document.getElementById(id);
+  const messagesEl = $("messages");
+  const inputEl = $("input");
+  const sendBtn = $("send");
+  const stopBtn = $("stop");
+  const workspaceInput = $("workspace");
+  const newTaskBtn = $("newTask");
+  const stateValue = $("stateValue");
+  const stateText = $("stateText");
+  const toolCountEl = $("toolCount");
+  const elapsedEl = $("elapsed");
+  const runBadge = $("runBadge");
+  const runBadgeText = $("runBadgeText");
+  const crumbTitle = $("crumbTitle");
+  const configBanner = $("configBanner");
+  const securityNote = $("securityNote");
+  const dirDetail = $("dirDetail");
+
+  const WS_KEY = "myagent.workspace";
+  const STATUS = {
+    idle: { text: "等待任务", cls: "", badge: "空闲" },
+    pending: { text: "待处理", cls: "idle", badge: "待处理" },
+    running: { text: "运行中", cls: "active", badge: "运行中" },
+    completed: { text: "已完成", cls: "done", badge: "已完成" },
+    failed: { text: "失败", cls: "error", badge: "失败" },
+    stopped: { text: "已停止", cls: "stopped", badge: "已停止" },
+  };
+  const TOOL_LABELS = {
+    read_file: "读取文件",
+    write_file: "写入文件",
+    list_files: "列出目录",
+    run_command: "执行命令",
+  };
+  const INTRO_HTML = `
+    <div class="intro">
+      <div class="eyebrow">YOUR LOCAL AGENT</div>
+      <h1>今天想完成什么？</h1>
+      <p>描述你的任务，我会在当前工作目录内读取文件、执行命令，并把每一步进展都展示给你。</p>
+      <div class="suggestions">
+        <button class="suggestion" type="button" data-prompt="检查项目测试状态并总结结果">检查项目测试状态</button>
+        <button class="suggestion" type="button" data-prompt="列出项目目录结构">列出项目目录</button>
+        <button class="suggestion" type="button" data-prompt="读取 AGENTS.md 并总结要点">读取 AGENTS.md</button>
+      </div>
+    </div>`;
+
+  let taskId = null;
+  let running = false;
+  let submitting = false;
+  let currentStatus = "idle";
+  let startedAt = null;
+  let finishedAt = null;
+  let elapsedTimer = null;
+  let eventSource = null;
+  let typingEl = null;
+  let toolCount = 0;
+  const toolCards = new Map();
+
+  function icon(id) {
+    return `<svg><use href="#${id}"/></svg>`;
+  }
+
+  function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, (char) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    }[char]));
+  }
+
+  function truncate(value, length) {
+    const text = String(value || "");
+    return text.length > length ? text.slice(0, length - 1) + "…" : text;
+  }
+
+  function timeLabel(iso) {
+    const date = iso ? new Date(iso) : new Date();
+    if (Number.isNaN(date.getTime())) return "刚刚";
+    return date.toLocaleTimeString("zh-CN", {
+      hour: "2-digit", minute: "2-digit", hour12: false,
+    });
+  }
+
+  function formatBytes(size) {
+    if (typeof size !== "number") return "";
+    if (size < 1024) return `${size} B`;
+    if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+    return `${(size / 1024 / 1024).toFixed(1)} MB`;
+  }
+
+  function formatElapsed(ms) {
+    if (!Number.isFinite(ms) || ms < 0) return "0s";
+    const seconds = Math.floor(ms / 1000);
+    if (seconds < 60) return `${seconds}s`;
+    const minutes = Math.floor(seconds / 60);
+    const rest = seconds % 60;
+    return `${minutes}m ${rest}s`;
+  }
+
+  function shouldStickToBottom() {
+    return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 180;
+  }
+
+  function scrollBottom(wasNearBottom = true) {
+    if (wasNearBottom) messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+
+  function setStatus(status) {
+    currentStatus = status;
+    const meta = STATUS[status] || STATUS.idle;
+    stateText.textContent = meta.text;
+    stateValue.className = `state-value${meta.cls ? " " + meta.cls : ""}`;
+    runBadge.className = `run-badge ${status === "idle" ? "idle" : (meta.cls || "idle")}`;
+    runBadgeText.textContent = meta.badge;
+  }
+
+  function updateToolCount(value) {
+    toolCount = Math.max(0, Number(value) || 0);
+    toolCountEl.textContent = String(toolCount);
+  }
+
+  function incrementToolCount() {
+    updateToolCount(toolCount + 1);
+  }
+
+  function startTimer(iso) {
+    const parsed = iso ? Date.parse(iso) : NaN;
+    startedAt = Number.isNaN(parsed) ? Date.now() : parsed;
+    finishedAt = null;
+    if (elapsedTimer) clearInterval(elapsedTimer);
+    tickElapsed();
+    elapsedTimer = setInterval(tickElapsed, 1000);
+  }
+
+  function stopTimer(finishedIso) {
+    if (elapsedTimer) clearInterval(elapsedTimer);
+    elapsedTimer = null;
+    const parsed = finishedIso ? Date.parse(finishedIso) : NaN;
+    finishedAt = Number.isNaN(parsed) ? Date.now() : parsed;
+    tickElapsed();
+  }
+
+  function tickElapsed() {
+    if (!startedAt) {
+      elapsedEl.textContent = "0s";
+      return;
+    }
+    const end = finishedAt || Date.now();
+    elapsedEl.textContent = formatElapsed(end - startedAt);
+  }
+
+  function setRunning(value) {
+    running = value;
+    inputEl.disabled = value;
+    sendBtn.disabled = value || submitting;
+    sendBtn.textContent = submitting ? "发送中…" : "发送";
+    stopBtn.style.display = value ? "inline-block" : "none";
+    stopBtn.disabled = false;
+    stopBtn.textContent = "停止";
+  }
+
+  function clearTyping() {
+    if (typingEl) {
+      typingEl.remove();
+      typingEl = null;
+    }
+  }
+
+  function showTyping() {
+    clearTyping();
+    const el = document.createElement("div");
+    el.className = "message";
+    el.innerHTML = `<div class="avatar agent">${icon("spark")}</div>
+      <div class="content"><div class="meta"><strong>MyAgent</strong></div>
+      <div class="typing"><i></i><i></i><i></i></div></div>`;
+    messagesEl.appendChild(el);
+    typingEl = el;
+    scrollBottom(true);
+  }
+
+  function updateDirDetail() {
+    const value = workspaceInput.value.trim();
+    dirDetail.textContent = value || "未设置";
+    dirDetail.title = value || "";
+  }
+
+  function showIntro() {
+    messagesEl.innerHTML = INTRO_HTML;
+    messagesEl.querySelectorAll(".suggestion").forEach((button) => {
+      button.addEventListener("click", () => {
+        inputEl.value = button.dataset.prompt || "";
+        inputEl.focus();
+        autoSize();
+      });
+    });
+  }
+
+  function removeIntro() {
+    const intro = messagesEl.querySelector(".intro");
+    if (intro) intro.remove();
+  }
+
+  function appendMessage(role, bodyBuilder, metaName, timestamp) {
+    const wasNearBottom = shouldStickToBottom();
+    const wrapper = document.createElement("div");
+    wrapper.className = "message";
+    const avatar = document.createElement("div");
+    avatar.className = `avatar ${role}`;
+    if (role === "user") avatar.textContent = "你";
+    else if (role === "notice") avatar.innerHTML = icon("shield");
+    else avatar.innerHTML = icon("spark");
+    const content = document.createElement("div");
+    content.className = "content";
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    const name = document.createElement("strong");
+    name.textContent = metaName;
+    const time = document.createElement("time");
+    time.textContent = timeLabel(timestamp);
+    meta.append(name, time);
+    content.append(meta);
+    bodyBuilder(content);
+    wrapper.append(avatar, content);
+    messagesEl.appendChild(wrapper);
+    scrollBottom(wasNearBottom);
+    return wrapper;
+  }
+
+  function addUserMessage(text, timestamp) {
+    appendMessage("user", (content) => {
+      const body = document.createElement("div");
+      body.className = "text";
+      body.textContent = text;
+      content.appendChild(body);
+    }, "你", timestamp);
+  }
+
+  function addAssistantMessage(text, timestamp) {
+    appendMessage("agent", (content) => {
+      const body = document.createElement("div");
+      body.className = "text";
+      body.textContent = text;
+      content.appendChild(body);
+    }, "MyAgent", timestamp);
+  }
+
+  function addNotice(status, message) {
+    const cls = status === "failed" ? "error" : status === "stopped" ? "stopped" : status === "completed" ? "success" : "info";
+    appendMessage("notice", (content) => {
+      const body = document.createElement("div");
+      body.className = `notice-card ${cls}`;
+      body.textContent = message;
+      content.appendChild(body);
+    }, status === "stopped" ? "任务已停止" : status === "failed" ? "任务失败" : "系统提示");
+  }
+
+  function toolSummary(name, args) {
+    if (!args || typeof args !== "object") return truncate(String(args || ""), 80);
+    if (name === "run_command") return truncate(args.command || "", 90);
+    if (args.path) return truncate(args.path, 90);
+    return "";
+  }
+
+  function toolStatusMarkup(status, durationMs) {
+    if (status === "running") {
+      return `<span class="status running"><span class="spinner"></span>运行中</span>`;
+    }
+    if (status === "stopped") {
+      return `<span class="status stopped">■ 已停止</span>`;
+    }
+    const suffix = typeof durationMs === "number" ? ` · ${durationMs}ms` : "";
+    if (status === "error") {
+      return `<span class="status error">✕ 失败${suffix}</span>`;
+    }
+    return `<span class="status">✓ 成功${suffix}</span>`;
+  }
+
+  function formatToolOutput(name, data, error) {
+    const lines = [];
+    if (error) {
+      lines.push(`错误 [${error.code || "unknown"}] ${error.message || "执行失败"}`);
+    }
+    const payload = data || {};
+    if (name === "read_file" && typeof payload.content === "string") {
+      lines.push(payload.content);
+      if (payload.truncated) lines.push("\n[内容已截断]");
+    } else if (name === "write_file" && typeof payload.bytes_written === "number") {
+      lines.push(`已写入 ${payload.bytes_written} 字节：${payload.path || ""}`);
+    } else if (name === "list_files" && Array.isArray(payload.entries)) {
+      if (payload.entries.length === 0) {
+        lines.push("(空目录)");
+      } else {
+        lines.push(payload.entries.map((entry) => {
+          if (entry.type === "directory") return `${entry.name}/`;
+          if (entry.type === "symlink") return `${entry.name}  [符号链接]`;
+          if (entry.type === "file") return `${entry.name}  (${formatBytes(entry.size)})`;
+          return `${entry.name}  [${entry.type}]`;
+        }).join("\n"));
+      }
+      lines.push(`\n共 ${payload.total ?? payload.entries.length} 项${payload.truncated ? "（已截断）" : ""}`);
+    } else if (name === "run_command") {
+      const stdout = (payload.stdout || "").replace(/\s+$/, "");
+      const stderr = (payload.stderr || "").replace(/\s+$/, "");
+      if (stdout) lines.push(stdout);
+      if (stderr) lines.push(`[标准错误]\n${stderr}`);
+      if (!stdout && !stderr) lines.push("(无输出)");
+      const flags = [];
+      if (typeof payload.exit_code === "number") flags.push(`退出码 ${payload.exit_code}`);
+      if (payload.timed_out) flags.push("已超时");
+      if (payload.stdout_truncated || payload.stderr_truncated) flags.push("输出已截断");
+      if (flags.length) lines.push(`[${flags.join(" · ")}]`);
+    } else if (data && Object.keys(data).length) {
+      lines.push(JSON.stringify(data, null, 2));
+    }
+    return lines.join("\n").trim() || "完成";
+  }
+
+  function toolKey(callId, scope = taskId) {
+    return `${scope || ""}::${callId || ""}`;
+  }
+
+  function addToolCard(call, scope = taskId) {
+    const key = toolKey(call.tool_call_id, scope);
+    const existing = toolCards.get(key);
+    if (existing) return existing;
+    const wasNearBottom = shouldStickToBottom();
+    const wrapper = document.createElement("div");
+    wrapper.className = "tool";
+    wrapper.dataset.callId = call.tool_call_id || "";
+    const iconName = call.name === "run_command" ? "terminal" : call.name === "list_files" ? "folder" : "file";
+    wrapper.innerHTML = `
+      <div class="tool-head">
+        <span class="tool-icon">${icon(iconName)}</span>
+        <span class="tool-name"></span>
+        <span class="tool-path"></span>
+        ${toolStatusMarkup(call.status || "running")}
+      </div>
+      <div class="tool-meta"></div>
+      <div class="tool-body" hidden></div>`;
+    wrapper.querySelector(".tool-name").textContent = call.name || "tool";
+    wrapper.querySelector(".tool-path").textContent = toolSummary(call.name, call.arguments);
+    messagesEl.appendChild(wrapper);
+    toolCards.set(key, wrapper);
+    scrollBottom(wasNearBottom);
+    if (call.status && call.status !== "running") {
+      finishToolCard(call.tool_call_id, {
+        name: call.name,
+        arguments: call.arguments,
+        ok: call.status === "success",
+        data: call.data,
+        error: call.error,
+        duration_ms: call.duration_ms,
+        stopped: call.status === "stopped",
+      }, scope);
+    }
+    return wrapper;
+  }
+
+  function finishToolCard(callId, payload, scope = taskId) {
+    const key = toolKey(callId, scope);
+    let wrapper = toolCards.get(key);
+    if (!wrapper) {
+      wrapper = addToolCard({
+        tool_call_id: callId,
+        name: payload.name,
+        arguments: payload.arguments,
+        status: "running",
+      }, scope);
+    }
+    const wasNearBottom = shouldStickToBottom();
+    const status = payload.stopped ? "stopped" : payload.ok ? "success" : "error";
+    wrapper.querySelector(".status").outerHTML = toolStatusMarkup(status, payload.duration_ms);
+    const meta = wrapper.querySelector(".tool-meta");
+    if (typeof payload.duration_ms === "number") {
+      meta.textContent = `耗时 ${payload.duration_ms} ms`;
+    } else {
+      meta.textContent = "";
+    }
+    const body = wrapper.querySelector(".tool-body");
+    body.hidden = false;
+    body.className = `tool-body${status === "error" ? " error" : ""}`;
+    body.textContent = formatToolOutput(payload.name, payload.data, payload.error);
+    scrollBottom(wasNearBottom);
+    toolCards.delete(key);
+  }
+
+  function markRunningToolsStopped(scope = taskId) {
+    const prefix = `${scope || ""}::`;
+    toolCards.forEach((wrapper, key) => {
+      if (key.startsWith(prefix) && wrapper.querySelector(".status.running")) {
+        const callId = key.slice(prefix.length);
+        finishToolCard(callId, {
+          name: wrapper.querySelector(".tool-name").textContent,
+          ok: false,
+          stopped: true,
+          data: {},
+          error: { code: "stopped", message: "任务已停止，工具未完成。" },
+        }, scope);
+      }
+    });
+  }
+
+  function renderTranscriptItem(item) {
+    if (item.kind === "user") {
+      addUserMessage(item.content, item.timestamp);
+    } else if (item.kind === "assistant") {
+      addAssistantMessage(item.content, item.timestamp);
+    } else if (item.kind === "tool") {
+      addToolCard({
+        tool_call_id: item.tool_call_id,
+        name: item.name,
+        arguments: item.arguments,
+        status: item.status === "success" ? "success" : item.status === "error" ? "error" : item.status === "stopped" ? "stopped" : "running",
+        data: item.data,
+        error: item.error,
+        duration_ms: item.duration_ms,
+        timestamp: item.timestamp,
+      }, item.task_id);
+    } else if (item.kind === "notice") {
+      addNotice(item.status, item.message);
+    }
+  }
+
+  function closeEvents() {
+    if (eventSource) {
+      eventSource.onmessage = null;
+      eventSource.onerror = null;
+      eventSource.close();
+      eventSource = null;
+    }
+  }
+
+  function connectEvents(id) {
+    closeEvents();
+    const source = new EventSource(`/api/tasks/${id}/events`);
+    eventSource = source;
+    source.onmessage = (event) => {
+      let payload;
+      try {
+        payload = JSON.parse(event.data);
+      } catch (err) {
+        return;
+      }
+      if (payload.task_id && payload.task_id !== taskId) return;
+      handleEvent(payload);
+    };
+    source.onerror = () => {
+      if (running) {
+        runBadgeText.textContent = "重连中";
+      }
+    };
+    source.onopen = () => {
+      if (running) {
+        const meta = STATUS[currentStatus] || STATUS.running;
+        runBadgeText.textContent = meta.badge;
+      }
+    };
+  }
+
+  function handleEvent(event) {
+    const data = event.data || {};
+    switch (event.type) {
+      case "task.state": {
+        if (data.status === "pending") {
+          setStatus("pending");
+        } else if (data.status === "running") {
+          setStatus("running");
+          if (!startedAt) startTimer(data.started_at);
+        } else if (["completed", "failed", "stopped"].includes(data.status)) {
+          if (data.finished_at) finishedAt = Date.parse(data.finished_at) || Date.now();
+          setStatus(data.status);
+        }
+        break;
+      }
+      case "model.message": {
+        clearTyping();
+        if (data.content) addAssistantMessage(data.content, event.timestamp);
+        break;
+      }
+      case "tool.started": {
+        clearTyping();
+        addToolCard({
+          tool_call_id: data.tool_call_id,
+          name: data.name,
+          arguments: data.arguments,
+          status: "running",
+        }, event.task_id);
+        incrementToolCount();
+        break;
+      }
+      case "tool.finished": {
+        finishToolCard(data.tool_call_id, data, event.task_id);
+        showTyping();
+        break;
+      }
+      case "task.completed": {
+        finishRun("completed", data);
+        break;
+      }
+      case "task.failed": {
+        addNotice("failed", data.message || data.error || "任务执行失败。");
+        finishRun("failed", data);
+        break;
+      }
+      case "task.stopped": {
+        markRunningToolsStopped(event.task_id);
+        addNotice("stopped", data.message || "任务已停止。");
+        finishRun("stopped", data);
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  function finishRun(status, data) {
+    clearTyping();
+    if (data && data.finished_at) finishedAt = Date.parse(data.finished_at) || Date.now();
+    setStatus(status);
+    stopTimer(null);
+    setRunning(false);
+    submitting = false;
+    sendBtn.textContent = "发送";
+    closeEvents();
+    if (status === "completed") inputEl.focus();
+  }
+
+  async function readJson(response) {
+    try {
+      return await response.json();
+    } catch (err) {
+      return {};
+    }
+  }
+
+  function applyConfig(state) {
+    const model = state.model || "未配置";
+    $("modelLabel").textContent = model;
+    $("modelDetail").textContent = model;
+    const tools = Array.isArray(state.tools) ? state.tools : [];
+    $("toolTotal").textContent = `${tools.length} 个`;
+    const list = $("toolList");
+    list.innerHTML = "";
+    tools.forEach((tool) => {
+      const row = document.createElement("div");
+      row.className = "tool-row";
+      const name = document.createElement("code");
+      name.textContent = tool.name;
+      const label = document.createElement("span");
+      label.textContent = TOOL_LABELS[tool.name] || truncate(tool.description || "", 16);
+      row.append(name, label);
+      list.appendChild(row);
+    });
+    if (state.config_error) {
+      configBanner.hidden = false;
+      configBanner.textContent = state.config_error;
+      securityNote.classList.add("warn");
+      securityNote.textContent = "模型配置缺失，当前只能查看界面，无法提交任务。请设置环境变量后重启服务。";
+    } else {
+      configBanner.hidden = true;
+    }
+  }
+
+  function applyWorkspace(state) {
+    const remembered = localStorage.getItem(WS_KEY) || "";
+    const value = remembered || state.workspace || state.default_workspace || "";
+    workspaceInput.value = value;
+    updateDirDetail();
+  }
+
+  function renderFromState(state) {
+    const task = state.task;
+    const transcript = (state.session && state.session.transcript) || [];
+    if (!task) {
+      if (transcript.length) {
+        transcript.forEach(renderTranscriptItem);
+      } else {
+        showIntro();
+      }
+      updateToolCount(messagesEl.querySelectorAll(".tool").length);
+      setStatus("idle");
+      setRunning(false);
+      startedAt = null;
+      finishedAt = null;
+      stopTimer(null);
+      elapsedEl.textContent = "0s";
+      crumbTitle.textContent = "新任务";
+      return;
+    }
+
+    crumbTitle.textContent = truncate(task.prompt, 28);
+    const terminal = ["completed", "failed", "stopped"].includes(task.status);
+    if (!terminal) {
+      let userRendered = false;
+      transcript.forEach((item) => {
+        if (item.task_id === task.task_id) {
+          if (item.kind === "user" && !userRendered) {
+            addUserMessage(item.content, item.timestamp);
+            userRendered = true;
+          }
+          return;
+        }
+        renderTranscriptItem(item);
+      });
+      if (!userRendered) addUserMessage(task.prompt, task.created_at);
+      updateToolCount(messagesEl.querySelectorAll(".tool").length);
+      taskId = task.task_id;
+      setStatus(task.status);
+      setRunning(true);
+      startTimer(task.started_at || task.created_at);
+      showTyping();
+      connectEvents(task.task_id);
+      return;
+    }
+
+    transcript.forEach(renderTranscriptItem);
+    updateToolCount(messagesEl.querySelectorAll(".tool").length);
+    taskId = task.task_id;
+    setStatus(task.status);
+    setRunning(false);
+    startedAt = Date.parse(task.started_at || task.created_at) || Date.now();
+    stopTimer(task.finished_at || task.started_at || task.created_at);
+    scrollBottom(true);
+  }
+
+  async function init() {
+    setStatus("idle");
+    setRunning(false);
+    elapsedEl.textContent = "0s";
+    bindEvents();
+    try {
+      const response = await fetch("/api/state");
+      const state = await readJson(response);
+      if (!response.ok) {
+        throw new Error(state.detail || `HTTP ${response.status}`);
+      }
+      applyConfig(state);
+      applyWorkspace(state);
+      renderFromState(state);
+    } catch (err) {
+      showIntro();
+      applyWorkspace({});
+      addNotice("failed", `无法获取本地服务状态：${err.message}`);
+    }
+    if (window.matchMedia("(min-width: 761px)").matches) inputEl.focus();
+  }
+
+  async function submitTask() {
+    if (running || submitting) return;
+    const prompt = inputEl.value.trim();
+    const workspace = workspaceInput.value.trim();
+    if (!prompt) {
+      inputEl.focus();
+      return;
+    }
+    if (!workspace) {
+      addNotice("failed", "请先填写工作目录绝对路径。");
+      workspaceInput.focus();
+      return;
+    }
+
+    submitting = true;
+    sendBtn.disabled = true;
+    sendBtn.textContent = "发送中…";
+    try {
+      const response = await fetch("/api/tasks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt, workspace }),
+      });
+      const payload = await readJson(response);
+      if (!response.ok) {
+        throw new Error(payload.detail || `提交失败（HTTP ${response.status}）`);
+      }
+      localStorage.setItem(WS_KEY, workspace);
+      removeIntro();
+      addUserMessage(prompt);
+      inputEl.value = "";
+      autoSize();
+      taskId = payload.task_id;
+      updateToolCount(messagesEl.querySelectorAll(".tool").length);
+      startedAt = null;
+      finishedAt = null;
+      setStatus(payload.status === "pending" ? "pending" : "running");
+      setRunning(true);
+      startTimer(null);
+      showTyping();
+      crumbTitle.textContent = truncate(prompt, 28);
+      connectEvents(taskId);
+    } catch (err) {
+      addNotice("failed", err.message);
+    } finally {
+      submitting = false;
+      sendBtn.textContent = "发送";
+      sendBtn.disabled = running;
+    }
+  }
+
+  async function stopTask() {
+    if (!taskId) return;
+    stopBtn.disabled = true;
+    stopBtn.textContent = "停止中…";
+    try {
+      const response = await fetch(`/api/tasks/${taskId}/stop`, { method: "POST" });
+      const payload = await readJson(response);
+      if (!response.ok) {
+        throw new Error(payload.detail || `请求失败（HTTP ${response.status}）`);
+      }
+    } catch (err) {
+      stopBtn.disabled = false;
+      stopBtn.textContent = "停止";
+      addNotice("failed", `停止请求失败：${err.message}`);
+    }
+  }
+
+  async function newSession() {
+    if (running) {
+      addNotice("info", "任务正在运行，请先停止当前任务。");
+      return;
+    }
+    try {
+      const response = await fetch("/api/session/new", { method: "POST" });
+      const payload = await readJson(response);
+      if (!response.ok) {
+        throw new Error(payload.detail || `请求失败（HTTP ${response.status}）`);
+      }
+      closeEvents();
+      taskId = null;
+      toolCards.clear();
+      updateToolCount(0);
+      setStatus("idle");
+      setRunning(false);
+      startedAt = null;
+      finishedAt = null;
+      stopTimer(null);
+      elapsedEl.textContent = "0s";
+      crumbTitle.textContent = "新任务";
+      messagesEl.innerHTML = "";
+      showIntro();
+      inputEl.focus();
+    } catch (err) {
+      addNotice("failed", `新建会话失败：${err.message}`);
+    }
+  }
+
+  function autoSize() {
+    inputEl.style.height = "auto";
+    inputEl.style.height = `${Math.min(inputEl.scrollHeight, 130)}px`;
+  }
+
+  function bindEvents() {
+    sendBtn.addEventListener("click", submitTask);
+    stopBtn.addEventListener("click", stopTask);
+    newTaskBtn.addEventListener("click", newSession);
+    workspaceInput.addEventListener("input", () => {
+      localStorage.setItem(WS_KEY, workspaceInput.value.trim());
+      updateDirDetail();
+    });
+    inputEl.addEventListener("input", autoSize);
+    inputEl.addEventListener("keydown", (event) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        submitTask();
+      }
+    });
+    window.addEventListener("beforeunload", closeEvents);
+  }
+
+  init();
+})();

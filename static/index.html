@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MyAgent · 本地工作台</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%2320242c'/%3E%3Cpath d='M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z' fill='white'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+  <symbol id="spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z" fill="currentColor"/></symbol>
+  <symbol id="folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 012-2h5l2 3h7a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V6z" fill="none" stroke="currentColor" stroke-width="1.7"/></symbol>
+  <symbol id="chat" viewBox="0 0 24 24"><path d="M5 5h14a2 2 0 012 2v9a2 2 0 01-2 2H9l-5 3v-3H5a2 2 0 01-2-2V7a2 2 0 012-2z" fill="none" stroke="currentColor" stroke-width="1.7"/></symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="terminal" viewBox="0 0 24 24"><path d="M5 7l5 5-5 5M13 17h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6V3zM14 3v5h5" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+  <symbol id="shield" viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4.4-3 7.4-7 9-4-1.6-7-4.6-7-9V6l7-3z" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+</svg>
+
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand"><div class="logo"><svg><use href="#spark"/></svg></div>MyAgent</div>
+    <button class="new-task" id="newTask" type="button"><svg width="16" height="16"><use href="#plus"/></svg>新建任务</button>
+    <div class="nav-label">当前会话</div>
+    <div class="session active">
+      <svg><use href="#chat"/></svg>
+      <span id="sessionLabel">本地会话</span>
+    </div>
+    <div class="sidebar-foot">
+      <span class="local-badge"><span class="dot"></span>本地运行 · 数据不会上传</span>
+      <div class="sidebar-note">模型：<span id="modelLabel">读取中…</span></div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="crumb">工作台 / <strong id="crumbTitle">新任务</strong></div>
+      <div class="topbar-right">
+        <span class="run-badge idle" id="runBadge"><span class="dot"></span><span id="runBadgeText">空闲</span></span>
+        <label class="path" title="当前工作目录">
+          <svg><use href="#folder"/></svg>
+          <input id="workspace" spellcheck="false" autocomplete="off" placeholder="输入工作目录绝对路径">
+        </label>
+      </div>
+    </header>
+
+    <div class="config-banner" id="configBanner" hidden></div>
+
+    <div class="workspace">
+      <section class="conversation">
+        <div class="messages" id="messages" aria-live="polite"></div>
+        <div class="composer-wrap">
+          <div class="composer">
+            <textarea id="input" placeholder="描述一个任务，例如：检查项目测试状态并总结结果" rows="2"></textarea>
+            <div class="composer-actions">
+              <span class="hint"><kbd>Enter</kbd> 发送 · <kbd>Shift + Enter</kbd> 换行</span>
+              <div class="buttons">
+                <button class="btn stop" id="stop" type="button">停止</button>
+                <button class="btn primary" id="send" type="button">发送</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <aside class="inspector">
+        <h2>运行状态</h2>
+        <div class="state-card">
+          <div class="state-title">当前任务</div>
+          <div class="state-value" id="stateValue"><span class="dot"></span><span id="stateText">等待任务</span></div>
+          <div class="stats">
+            <div class="stat"><b id="toolCount">0</b><span>工具调用</span></div>
+            <div class="stat"><b id="elapsed">0s</b><span>运行耗时</span></div>
+          </div>
+        </div>
+
+        <div class="section-title">任务环境</div>
+        <div class="detail-row"><span>模型</span><span id="modelDetail">读取中…</span></div>
+        <div class="detail-row"><span>运行模式</span><span>本地工作区</span></div>
+        <div class="detail-row"><span>工作目录</span><span id="dirDetail" class="dir-detail" title="">—</span></div>
+        <div class="detail-row"><span>可用工具</span><span id="toolTotal">4 个</span></div>
+
+        <div class="section-title">工具列表</div>
+        <div id="toolList"></div>
+
+        <div class="note" id="securityNote"><svg class="note-icon"><use href="#shield"/></svg>文件读写与命令执行限制在当前工作目录内；服务默认只监听 127.0.0.1。</div>
+      </aside>
+    </div>
+  </main>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>

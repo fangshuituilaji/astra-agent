@@ -1,0 +1,280 @@
+"""Agent 主循环：串联模型响应、工具调用和观察结果。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from typing import Any, Awaitable, TypeVar
+
+from app.model import ModelClient, ModelError
+from app.schemas import TaskState, ToolCallRequest
+from app.tasks import Session, TaskRecord
+from app.tools.base import ToolContext
+from app.tools.registry import ToolRegistry
+
+
+logger = logging.getLogger("myagent.agent")
+
+T = TypeVar("T")
+
+
+class TaskStopped(Exception):
+    """任务已被用户停止。"""
+
+
+def build_system_prompt(workspace: str) -> str:
+    return (
+        "你是 MyAgent，一个在用户本地工作目录中执行任务的个人 Agent。\n"
+        f"当前工作目录：{workspace}\n\n"
+        "工作规则：\n"
+        "1. 使用提供的工具读取文件、写入文件、列出目录或执行命令，不要编造工具结果。\n"
+        "2. 文件路径优先使用相对工作目录的路径；所有操作都限制在当前工作目录内。\n"
+        "3. 命令必须是能在非交互环境下结束的命令；不要启动需要持续运行或等待输入的程序。\n"
+        "4. 每次工具调用后，根据返回结果决定下一步：继续调用工具，或给出最终回复。\n"
+        "5. 工具失败时说明可读原因，并根据错误决定重试、调整方案或结束任务。\n"
+        "6. 任务完成后，用简洁的中文总结你做了什么、结果如何；不要输出与任务无关的内容。"
+    )
+
+
+class AgentRunner:
+    def __init__(
+        self,
+        task: TaskRecord,
+        session: Session,
+        model: ModelClient,
+        registry: ToolRegistry,
+    ) -> None:
+        self.task = task
+        self.session = session
+        self.model = model
+        self.registry = registry
+        self._finished = False
+
+    async def run(self) -> None:
+        task = self.task
+        logger.info("任务开始 task=%s workspace=%s", task.id, task.workspace)
+        await task.set_state(TaskState.RUNNING)
+        self.session.messages.append({"role": "user", "content": task.prompt})
+        try:
+            while True:
+                self._raise_if_stopped()
+                reply = await self._await_or_stop(
+                    self.model.complete(self._chat_messages(), self.registry.definitions())
+                )
+
+                if reply.tool_calls:
+                    await self._handle_tool_calls(reply.tool_calls, reply.content)
+                    continue
+
+                content = (reply.content or "").strip()
+                if not content:
+                    raise ModelError("模型既没有返回文本，也没有请求工具。")
+                self.session.messages.append({"role": "assistant", "content": content})
+                self.session.record_assistant(task.id, content)
+                await task.publish("model.message", {"content": content, "final": True})
+                await self._finish(
+                    TaskState.COMPLETED,
+                    "task.completed",
+                    {"message": "任务已完成。", "content": content},
+                )
+                return
+        except TaskStopped:
+            self.session.close_running_tools()
+            self.session.record_notice(task.id, "stopped", "任务已停止。")
+            await self._finish(
+                TaskState.STOPPED,
+                "task.stopped",
+                {"message": "任务已停止。"},
+            )
+        except ModelError as exc:
+            task.error = exc.message
+            self.session.close_running_tools()
+            self.session.record_notice(task.id, "failed", exc.message)
+            await self._finish(
+                TaskState.FAILED,
+                "task.failed",
+                {"message": exc.message},
+            )
+        except asyncio.CancelledError:
+            self.session.close_running_tools()
+            task.error = "任务已停止。"
+            self.session.record_notice(task.id, "stopped", "任务已停止。")
+            await self._finish(
+                TaskState.STOPPED,
+                "task.stopped",
+                {"message": "任务已停止。"},
+            )
+            raise
+        except Exception as exc:  # noqa: BLE001 - 任务边界必须兜底，服务不能退出
+            logger.warning("任务异常 task=%s type=%s", task.id, type(exc).__name__)
+            message = f"任务执行异常：{type(exc).__name__}"
+            task.error = message
+            self.session.close_running_tools()
+            self.session.record_notice(task.id, "failed", message)
+            await self._finish(
+                TaskState.FAILED,
+                "task.failed",
+                {"message": message},
+            )
+        finally:
+            task.current_process = None
+            logger.info(
+                "任务结束 task=%s state=%s tools=%s",
+                task.id,
+                task.state.value,
+                task.tool_count,
+            )
+
+    def _chat_messages(self) -> list[dict[str, Any]]:
+        return [
+            {"role": "system", "content": build_system_prompt(self.task.workspace)},
+            *self.session.messages,
+        ]
+
+    async def _handle_tool_calls(
+        self,
+        tool_calls: list[ToolCallRequest],
+        content: str | None,
+    ) -> None:
+        task = self.task
+        if content and content.strip():
+            text = content.strip()
+            self.session.record_assistant(task.id, text)
+            await task.publish("model.message", {"content": text, "final": False})
+
+        assistant_message: dict[str, Any] = {
+            "role": "assistant",
+            "content": content,
+            "tool_calls": [
+                {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {"name": call.name, "arguments": call.arguments},
+                }
+                for call in tool_calls
+            ],
+        }
+        self.session.messages.append(assistant_message)
+
+        for call in tool_calls:
+            self._raise_if_stopped()
+            await self._execute_tool(call)
+
+    async def _execute_tool(self, call: ToolCallRequest) -> None:
+        task = self.task
+        display_arguments: Any
+        try:
+            parsed = json.loads(call.arguments) if call.arguments.strip() else {}
+            display_arguments = parsed
+        except json.JSONDecodeError:
+            display_arguments = call.arguments
+
+        await task.publish(
+            "tool.started",
+            {
+                "tool_call_id": call.id,
+                "name": call.name,
+                "arguments": display_arguments,
+            },
+        )
+        self.session.record_tool_started(
+            task.id, call.id, call.name, display_arguments
+        )
+        task.tool_count += 1
+
+        result = await self._await_or_stop(
+            self.registry.execute(
+                call.name,
+                call.arguments,
+                ToolContext(workspace=task.workspace, task=task),
+            )
+        )
+        error = result.error.model_dump() if result.error else None
+        logger.info(
+            "工具完成 task=%s tool=%s ok=%s duration_ms=%s",
+            task.id,
+            call.name,
+            result.ok,
+            result.duration_ms,
+        )
+        self.session.record_tool_finished(
+            task.id,
+            call.id,
+            call.name,
+            display_arguments,
+            result.ok,
+            result.data,
+            error,
+            result.duration_ms,
+        )
+        await task.publish(
+            "tool.finished",
+            {
+                "tool_call_id": call.id,
+                "name": call.name,
+                "arguments": display_arguments,
+                "ok": result.ok,
+                "data": result.data,
+                "error": error,
+                "duration_ms": result.duration_ms,
+            },
+        )
+        self.session.messages.append(
+            {
+                "role": "tool",
+                "tool_call_id": call.id,
+                "content": json.dumps(
+                    result.model_dump(mode="json"), ensure_ascii=False
+                ),
+            }
+        )
+
+    async def _await_or_stop(self, awaitable: Awaitable[T]) -> T:
+        """等待模型或工具完成，同时响应用户停止。"""
+        if self.task.stop_requested:
+            raise TaskStopped()
+
+        future = asyncio.ensure_future(awaitable)
+        stop_waiter = asyncio.ensure_future(self.task.stop_event.wait())
+        try:
+            done, _ = await asyncio.wait(
+                {future, stop_waiter}, return_when=asyncio.FIRST_COMPLETED
+            )
+        except asyncio.CancelledError:
+            future.cancel()
+            stop_waiter.cancel()
+            await asyncio.gather(future, stop_waiter, return_exceptions=True)
+            raise
+
+        if future in done:
+            stop_waiter.cancel()
+            await asyncio.gather(stop_waiter, return_exceptions=True)
+            return future.result()
+
+        future.cancel()
+        await asyncio.gather(future, return_exceptions=True)
+        raise TaskStopped()
+
+    def _raise_if_stopped(self) -> None:
+        if self.task.stop_requested:
+            raise TaskStopped()
+
+    async def _finish(
+        self,
+        state: TaskState,
+        event_type: str,
+        data: dict[str, Any],
+    ) -> None:
+        if self._finished:
+            return
+        self._finished = True
+        await self.task.set_state(state)
+        await self.task.publish(
+            event_type,
+            {
+                "status": state.value,
+                "error": self.task.error,
+                **data,
+            },
+        )

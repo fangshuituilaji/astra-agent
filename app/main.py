@@ -1,0 +1,245 @@
+"""FastAPI 入口、路由、SSE 与静态页面。"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from app.agent import AgentRunner
+from app.config import PROJECT_ROOT, Settings, load_settings
+from app.model import DeepSeekClient, ModelClient
+from app.schemas import TaskCreateRequest
+from app.tasks import (
+    TaskConflictError,
+    TaskManager,
+    TaskNotFoundError,
+)
+from app.tools.base import ToolError
+from app.tools.files import resolve_workspace
+from app.tools.registry import ToolRegistry, build_default_registry
+
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+)
+logger = logging.getLogger("myagent.api")
+
+STATIC_DIR = PROJECT_ROOT / "static"
+MAX_REQUEST_BYTES = 2 * 1024 * 1024
+SSE_HEARTBEAT_SECONDS = 15.0
+
+
+def _error_detail(message: str) -> dict[str, str]:
+    return {"detail": message}
+
+
+def create_app(
+    settings: Settings | None = None,
+    model: ModelClient | None = None,
+    registry: ToolRegistry | None = None,
+    manager: TaskManager | None = None,
+) -> FastAPI:
+    app = FastAPI(title="MyAgent", version="0.1.0", docs_url=None, redoc_url=None)
+    resolved_settings = settings or load_settings()
+    tool_registry = registry or build_default_registry()
+    task_manager = manager or TaskManager()
+
+    app.state.settings = resolved_settings
+    app.state.registry = tool_registry
+    app.state.manager = task_manager
+    app.state.model = model
+    if model is None and resolved_settings.model_ready:
+        app.state.model = DeepSeekClient(resolved_settings)
+    if resolved_settings.config_error:
+        logger.warning("模型配置缺失，任务提交将被拒绝。")
+
+    @app.middleware("http")
+    async def limit_request_body(request: Request, call_next: Any) -> Any:
+        content_length = request.headers.get("content-length")
+        if content_length and content_length.isdigit():
+            if int(content_length) > MAX_REQUEST_BYTES:
+                return JSONResponse(
+                    status_code=413,
+                    content=_error_detail(
+                        f"请求体超过 {MAX_REQUEST_BYTES // 1024} KB 上限。"
+                    ),
+                )
+        return await call_next(request)
+
+    @app.exception_handler(RequestValidationError)
+    async def handle_validation_error(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        message = "请求参数无效。"
+        errors = exc.errors()
+        if errors:
+            first = errors[0]
+            location = ".".join(str(part) for part in first.get("loc", ())[1:])
+            detail = first.get("msg", "无效")
+            message = f"请求参数无效：{location or '参数'} - {detail}"
+        return JSONResponse(status_code=422, content=_error_detail(message))
+
+    @app.exception_handler(Exception)
+    async def handle_unexpected_error(
+        request: Request, exc: Exception
+    ) -> JSONResponse:
+        logger.warning(
+            "未处理异常 path=%s type=%s", request.url.path, type(exc).__name__
+        )
+        return JSONResponse(
+            status_code=500,
+            content=_error_detail("服务内部错误，请查看本地日志。"),
+        )
+
+    if STATIC_DIR.is_dir():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    @app.get("/")
+    async def index() -> FileResponse:
+        return FileResponse(
+            STATIC_DIR / "index.html",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/state")
+    async def get_state() -> dict[str, Any]:
+        payload = task_manager.state_payload()
+        payload.update(
+            {
+                "model": resolved_settings.model_label,
+                "tools": tool_registry.describe(),
+                "default_workspace": str(PROJECT_ROOT),
+                "config_error": resolved_settings.config_error,
+            }
+        )
+        return payload
+
+    @app.post("/api/tasks", status_code=202)
+    async def create_task(payload: TaskCreateRequest) -> dict[str, Any]:
+        if app.state.model is None:
+            return JSONResponse(
+                status_code=503,
+                content=_error_detail(
+                    resolved_settings.config_error or "模型未配置，无法执行任务。"
+                ),
+            )
+        try:
+            workspace = resolve_workspace(payload.workspace)
+        except ToolError as exc:
+            return JSONResponse(
+                status_code=400,
+                content=_error_detail(exc.message),
+            )
+        try:
+            task = task_manager.create_task(payload.prompt, workspace)
+        except TaskConflictError as exc:
+            return JSONResponse(
+                status_code=409,
+                content=_error_detail(str(exc)),
+            )
+
+        runner = AgentRunner(
+            task=task,
+            session=task_manager.session,
+            model=app.state.model,
+            registry=tool_registry,
+        )
+        task_manager.start_runner(task, runner.run())
+        return {"task_id": task.id, "status": task.state.value}
+
+    @app.get("/api/tasks/{task_id}/events")
+    async def stream_task_events(task_id: str, request: Request) -> StreamingResponse:
+        try:
+            task = task_manager.get_task(task_id)
+        except TaskNotFoundError as exc:
+            return JSONResponse(status_code=404, content=_error_detail(str(exc)))
+
+        start_index = 0
+        last_event_id = request.headers.get("last-event-id")
+        if last_event_id:
+            try:
+                start_index = max(int(last_event_id) + 1, 0)
+            except ValueError:
+                start_index = 0
+
+        async def event_stream() -> Any:
+            index = min(start_index, len(task.events))
+            yield "retry: 2000\n\n"
+            while True:
+                async with task.condition:
+                    if index >= len(task.events) and not task.terminal_event_sent:
+                        try:
+                            await asyncio.wait_for(
+                                task.condition.wait(), timeout=SSE_HEARTBEAT_SECONDS
+                            )
+                        except asyncio.TimeoutError:
+                            pass
+                    batch = task.events[index:]
+                    finished = task.terminal_event_sent and index >= len(task.events)
+                if batch:
+                    for event in batch:
+                        yield event.to_sse()
+                    index += len(batch)
+                    continue
+                if finished:
+                    break
+                yield ": ping\n\n"
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    @app.post("/api/tasks/{task_id}/stop")
+    async def stop_task(task_id: str) -> Any:
+        try:
+            task = await task_manager.stop_task(task_id)
+        except TaskNotFoundError as exc:
+            return JSONResponse(status_code=404, content=_error_detail(str(exc)))
+        return {
+            "task_id": task.id,
+            "status": task.state.value,
+            "stop_requested": task.stop_requested,
+        }
+
+    @app.post("/api/session/new")
+    async def new_session() -> Any:
+        try:
+            task_manager.reset_session()
+        except TaskConflictError as exc:
+            return JSONResponse(status_code=409, content=_error_detail(str(exc)))
+        return {"ok": True}
+
+    return app
+
+
+app = create_app()
+
+
+def main() -> None:
+    import uvicorn
+
+    settings = load_settings()
+    uvicorn.run(
+        "app.main:app",
+        host=settings.host,
+        port=settings.port,
+        reload=False,
+        log_level="info",
+    )
+
+
+if __name__ == "__main__":
+    main()

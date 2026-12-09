@@ -1,0 +1,161 @@
+"""工具注册、参数校验与调用分发。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from dataclasses import dataclass
+from typing import Any, Awaitable, Callable, Iterable
+
+from pydantic import BaseModel, ValidationError
+
+from app.schemas import ToolError as ToolErrorModel
+from app.schemas import ToolResult
+from app.tools.base import ToolContext, ToolError
+
+
+logger = logging.getLogger("myagent.tools")
+
+Handler = Callable[[Any, ToolContext], Awaitable[dict[str, Any]]]
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    name: str
+    description: str
+    args_model: type[BaseModel]
+    handler: Handler
+
+    @property
+    def parameters(self) -> dict[str, Any]:
+        return self.args_model.model_json_schema()
+
+
+class ToolRegistry:
+    def __init__(self, specs: Iterable[ToolSpec] = ()) -> None:
+        self._specs: dict[str, ToolSpec] = {}
+        for spec in specs:
+            self.register(spec)
+
+    def register(self, spec: ToolSpec) -> None:
+        if spec.name in self._specs:
+            raise ValueError(f"工具已注册：{spec.name}")
+        self._specs[spec.name] = spec
+
+    @property
+    def names(self) -> list[str]:
+        return list(self._specs)
+
+    def get(self, name: str) -> ToolSpec | None:
+        return self._specs.get(name)
+
+    def definitions(self) -> list[dict[str, Any]]:
+        """转换为 OpenAI 兼容的 tools 参数。"""
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": spec.name,
+                    "description": spec.description,
+                    "parameters": spec.parameters,
+                },
+            }
+            for spec in self._specs.values()
+        ]
+
+    def describe(self) -> list[dict[str, str]]:
+        return [
+            {"name": spec.name, "description": spec.description}
+            for spec in self._specs.values()
+        ]
+
+    async def execute(
+        self,
+        name: str,
+        raw_arguments: str | dict[str, Any],
+        ctx: ToolContext,
+    ) -> ToolResult:
+        started = time.perf_counter()
+        spec = self.get(name)
+
+        def elapsed_ms() -> int:
+            return int((time.perf_counter() - started) * 1000)
+
+        if spec is None:
+            return ToolResult(
+                ok=False,
+                error=ToolErrorModel(code="unknown_tool", message=f"未知工具：{name}"),
+                duration_ms=elapsed_ms(),
+            )
+
+        try:
+            arguments = self._parse_arguments(raw_arguments)
+            params = spec.args_model.model_validate(arguments)
+            data = await spec.handler(params, ctx)
+            return ToolResult(ok=True, data=data, duration_ms=elapsed_ms())
+        except ToolError as exc:
+            logger.info("工具失败 name=%s code=%s", name, exc.code)
+            return ToolResult(
+                ok=False,
+                data=exc.data,
+                error=ToolErrorModel(code=exc.code, message=exc.message),
+                duration_ms=elapsed_ms(),
+            )
+        except asyncio.CancelledError:
+            raise
+        except ValidationError as exc:
+            message = self._format_validation_error(exc)
+            logger.info("工具参数无效 name=%s", name)
+            return ToolResult(
+                ok=False,
+                error=ToolErrorModel(code="invalid_arguments", message=message),
+                duration_ms=elapsed_ms(),
+            )
+        except Exception as exc:  # noqa: BLE001 - 工具边界必须兜底，避免服务崩溃
+            logger.warning("工具异常 name=%s type=%s", name, type(exc).__name__)
+            return ToolResult(
+                ok=False,
+                error=ToolErrorModel(
+                    code="internal_error",
+                    message=f"工具执行异常：{type(exc).__name__}",
+                ),
+                duration_ms=elapsed_ms(),
+            )
+
+    @staticmethod
+    def _parse_arguments(raw_arguments: str | dict[str, Any]) -> dict[str, Any]:
+        if isinstance(raw_arguments, dict):
+            return raw_arguments
+        if raw_arguments is None or not str(raw_arguments).strip():
+            return {}
+        try:
+            parsed = json.loads(raw_arguments)
+        except json.JSONDecodeError as exc:
+            raise ToolError("invalid_arguments", f"工具参数不是合法的 JSON：{exc.msg}") from exc
+        if not isinstance(parsed, dict):
+            raise ToolError("invalid_arguments", "工具参数必须是 JSON 对象。")
+        return parsed
+
+    @staticmethod
+    def _format_validation_error(exc: ValidationError) -> str:
+        parts = []
+        for item in exc.errors()[:5]:
+            location = ".".join(str(part) for part in item.get("loc", ())) or "参数"
+            parts.append(f"{location}: {item.get('msg', '无效')}")
+        return "工具参数无效：" + "；".join(parts)
+
+
+def build_default_registry() -> ToolRegistry:
+    from app.tools.commands import RUN_COMMAND_SPEC
+    from app.tools.files import LIST_FILES_SPEC, READ_FILE_SPEC, WRITE_FILE_SPEC
+
+    return ToolRegistry(
+        [
+            READ_FILE_SPEC,
+            WRITE_FILE_SPEC,
+            LIST_FILES_SPEC,
+            RUN_COMMAND_SPEC,
+        ]
+    )

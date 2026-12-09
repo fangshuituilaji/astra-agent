@@ -75,11 +75,18 @@ myagent/
 │  ├─ index.html
 │  ├─ styles.css
 │  └─ app.js
-└─ tests/
-   └─ test_technical_design.py
+├─ tests/
+│  ├─ test_technical_design.py
+│  ├─ test_config.py
+│  ├─ test_tools.py
+│  ├─ test_agent.py
+│  ├─ test_api.py
+│  └─ support/fake_openai_server.py   # 本地端到端验证用的假模型服务
+├─ requirements.txt
+└─ README.md
 ```
 
-上述结构用于后续实现，本次仅新增技术文档和对应文档校验测试。
+上述结构已按本文件实现。测试覆盖工具安全边界、Agent 循环、HTTP API/SSE，以及通过内置浏览器完成的端到端验证。
 
 ## 5. Agent 主循环
 
@@ -154,6 +161,7 @@ MVP 提供四个工具：
 | `POST` | `/api/tasks` | 提交任务并启动执行，返回 `task_id` |
 | `GET` | `/api/tasks/{task_id}/events` | 订阅该任务的 SSE 事件 |
 | `POST` | `/api/tasks/{task_id}/stop` | 请求停止当前任务 |
+| `POST` | `/api/session/new` | 清空当前会话并开始新任务；任务运行中返回冲突 |
 
 提交任务请求：
 
@@ -269,3 +277,20 @@ MVP 不实现 Token/费用统计、长期记忆、上下文压缩、任务恢复
 6. 长输出被截断，界面保持可操作。
 7. 当前会话和任务状态在页面刷新前持续可见。
 8. API 密钥不出现在前端、响应或日志中。
+
+## 14. 本地运行与验证
+
+```bash
+python -m venv .venv
+.venv/Scripts/pip install -r requirements.txt        # Windows
+# source .venv/bin/activate && pip install -r requirements.txt  # macOS / Linux
+
+# 配置模型（密钥只放在环境变量中）
+export DEEPSEEK_API_KEY="..."
+export DEEPSEEK_BASE_URL="https://api.deepseek.com/v1"
+export DEEPSEEK_MODEL="deepseek-chat"
+
+.venv/Scripts/python -m app.main
+```
+
+打开 `http://127.0.0.1:8000/`，填写工作目录后提交任务。自动化测试使用 `python -m unittest discover -s tests -v` 运行；浏览器端到端验证可使用 `tests/support/fake_openai_server.py` 启动本地假模型，避免消耗真实 API 配额，具体步骤见 README。

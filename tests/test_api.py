@@ -1,0 +1,334 @@
+"""HTTP API、SSE 与安全边界测试。"""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from typing import Any
+
+from fastapi.testclient import TestClient
+
+from app.config import Settings
+from app.main import create_app
+from app.model import ModelReply
+from app.schemas import ToolCallRequest
+
+
+TERMINAL = {"completed", "failed", "stopped"}
+
+
+class ScriptedModel:
+    def __init__(self, replies: list[ModelReply] | None = None) -> None:
+        self.replies = list(replies or [])
+        self.calls: list[list[dict[str, Any]]] = []
+
+    async def complete(self, messages, tools):
+        self.calls.append(copy.deepcopy(messages))
+        if not self.replies:
+            return ModelReply(content="默认回复。")
+        return self.replies.pop(0)
+
+
+class BlockingModel:
+    def __init__(self) -> None:
+        self.started = threading.Event()
+
+    async def complete(self, messages, tools):
+        self.started.set()
+        await asyncio.Event().wait()
+
+
+class ApiTestCase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = str(Path(self._tmp.name).resolve())
+        (Path(self.workspace) / "demo.txt").write_text("demo", encoding="utf-8")
+        self.settings = Settings(
+            api_key="test-secret-key-value",
+            base_url="http://127.0.0.1:9/v1",
+            model="deepseek-chat",
+        )
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def make_client(self, model) -> TestClient:
+        app = create_app(settings=self.settings, model=model)
+        return TestClient(app)
+
+    def wait_for_terminal(self, client: TestClient, task_id: str, timeout: float = 6.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            state = client.get("/api/state").json()
+            task = state.get("task")
+            if task and task["task_id"] == task_id and task["status"] in TERMINAL:
+                return state
+            time.sleep(0.02)
+        self.fail("任务未在预期时间内进入终态")
+
+    def test_page_and_state_do_not_leak_api_key(self):
+        model = ScriptedModel()
+        with self.make_client(model) as client:
+            page = client.get("/")
+            self.assertEqual(page.status_code, 200)
+            self.assertIn("MyAgent", page.text)
+            self.assertNotIn("test-secret-key-value", page.text)
+
+            state = client.get("/api/state")
+            self.assertEqual(state.status_code, 200)
+            payload = state.json()
+            self.assertEqual(payload["model"], "deepseek-chat")
+            self.assertEqual(len(payload["tools"]), 4)
+            self.assertEqual(payload["session"]["transcript"], [])
+            self.assertIsNone(payload["task"])
+            self.assertNotIn("test-secret-key-value", state.text)
+            self.assertNotIn("DEEPSEEK_API_KEY", state.text)
+            self.assertNotIn("127.0.0.1:9", state.text)
+
+    def test_static_assets_are_served(self):
+        with self.make_client(ScriptedModel()) as client:
+            css = client.get("/static/styles.css")
+            js = client.get("/static/app.js")
+            self.assertEqual(css.status_code, 200)
+            self.assertEqual(js.status_code, 200)
+            self.assertIn("--accent", css.text)
+            self.assertIn("/api/tasks", js.text)
+            self.assertIn("EventSource", js.text)
+
+    def test_submit_task_completes_with_tool_loop(self):
+        model = ScriptedModel(
+            [
+                ModelReply(
+                    content=None,
+                    tool_calls=[
+                        ToolCallRequest(
+                            id="call_1",
+                            name="list_files",
+                            arguments='{"path":"."}',
+                        )
+                    ],
+                ),
+                ModelReply(content="目录里有一个 demo.txt。"),
+            ]
+        )
+        with self.make_client(model) as client:
+            response = client.post(
+                "/api/tasks",
+                json={"prompt": "看看目录", "workspace": self.workspace},
+            )
+            self.assertEqual(response.status_code, 202)
+            task_id = response.json()["task_id"]
+
+            state = self.wait_for_terminal(client, task_id)
+            self.assertEqual(state["task"]["status"], "completed")
+            transcript = state["session"]["transcript"]
+            self.assertEqual(transcript[0]["kind"], "user")
+            self.assertTrue(any(item["kind"] == "tool" for item in transcript))
+            self.assertEqual(transcript[-1]["kind"], "assistant")
+            self.assertIn("demo.txt", json.dumps(transcript, ensure_ascii=False))
+
+    def test_follow_up_task_keeps_session_transcript(self):
+        model = ScriptedModel(
+            [
+                ModelReply(content="第一次任务完成。"),
+                ModelReply(content="第二次任务完成。"),
+            ]
+        )
+        with self.make_client(model) as client:
+            first = client.post(
+                "/api/tasks",
+                json={"prompt": "第一个任务", "workspace": self.workspace},
+            )
+            self.wait_for_terminal(client, first.json()["task_id"])
+
+            second = client.post(
+                "/api/tasks",
+                json={"prompt": "第二个任务", "workspace": self.workspace},
+            )
+            self.assertEqual(second.status_code, 202)
+            state = self.wait_for_terminal(client, second.json()["task_id"])
+
+            kinds = [item["kind"] for item in state["session"]["transcript"]]
+            self.assertEqual(kinds, ["user", "assistant", "user", "assistant"])
+            self.assertEqual(
+                state["session"]["transcript"][0]["content"], "第一个任务"
+            )
+            self.assertEqual(
+                state["session"]["transcript"][-1]["content"], "第二次任务完成。"
+            )
+
+    def test_sse_stream_contains_expected_events(self):
+        model = ScriptedModel(
+            [
+                ModelReply(
+                    content=None,
+                    tool_calls=[
+                        ToolCallRequest(
+                            id="call_1",
+                            name="read_file",
+                            arguments='{"path":"demo.txt"}',
+                        )
+                    ],
+                ),
+                ModelReply(content="读取完成。"),
+            ]
+        )
+        with self.make_client(model) as client:
+            response = client.post(
+                "/api/tasks",
+                json={"prompt": "读取 demo.txt", "workspace": self.workspace},
+            )
+            task_id = response.json()["task_id"]
+            events = []
+            with client.stream(
+                "GET", f"/api/tasks/{task_id}/events"
+            ) as stream:
+                self.assertEqual(stream.status_code, 200)
+                self.assertTrue(
+                    stream.headers["content-type"].startswith("text/event-stream")
+                )
+                for line in stream.iter_lines():
+                    if not line.startswith("data: "):
+                        continue
+                    event = json.loads(line[len("data: "):])
+                    events.append(event)
+                    if event["type"] in ("task.completed", "task.failed", "task.stopped"):
+                        break
+
+            types = [event["type"] for event in events]
+            self.assertIn("task.state", types)
+            self.assertIn("tool.started", types)
+            self.assertIn("tool.finished", types)
+            self.assertIn("model.message", types)
+            self.assertEqual(types[-1], "task.completed")
+            for event in events:
+                self.assertEqual(
+                    set(event),
+                    {"type", "task_id", "timestamp", "data"},
+                )
+
+    def test_conflict_stop_and_reset(self):
+        model = BlockingModel()
+        with self.make_client(model) as client:
+            first = client.post(
+                "/api/tasks",
+                json={"prompt": "阻塞任务", "workspace": self.workspace},
+            )
+            self.assertEqual(first.status_code, 202)
+            task_id = first.json()["task_id"]
+            self.assertTrue(model.started.wait(timeout=3))
+
+            conflict = client.post(
+                "/api/tasks",
+                json={"prompt": "第二个任务", "workspace": self.workspace},
+            )
+            self.assertEqual(conflict.status_code, 409)
+            self.assertIn("正在运行", conflict.json()["detail"])
+
+            reset_conflict = client.post("/api/session/new")
+            self.assertEqual(reset_conflict.status_code, 409)
+
+            stopped = client.post(f"/api/tasks/{task_id}/stop")
+            self.assertEqual(stopped.status_code, 200)
+            self.assertTrue(stopped.json()["stop_requested"])
+
+            state = self.wait_for_terminal(client, task_id)
+            self.assertEqual(state["task"]["status"], "stopped")
+
+            reset = client.post("/api/session/new")
+            self.assertEqual(reset.status_code, 200)
+            state = client.get("/api/state").json()
+            self.assertIsNone(state["task"])
+            self.assertEqual(state["session"]["transcript"], [])
+
+    def test_invalid_workspace_is_rejected(self):
+        with self.make_client(ScriptedModel()) as client:
+            relative = client.post(
+                "/api/tasks",
+                json={"prompt": "任务", "workspace": "relative/dir"},
+            )
+            self.assertEqual(relative.status_code, 400)
+            missing = client.post(
+                "/api/tasks",
+                json={
+                    "prompt": "任务",
+                    "workspace": str(Path(self._tmp.name) / "missing"),
+                },
+            )
+            self.assertEqual(missing.status_code, 400)
+            self.assertIn("工作目录", missing.json()["detail"])
+
+            blank = client.post(
+                "/api/tasks", json={"prompt": "   ", "workspace": self.workspace}
+            )
+            self.assertEqual(blank.status_code, 422)
+
+    def test_missing_model_config_returns_readable_error(self):
+        app = create_app(settings=Settings(), model=None)
+        with TestClient(app) as client:
+            state = client.get("/api/state").json()
+            self.assertIn("DEEPSEEK_API_KEY", state["config_error"])
+            response = client.post(
+                "/api/tasks",
+                json={"prompt": "任务", "workspace": self.workspace},
+            )
+            self.assertEqual(response.status_code, 503)
+            self.assertIn("DEEPSEEK_API_KEY", response.json()["detail"])
+
+    def test_request_body_limit(self):
+        with self.make_client(ScriptedModel()) as client:
+            huge = (
+                '{"prompt":"'
+                + "x" * (2 * 1024 * 1024 + 100)
+                + '","workspace":'
+                + json.dumps(self.workspace)
+                + "}"
+            )
+            response = client.post(
+                "/api/tasks",
+                content=huge.encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            self.assertEqual(response.status_code, 413)
+
+    def test_unknown_task_endpoints(self):
+        with self.make_client(ScriptedModel()) as client:
+            self.assertEqual(
+                client.get("/api/tasks/not-exist/events").status_code, 404
+            )
+            self.assertEqual(
+                client.post("/api/tasks/not-exist/stop").status_code, 404
+            )
+
+    def test_last_event_id_resumes_stream(self):
+        model = ScriptedModel([ModelReply(content="完成。")])
+        with self.make_client(model) as client:
+            response = client.post(
+                "/api/tasks",
+                json={"prompt": "任务", "workspace": self.workspace},
+            )
+            task_id = response.json()["task_id"]
+            self.wait_for_terminal(client, task_id)
+            state = client.get("/api/state").json()
+            last_index = state["task"]["event_count"] - 2
+            events = []
+            with client.stream(
+                "GET",
+                f"/api/tasks/{task_id}/events",
+                headers={"Last-Event-ID": str(last_index)},
+            ) as stream:
+                for line in stream.iter_lines():
+                    if line.startswith("data: "):
+                        events.append(json.loads(line[len("data: "):]))
+            self.assertEqual(events[-1]["type"], "task.completed")
+            self.assertLessEqual(len(events), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

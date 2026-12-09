@@ -1,0 +1,65 @@
+"""API 与工具共用的数据结构。"""
+
+from __future__ import annotations
+
+from enum import Enum
+from typing import Any
+
+from pydantic import BaseModel, Field, field_validator
+
+
+PROMPT_MAX_LENGTH = 20_000
+WORKSPACE_MAX_LENGTH = 1_000
+
+
+class TaskState(str, Enum):
+    PENDING = "pending"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    STOPPED = "stopped"
+
+    @property
+    def is_terminal(self) -> bool:
+        return self in (TaskState.COMPLETED, TaskState.FAILED, TaskState.STOPPED)
+
+
+class TaskCreateRequest(BaseModel):
+    prompt: str = Field(min_length=1, max_length=PROMPT_MAX_LENGTH)
+    workspace: str = Field(min_length=1, max_length=WORKSPACE_MAX_LENGTH)
+
+    @field_validator("prompt")
+    @classmethod
+    def prompt_must_not_be_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("任务内容不能为空。")
+        return cleaned
+
+    @field_validator("workspace")
+    @classmethod
+    def workspace_must_not_be_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("工作目录不能为空。")
+        return cleaned
+
+
+class ToolCallRequest(BaseModel):
+    """模型请求调用某个工具。"""
+
+    id: str
+    name: str
+    arguments: str = "{}"
+
+
+class ToolError(BaseModel):
+    code: str
+    message: str
+
+
+class ToolResult(BaseModel):
+    ok: bool
+    data: dict[str, Any] = Field(default_factory=dict)
+    error: ToolError | None = None
+    duration_ms: int = 0
