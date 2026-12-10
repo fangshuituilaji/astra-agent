@@ -67,5 +67,45 @@ class ProductDesignTests(unittest.TestCase):
         self.assertIn("deepseek-flash", self.content)
 
 
+class DesktopDocsTests(unittest.TestCase):
+    def test_product_design_marks_desktop_features_bold(self):
+        content = PRODUCT.read_text(encoding="utf-8")
+        for marker in (
+            "**桌面启动器**",
+            "**桌面窗口形态**",
+            "**工作目录选择**",
+            "**双击启动**",
+            "**原生窗口**",
+        ):
+            self.assertIn(marker, content)
+        self.assertIn("MyAgent.exe", content)
+
+    def test_readme_documents_desktop_usage(self):
+        readme = README.read_text(encoding="utf-8")
+        for snippet in (
+            "## 桌面版",
+            "MyAgent.exe",
+            "python -m app.desktop",
+            "build_desktop.py",
+            "config.json",
+            "LOCALAPPDATA",
+        ):
+            self.assertIn(snippet, readme)
+        self.assertIn("desktop.py", readme)
+
+    def test_technical_design_documents_desktop_shell(self):
+        technical = TECHNICAL.read_text(encoding="utf-8")
+        for snippet in (
+            "## 15. 桌面启动器与打包",
+            "pywebview",
+            "PyInstaller",
+            "create_file_dialog",
+            "resource_root()",
+            "data_root()",
+            "config.json",
+        ):
+            self.assertIn(snippet, technical)
+
+
 if __name__ == "__main__":
     unittest.main()

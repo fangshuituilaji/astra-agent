@@ -12,11 +12,13 @@
 - SSE 实时推送任务状态、思考摘要、模型消息和工具执行事件。
 - 执行控制：命令超时、输出截断、工作目录边界、手动停止。
 - 页面刷新后恢复当前会话与正在运行的任务状态。
+- 桌面启动器：双击 `MyAgent.exe` 打开原生桌面窗口，首次启动通过文件夹选择框选择工作目录并记忆，关闭窗口即退出。
 
 ## 环境要求
 
 - Python 3.11+
 - 可用的 DeepSeek API Key
+- 桌面版需要 Windows 10/11 与 WebView2 运行时（Windows 11 和已安装 Edge 的系统通常已自带）
 
 ## 安装
 
@@ -83,6 +85,28 @@ export DEEPSEEK_MODEL="deepseek-flash"
 
 `.env` 加载逻辑是项目内置的，不需要额外安装 `python-dotenv`。未配置模型时服务仍可启动，但任务提交会返回可读的配置缺失提示。思考相关配置都有默认值，不写也能正常使用。
 
+## 桌面版
+
+双击 `MyAgent.exe` 即可打开原生桌面窗口，不经过浏览器。首次启动会弹出系统文件夹选择框（类似安装程序选择安装位置），选择的工作目录保存在 `%LOCALAPPDATA%\MyAgent\config.json`，下次启动自动沿用；界面顶部的文件夹按钮可随时重新选择。
+
+开发调试（源码运行，使用项目根目录 `.env`）：
+
+```bash
+.venv/Scripts/python -m app.desktop
+```
+
+构建 exe：
+
+```bash
+.venv/Scripts/pip install -r requirements-build.txt
+.venv/Scripts/python tools/build_desktop.py
+# 产物：dist/MyAgent/MyAgent.exe
+```
+
+打包后的程序从 **exe 同目录的 `.env`** 读取配置；构建脚本会把 `.env`（存在时）和 `.env.example` 复制到产物目录，分发前请移除其中的真实密钥。
+
+桌面窗口默认尺寸取屏幕可用区域约 80%，最小 1024×640；`MYAGENT_PORT` 被占用时自动改用空闲端口。日志写入 `%LOCALAPPDATA%\MyAgent\logs\myagent.log`，关闭窗口即退出并停止后台服务。
+
 ## 使用说明
 
 - **工作目录**：文件读写、目录枚举和命令执行都限制在该目录内；相对路径基于工作目录解析。
@@ -105,6 +129,7 @@ export DEEPSEEK_MODEL="deepseek-flash"
 - Agent 单轮回复、工具结果回传、多工具调用、工具失败、参数非法、模型异常、停止模型等待、停止运行中命令。
 - 思考分段（600 字上限、标点回看、硬切兜底）、100 字阈值、摘要并发与超时、单段摘要失败降级、停止时取消未完成摘要、`reasoning_content` 回传。
 - API 校验、任务冲突、停止幂等、SSE 事件与断点续传、请求体上限、密钥不出现在响应中。
+- 桌面启动器：端口选择、服务就绪与关闭、窗口参数装配、工作目录记忆、路径分层。
 - 技术文档与文档一致性约束。
 
 ### 浏览器端到端验证（不消耗真实 API）
@@ -140,7 +165,8 @@ MYAGENT_PORT=8123 \
 ```text
 app/
   main.py            FastAPI 入口、HTTP API、SSE、静态页面
-  config.py          环境变量与运行配置
+  config.py          环境变量、路径分层与运行配置
+  desktop.py         桌面启动器、后台服务与原生窗口
   schemas.py         API 与工具数据结构
   agent.py           Agent 主循环
   thinking.py        思考累积、分段、摘要任务与降级
@@ -155,6 +181,11 @@ static/
   index.html         工作台页面
   styles.css         页面样式
   app.js             API/SSE 交互与界面渲染
+assets/
+  icon.ico           桌面版应用图标
+tools/
+  build_desktop.py   PyInstaller 构建脚本
+MyAgent.spec         PyInstaller 打包配置
 tests/               自动化测试与假模型服务
 docs/                产品设计文档与技术文档
 ```

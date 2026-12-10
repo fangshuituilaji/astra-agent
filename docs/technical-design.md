@@ -27,16 +27,18 @@
 | 模型 SDK | OpenAI Python SDK | 通过兼容接口流式调用 DeepSeek，读取思考与回复增量 |
 | 前端 | 原生 HTML + CSS + JavaScript | 复用现有 GUI Demo，构建本地单页工作台 |
 | 实时通信 | Server-Sent Events（SSE） | 推送思考、模型输出、工具状态和任务状态 |
+| 桌面窗口 | pywebview（Windows 使用 WebView2 / EdgeChromium） | 在原生窗口中承载工作台，提供应用图标、原生标题栏与目录选择对话框 |
+| 桌面打包 | PyInstaller | 打包为 `dist/MyAgent/MyAgent.exe`（onedir），无需用户安装 Python |
 | 文件与进程 | Python 标准库 | 文件读写、目录枚举和子进程管理 |
 | 状态存储 | 进程内存 | 保存当前任务、当前会话记录和摘要状态 |
 
-MVP 不引入数据库、前端框架、消息队列、向量数据库或容器编排。模型密钥仅从环境变量读取，不进入前端、日志或代码仓库。
+MVP 不引入数据库、前端框架、消息队列、向量数据库或容器编排。模型密钥仅从环境变量读取，不进入前端、日志或代码仓库。桌面版不改变本地 HTTP/SSE 架构：窗口加载的仍是本机 FastAPI 服务，Web 模式与桌面模式共用同一套前后端代码。
 
 ## 3. 总体架构
 
 ```text
-浏览器
-  │  HTTP / SSE
+pywebview 原生窗口 / 浏览器
+  │  本地 HTTP / SSE
   ▼
 FastAPI
   ├─ 静态页面与 API 路由
@@ -51,6 +53,7 @@ FastAPI
 
 职责划分：
 
+- **桌面启动器**：选择可用端口、在后台线程启动 Uvicorn、创建原生窗口；窗口关闭时停止服务，首次启动通过原生目录对话框选择工作目录并记忆。
 - **前端**：采集任务和工作目录，展示思考、回复、工具事件，提供发送与停止操作。
 - **API 层**：启动任务、订阅事件、停止任务，不实现 Agent 决策逻辑。
 - **Agent Runner**：维护当前会话上下文，执行模型与工具之间的循环。
@@ -65,6 +68,7 @@ myagent/
 ├─ app/
 │  ├─ main.py               # FastAPI 入口、路由和静态页面
 │  ├─ config.py             # 环境变量与运行配置
+│  ├─ desktop.py            # 桌面启动器、后台服务与原生窗口
 │  ├─ schemas.py            # API 与工具数据结构
 │  ├─ agent.py              # Agent 主循环
 │  ├─ thinking.py           # 思考累积、分块、摘要任务与降级
@@ -86,7 +90,11 @@ myagent/
 │  ├─ test_agent.py
 │  ├─ test_thinking.py      # 分块、阈值、摘要降级与停止
 │  ├─ test_api.py
+│  ├─ test_desktop.py       # 端口选择、窗口装配与工作目录记忆
 │  └─ support/fake_openai_server.py   # 本地端到端验证用的假模型服务
+├─ assets/icon.ico          # 应用图标
+├─ tools/build_desktop.py   # 桌面版构建脚本
+├─ MyAgent.spec             # PyInstaller 打包配置
 ├─ requirements.txt
 └─ README.md
 ```
@@ -363,6 +371,23 @@ MVP 不实现命令审批 UI 和完整权限系统，但必须保留以下基础
 
 密钥不提供默认值。配置缺失时服务给出可读错误，不向前端返回密钥内容。数值型配置需在加载时校验为正整数，非法值给出可读配置错误。思考分段、触发阈值和摘要长度均从配置读取，实现中不得硬编码。
 
+Web 模式从项目根目录的 `.env` 读取配置；打包后的桌面版从 **exe 同目录的 `.env`** 读取，便于用户直接修改。桌面版另有以下本地数据位置：
+
+| 路径 | 用途 |
+|---|---|
+| `%LOCALAPPDATA%\MyAgent\config.json` | 保存用户选择的工作目录 |
+| `%LOCALAPPDATA%\MyAgent\logs\myagent.log` | 桌面模式运行日志 |
+| `%LOCALAPPDATA%\MyAgent\webview\` | WebView2 会话数据（localStorage 等） |
+
+### 11.1 路径分层
+
+为避免 PyInstaller 冻结后资源路径错位，配置模块提供两个根目录：
+
+- `resource_root()`：打包后取 `sys._MEIPASS`，源码运行取项目根，用于 `static/` 等只读资源。
+- `data_root()`：打包后取 `sys.executable` 所在目录，源码运行取项目根，用于 `.env` 与桌面模式默认工作目录。
+
+两者分离后，静态页面从打包目录读取，用户配置从 exe 同目录读取，互不影响。
+
 ## 12. 错误处理与可观测性
 
 - 模型请求失败：展示可读错误，保留当前会话，不使服务退出。
@@ -392,6 +417,10 @@ MVP 不实现 Token/费用统计、长期记忆、上下文压缩、任务恢复
 11. 思考原文可展开查看，摘要失败不影响任务完成和原文展示。
 12. 带工具的多轮请求正确回传 `reasoning_content`，切换模型后不出现 400 错误。
 13. 思考累积与摘要生成过程中，用户停止任务能够立即中断并取消未完成摘要。
+14. 双击 `MyAgent.exe` 直接出现原生桌面窗口，无浏览器地址栏、标签页和控制台窗口。
+15. 窗口默认尺寸随屏幕可用区域自适应（约为 80%），不小于 1024×640，居中显示。
+16. 首次启动自动弹出原生文件夹选择框，选择结果写入 `config.json` 并在下次启动沿用；界面中可随时重新选择。
+17. 关闭窗口后进程退出、后台服务停止；端口被占用时自动改用空闲端口。
 
 ## 14. 本地运行与验证
 
@@ -411,4 +440,59 @@ export DEEPSEEK_MODEL="deepseek-flash"
 
 打开 `http://127.0.0.1:8000/`，填写工作目录后提交任务。自动化测试使用 `python -m unittest discover -s tests -v` 运行；浏览器端到端验证可使用 `tests/support/fake_openai_server.py` 启动本地假模型，避免消耗真实 API 配额，具体步骤见 README。
 
+桌面版开发调试与打包：
+
+```bash
+# 开发调试：直接以桌面窗口启动（使用项目根目录 .env）
+.venv/Scripts/python -m app.desktop
+
+# 构建 exe：先安装构建依赖，再运行构建脚本
+.venv/Scripts/pip install -r requirements-build.txt
+.venv/Scripts/python tools/build_desktop.py
+
+# 产物
+dist/MyAgent/MyAgent.exe
+```
+
+桌面模式默认加载打包/源码目录作为工作目录；若 `%LOCALAPPDATA%\MyAgent\config.json` 中没有已保存目录，窗口加载完成后会自动弹出原生文件夹选择框。构建脚本会把 `.env`（存在时）和 `.env.example` 复制到 `dist/MyAgent/`，因此构建机上的密钥会随产物目录一起存在，分发前需要移除。
+
 假模型服务需同时支持两类请求：`stream=true` 时按 OpenAI SSE 格式返回 `reasoning_content`、`content` 和 `tool_calls` 增量；摘要请求（system prompt 含“思考摘要器”）返回普通 JSON 短摘要。浏览器验证至少覆盖：长思考摘要逐段出现、短思考直接展示原文、点击思考行展开原文、刷新后思考与摘要恢复、思考过程中停止任务。
+
+## 15. 桌面启动器与打包
+
+### 15.1 窗口与服务生命周期
+
+- 使用 pywebview 创建带原生标题栏的窗口，Windows 渲染后端固定为 `edgechromium`（WebView2），不出现浏览器地址栏或标签页。
+- 窗口标题为 `MyAgent`，默认尺寸取主屏可用区域约 80%，最小 1024×640，居中显示，背景色与工作台一致（`#f5f6f8`）。
+- Uvicorn 以 `uvicorn.Server(Config(app=..., ...))` 形式运行在后台线程，不使用字符串导入，避免打包后二次创建应用。
+- 端口优先使用 `MYAGENT_PORT`；绑定失败时由启动器探测空闲端口，并通过窗口加载对应 URL。
+- 服务就绪判定：启动器轮询 `GET /api/state`，返回 200 后才创建窗口，避免窗口先于服务加载出现错误页。
+- 窗口关闭后 `webview.start()` 返回，启动器设置 `Server.should_exit` 并 join 后台线程，进程退出。
+
+### 15.2 工作目录选择
+
+- 桌面启动器通过 pywebview 的 `js_api` 向前端暴露 `get_workspace_state()` 与 `choose_workspace()`。
+- `choose_workspace()` 调用 `window.create_file_dialog(webview.FOLDER_DIALOG, ...)` 打开系统原生文件夹选择框，默认定位到当前工作目录。
+- 选择结果写入 `%LOCALAPPDATA%\MyAgent\config.json`，同时更新当前服务实例的默认工作目录；下次启动直接沿用。
+- 前端在 `pywebviewready` 事件后启用“选择”按钮；首次启动（配置文件不存在）时自动调用一次选择框，用户取消则继续使用程序所在目录。
+- 浏览器模式下不存在 `window.pywebview`，选择按钮保持隐藏，工作目录仍可手动输入；浏览器与桌面共用 `/api/state` 的 `default_workspace`。
+
+### 15.3 日志
+
+- 桌面模式在导入 `app.main` 之前配置根日志器，写入 `%LOCALAPPDATA%\MyAgent\logs\myagent.log`。
+- Uvicorn 使用 `log_config=None`，复用根日志器，避免无控制台时向 `stderr` 写日志出错。
+- 日志内容仍遵守安全边界：不记录密钥、完整文件内容或思考原文。
+
+### 15.4 打包
+
+- PyInstaller 采用 onedir 模式，`console=False`，产物为 `dist/MyAgent/MyAgent.exe`。
+- `MyAgent.spec` 显式收集 `webview`、`pythonnet`、`clr_loader` 的数据文件、二进制和隐藏导入，包含 `webview.platforms.edgechromium`、`webview.platforms.winforms`、`clr`；排除未使用的 Qt/GTK 后端。
+- `static/` 通过 datas 打包到 `_MEIPASS/static`，由 `resource_root()` 定位。
+- 构建脚本调用 PyInstaller 后复制 `.env` 与 `.env.example` 到产物目录，并打印 exe 路径。
+- 打包环境依赖见 `requirements-build.txt`（PyInstaller、Pillow）；运行环境新增 `pywebview`。
+
+### 15.5 桌面版验证
+
+- 自动化测试覆盖：端口选择、服务就绪与关闭、窗口参数装配、工作目录配置读写、目录选择桥接、路径分层。
+- 桌面窗口本身通过计算机操作（截图）验证：原生窗口出现、页面加载、无控制台、关闭后进程退出。
+- 打包产物需实际启动一次，确认 WebView2 可用且未回退到旧渲染后端。
