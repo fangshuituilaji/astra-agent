@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -12,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.agent import AgentRunner
-from app.config import PROJECT_ROOT, Settings, load_settings
+from app.config import PROJECT_ROOT, RESOURCE_ROOT, Settings, load_settings
 from app.model import DeepSeekClient, ModelClient
 from app.schemas import TaskCreateRequest
 from app.tasks import (
@@ -32,7 +33,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("myagent.api")
 
-STATIC_DIR = PROJECT_ROOT / "static"
+STATIC_DIR = RESOURCE_ROOT / "static"
 MAX_REQUEST_BYTES = 2 * 1024 * 1024
 SSE_HEARTBEAT_SECONDS = 15.0
 
@@ -46,16 +47,21 @@ def create_app(
     model: ModelClient | None = None,
     registry: ToolRegistry | None = None,
     manager: TaskManager | None = None,
+    default_workspace: str | Path | None = None,
 ) -> FastAPI:
     app = FastAPI(title="MyAgent", version="0.1.0", docs_url=None, redoc_url=None)
     resolved_settings = settings or load_settings()
     tool_registry = registry or build_default_registry()
     task_manager = manager or TaskManager()
+    workspace_default = (
+        Path(default_workspace).resolve() if default_workspace else PROJECT_ROOT
+    )
 
     app.state.settings = resolved_settings
     app.state.registry = tool_registry
     app.state.manager = task_manager
     app.state.model = model
+    app.state.default_workspace = workspace_default
     thinking_config = ThinkingConfig.from_settings(resolved_settings)
     if model is None and resolved_settings.model_ready:
         app.state.model = DeepSeekClient(resolved_settings)
@@ -117,7 +123,7 @@ def create_app(
             {
                 "model": resolved_settings.model_label,
                 "tools": tool_registry.describe(),
-                "default_workspace": str(PROJECT_ROOT),
+                "default_workspace": str(app.state.default_workspace),
                 "config_error": resolved_settings.config_error,
             }
         )

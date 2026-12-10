@@ -207,6 +207,30 @@ button { cursor: pointer; }
 
 .path input::placeholder { color: #a4a9b2; }
 
+.path-button {
+  flex: none;
+  border: 1px solid var(--line);
+  background: #fff;
+  color: #4d5563;
+  border-radius: 6px;
+  padding: 3px 9px;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.path-button:hover {
+  border-color: #aab4f7;
+  color: var(--accent);
+}
+
+.path-button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.path-button[hidden] { display: none; }
+
 .config-banner {
   background: #fff8eb;
   color: #7c5c1c;

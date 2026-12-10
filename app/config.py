@@ -4,12 +4,31 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-ENV_FILE = PROJECT_ROOT / ".env"
+
+
+def resource_root() -> Path:
+    """只读资源目录：打包后取解包目录，源码运行取项目根。"""
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS).resolve()
+    return PROJECT_ROOT
+
+
+def data_root() -> Path:
+    """配置与数据目录：打包后取 exe 所在目录，源码运行取项目根。"""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return PROJECT_ROOT
+
+
+RESOURCE_ROOT = resource_root()
+DATA_ROOT = data_root()
+ENV_FILE = DATA_ROOT / ".env"
 _ENV_KEY_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _REASONING_EFFORTS = ("low", "high", "max")
 

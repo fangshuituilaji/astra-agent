@@ -1,0 +1,332 @@
+"""桌面启动器：把本地服务装进原生窗口。"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import socket
+import threading
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
+
+import uvicorn
+
+from app.config import Settings, data_root, load_settings
+
+
+WINDOW_TITLE = "MyAgent"
+WINDOW_BACKGROUND = "#f5f6f8"
+MIN_WINDOW_WIDTH = 1024
+MIN_WINDOW_HEIGHT = 640
+WINDOW_WIDTH_RATIO = 0.8
+WINDOW_HEIGHT_RATIO = 0.8
+DEFAULT_SCREEN_SIZE = (1600, 1000)
+STARTUP_TIMEOUT_SECONDS = 20.0
+READY_POLL_INTERVAL_SECONDS = 0.1
+SERVER_STOP_TIMEOUT_SECONDS = 5.0
+
+logger = logging.getLogger("myagent.desktop")
+
+
+def user_data_root() -> Path:
+    """返回桌面模式的数据目录，默认为 %LOCALAPPDATA%/MyAgent。"""
+    base = os.environ.get("LOCALAPPDATA")
+    if base:
+        return Path(base) / "MyAgent"
+    return Path.home() / ".myagent"
+
+
+@dataclass(frozen=True)
+class DesktopPaths:
+    data_dir: Path
+    config_file: Path
+    log_file: Path
+    webview_storage: Path
+
+
+def desktop_paths(root: Path | None = None) -> DesktopPaths:
+    base = root or user_data_root()
+    return DesktopPaths(
+        data_dir=base,
+        config_file=base / "config.json",
+        log_file=base / "logs" / "myagent.log",
+        webview_storage=base / "webview",
+    )
+
+
+def load_saved_workspace(config_file: Path) -> str | None:
+    """读取上次选择的工作目录；配置缺失、损坏或目录不存在时返回 None。"""
+    try:
+        payload = json.loads(config_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    value = payload.get("workspace")
+    if not isinstance(value, str) or not value.strip():
+        return None
+    candidate = Path(value).expanduser()
+    if not candidate.is_dir():
+        return None
+    return str(candidate.resolve())
+
+
+def save_workspace(config_file: Path, workspace: str | Path) -> str:
+    """保存工作目录并返回规范化后的绝对路径。"""
+    resolved = Path(workspace).expanduser().resolve()
+    config_file.parent.mkdir(parents=True, exist_ok=True)
+    config_file.write_text(
+        json.dumps({"workspace": str(resolved)}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    return str(resolved)
+
+
+def compute_window_size(screen_width: int, screen_height: int) -> tuple[int, int]:
+    """按屏幕尺寸计算默认窗口大小，保证不低于最小尺寸。"""
+    width = max(MIN_WINDOW_WIDTH, min(int(screen_width * WINDOW_WIDTH_RATIO), screen_width))
+    height = max(
+        MIN_WINDOW_HEIGHT, min(int(screen_height * WINDOW_HEIGHT_RATIO), screen_height)
+    )
+    return width, height
+
+
+def primary_screen_size(webview_module: Any) -> tuple[int, int]:
+    """读取主屏可用区域尺寸；任何异常都回退到保守的默认值。"""
+    try:
+        screens = list(getattr(webview_module, "screens", None) or [])
+        if screens:
+            primary = next(
+                (
+                    screen
+                    for screen in screens
+                    if int(getattr(screen, "x", -1)) == 0
+                    and int(getattr(screen, "y", -1)) == 0
+                ),
+                screens[0],
+            )
+            frame = getattr(primary, "frame", None)
+            width = int(
+                getattr(frame, "Width", 0)
+                or getattr(primary, "width", 0)
+                or 0
+            )
+            height = int(
+                getattr(frame, "Height", 0)
+                or getattr(primary, "height", 0)
+                or 0
+            )
+            if width > 0 and height > 0:
+                return width, height
+    except Exception:  # noqa: BLE001 - 屏幕信息仅用于窗口尺寸
+        logger.warning("读取屏幕尺寸失败，使用默认尺寸。", exc_info=True)
+    return DEFAULT_SCREEN_SIZE
+
+
+def pick_port(host: str, preferred: int) -> int:
+    """优先使用配置端口，被占用时返回系统分配的空闲端口。"""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind((host, preferred))
+            return int(probe.getsockname()[1])
+        except OSError:
+            logger.info("端口 %s 不可用，改用空闲端口。", preferred)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind((host, 0))
+        return int(probe.getsockname()[1])
+
+
+class DesktopServer:
+    """在后台线程运行 Uvicorn，并提供就绪等待与优雅关闭。"""
+
+    def __init__(self, app: Any, host: str, port: int) -> None:
+        self.host = host
+        self.port = port
+        self._config = uvicorn.Config(
+            app,
+            host=host,
+            port=port,
+            log_config=None,
+            access_log=False,
+            lifespan="on",
+        )
+        self._server = uvicorn.Server(self._config)
+        self._thread = threading.Thread(
+            target=self._server.run,
+            name="myagent-uvicorn",
+            daemon=True,
+        )
+
+    @property
+    def url(self) -> str:
+        return f"http://{self.host}:{self.port}/"
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def wait_until_ready(self, timeout: float = STARTUP_TIMEOUT_SECONDS) -> None:
+        deadline = time.monotonic() + timeout
+        state_url = f"http://{self.host}:{self.port}/api/state"
+        while time.monotonic() < deadline:
+            if not self._thread.is_alive():
+                raise RuntimeError("后台服务已退出，无法打开桌面窗口。")
+            try:
+                with urllib.request.urlopen(state_url, timeout=1.0) as response:
+                    if response.status == 200:
+                        return
+            except (urllib.error.URLError, OSError):
+                time.sleep(READY_POLL_INTERVAL_SECONDS)
+        raise RuntimeError("后台服务启动超时。")
+
+    def stop(self) -> None:
+        self._server.should_exit = True
+        self._thread.join(timeout=SERVER_STOP_TIMEOUT_SECONDS)
+
+
+class DesktopBridge:
+    """暴露给前端的桌面能力：工作目录状态与原生目录选择。"""
+
+    def __init__(
+        self,
+        app: Any,
+        workspace: str,
+        needs_selection: bool,
+        config_file: Path,
+        dialog_factory: Callable[[str], Any] | None = None,
+    ) -> None:
+        self._app = app
+        self.workspace = workspace
+        self.needs_selection = needs_selection
+        self._config_file = config_file
+        self._dialog_factory = dialog_factory
+
+    def get_workspace_state(self) -> dict[str, Any]:
+        return {
+            "workspace": self.workspace,
+            "needs_selection": self.needs_selection,
+            "desktop": True,
+        }
+
+    def choose_workspace(self) -> dict[str, Any]:
+        selected: Any = None
+        if self._dialog_factory is not None:
+            try:
+                selected = self._dialog_factory(self.workspace)
+            except Exception:  # noqa: BLE001 - 对话框失败不应让窗口崩溃
+                logger.warning("打开目录选择框失败。", exc_info=True)
+                selected = None
+        if selected:
+            candidate = Path(selected[0]).expanduser()
+            if candidate.is_dir():
+                self.workspace = save_workspace(self._config_file, candidate)
+                self.needs_selection = False
+                try:
+                    self._app.state.default_workspace = Path(self.workspace)
+                except Exception:  # noqa: BLE001 - 状态更新失败不影响选择结果
+                    logger.debug("更新默认工作目录失败。", exc_info=True)
+                return {"workspace": self.workspace, "cancelled": False}
+            logger.warning("选择的目录不存在：%s", candidate)
+        return {"workspace": self.workspace, "cancelled": True}
+
+
+def configure_desktop_logging(log_file: Path) -> Path:
+    """桌面模式日志落盘；无控制台时也能排查启动问题。"""
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    formatter = logging.Formatter(
+        "%(asctime)s %(levelname)s %(name)s %(message)s"
+    )
+    for handler in list(root.handlers):
+        if getattr(handler, "_myagent_desktop_file", False):
+            root.removeHandler(handler)
+            handler.close()
+    file_handler = logging.FileHandler(log_file, encoding="utf-8")
+    file_handler.setFormatter(formatter)
+    file_handler._myagent_desktop_file = True  # type: ignore[attr-defined]
+    root.addHandler(file_handler)
+    has_console = any(
+        isinstance(handler, logging.StreamHandler)
+        and not isinstance(handler, logging.FileHandler)
+        for handler in root.handlers
+    )
+    if not has_console:
+        stream_handler = logging.StreamHandler()
+        stream_handler.setFormatter(formatter)
+        stream_handler._myagent_desktop_console = True  # type: ignore[attr-defined]
+        root.addHandler(stream_handler)
+    return log_file
+
+
+def main(
+    webview_module: Any = None,
+    settings: Settings | None = None,
+    paths: DesktopPaths | None = None,
+) -> None:
+    """启动后台服务并打开原生桌面窗口，窗口关闭后退出。"""
+    resolved_paths = paths or desktop_paths()
+    configure_desktop_logging(resolved_paths.log_file)
+    resolved_settings = settings or load_settings()
+
+    if webview_module is None:
+        import webview as webview_module  # noqa: PLC0415 - 延迟导入，便于测试注入
+
+    # 在导入 app.main 之前完成日志配置，避免无控制台环境下 stderr 不可用。
+    from app.main import create_app  # noqa: PLC0415 - 延迟导入，确保日志先就绪
+
+    saved_workspace = load_saved_workspace(resolved_paths.config_file)
+    workspace = saved_workspace or str(data_root().resolve())
+    app = create_app(settings=resolved_settings, default_workspace=workspace)
+
+    port = pick_port(resolved_settings.host, resolved_settings.port)
+    server = DesktopServer(app, resolved_settings.host, port)
+    server.start()
+
+    holder: dict[str, Any] = {}
+    dialog_type = getattr(webview_module, "FOLDER_DIALOG", "FOLDER_DIALOG")
+    bridge = DesktopBridge(
+        app=app,
+        workspace=workspace,
+        needs_selection=saved_workspace is None,
+        config_file=resolved_paths.config_file,
+        dialog_factory=lambda initial: holder["window"].create_file_dialog(
+            dialog_type,
+            directory=initial,
+            allow_multiple=False,
+        ),
+    )
+
+    screen_width, screen_height = primary_screen_size(webview_module)
+    width, height = compute_window_size(screen_width, screen_height)
+    resolved_paths.webview_storage.mkdir(parents=True, exist_ok=True)
+
+    try:
+        server.wait_until_ready()
+        logger.info("桌面服务已就绪：%s", server.url)
+        window = webview_module.create_window(
+            WINDOW_TITLE,
+            server.url,
+            width=width,
+            height=height,
+            min_size=(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT),
+            background_color=WINDOW_BACKGROUND,
+            js_api=bridge,
+        )
+        holder["window"] = window
+        webview_module.start(
+            gui="edgechromium",
+            private_mode=False,
+            storage_path=str(resolved_paths.webview_storage),
+        )
+    finally:
+        server.stop()
+        logger.info("桌面窗口已关闭，服务停止。")
+
+
+if __name__ == "__main__":
+    main()

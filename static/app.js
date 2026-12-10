@@ -8,6 +8,7 @@
   const sendBtn = $("send");
   const stopBtn = $("stop");
   const workspaceInput = $("workspace");
+  const chooseWorkspaceBtn = $("chooseWorkspace");
   const newTaskBtn = $("newTask");
   const stateValue = $("stateValue");
   const stateText = $("stateText");
@@ -804,6 +805,50 @@
     scrollBottom(true);
   }
 
+  let desktopInitialized = false;
+
+  function desktopApi() {
+    return window.pywebview && window.pywebview.api ? window.pywebview.api : null;
+  }
+
+  async function chooseWorkspace() {
+    const api = desktopApi();
+    if (!api) return;
+    chooseWorkspaceBtn.disabled = true;
+    try {
+      const result = await api.choose_workspace();
+      if (result && result.workspace && !result.cancelled) {
+        workspaceInput.value = result.workspace;
+        localStorage.setItem(WS_KEY, result.workspace);
+        updateDirDetail();
+      }
+    } catch (err) {
+      addNotice("failed", `选择工作目录失败：${err.message}`);
+    } finally {
+      chooseWorkspaceBtn.disabled = false;
+    }
+  }
+
+  async function setupDesktopShell() {
+    if (desktopInitialized || !desktopApi()) return;
+    desktopInitialized = true;
+    chooseWorkspaceBtn.hidden = false;
+    document.body.classList.add("desktop-shell");
+    try {
+      const state = await desktopApi().get_workspace_state();
+      if (state && state.workspace) {
+        workspaceInput.value = state.workspace;
+        localStorage.setItem(WS_KEY, state.workspace);
+        updateDirDetail();
+      }
+      if (state && state.needs_selection) {
+        await chooseWorkspace();
+      }
+    } catch (err) {
+      console.warn("桌面模式初始化失败", err);
+    }
+  }
+
   async function init() {
     setStatus("idle");
     setRunning(false);
@@ -823,6 +868,7 @@
       applyWorkspace({});
       addNotice("failed", `无法获取本地服务状态：${err.message}`);
     }
+    setupDesktopShell();
     if (window.matchMedia("(min-width: 761px)").matches) {
       clearDocumentSelection();
       inputEl.focus({ preventScroll: true });
@@ -937,6 +983,8 @@
     sendBtn.addEventListener("click", submitTask);
     stopBtn.addEventListener("click", stopTask);
     newTaskBtn.addEventListener("click", newSession);
+    chooseWorkspaceBtn.addEventListener("click", chooseWorkspace);
+    window.addEventListener("pywebviewready", setupDesktopShell);
     workspaceInput.addEventListener("input", () => {
       localStorage.setItem(WS_KEY, workspaceInput.value.trim());
       updateDirDetail();

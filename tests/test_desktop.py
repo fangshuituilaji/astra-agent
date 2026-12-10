@@ -1,0 +1,304 @@
+"""桌面启动器、工作目录配置与窗口装配测试。"""
+
+from __future__ import annotations
+
+import json
+import logging
+import socket
+import tempfile
+import unittest
+import urllib.request
+from pathlib import Path
+from types import SimpleNamespace
+
+from fastapi.testclient import TestClient
+
+from app.config import Settings
+from app.desktop import (
+    DEFAULT_SCREEN_SIZE,
+    DesktopBridge,
+    DesktopPaths,
+    compute_window_size,
+    desktop_paths,
+    load_saved_workspace,
+    main,
+    pick_port,
+    primary_screen_size,
+    save_workspace,
+)
+from app.main import create_app
+
+
+class FakeScreen:
+    def __init__(
+        self,
+        x: int,
+        y: int,
+        width: int,
+        height: int,
+        frame_width: int | None = None,
+        frame_height: int | None = None,
+    ) -> None:
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+        self.frame = SimpleNamespace(
+            Width=frame_width or width,
+            Height=frame_height or height,
+        )
+
+
+class FakeWindow:
+    def __init__(self, dialog_result: list[str] | None) -> None:
+        self.dialog_result = dialog_result
+        self.dialog_calls: list[dict[str, object]] = []
+
+    def create_file_dialog(
+        self,
+        dialog_type: object,
+        directory: str | None = None,
+        allow_multiple: bool = False,
+    ) -> list[str] | None:
+        self.dialog_calls.append(
+            {
+                "type": dialog_type,
+                "directory": directory,
+                "allow_multiple": allow_multiple,
+            }
+        )
+        return self.dialog_result
+
+
+class FakeWebview:
+    FOLDER_DIALOG = "FOLDER_DIALOG"
+
+    def __init__(
+        self,
+        dialog_result: list[str] | None = None,
+        screens: list[FakeScreen] | None = None,
+    ) -> None:
+        self.screens = (
+            screens
+            if screens is not None
+            else [FakeScreen(0, 0, 1920, 1080, 1920, 1032)]
+        )
+        self.dialog_result = dialog_result
+        self.window: FakeWindow | None = None
+        self.window_kwargs: dict[str, object] | None = None
+        self.start_kwargs: dict[str, object] | None = None
+        self.http_status: int | None = None
+        self.initial_state: dict[str, object] | None = None
+        self.chosen: dict[str, object] | None = None
+        self.url: str | None = None
+
+    def create_window(self, title: str, url: str, **kwargs: object) -> FakeWindow:
+        self.window_kwargs = {"title": title, "url": url, **kwargs}
+        self.window = FakeWindow(self.dialog_result)
+        return self.window
+
+    def start(self, **kwargs: object) -> None:
+        assert self.window_kwargs is not None
+        self.start_kwargs = kwargs
+        api = self.window_kwargs["js_api"]
+        self.initial_state = api.get_workspace_state()
+        if self.initial_state["needs_selection"]:
+            self.chosen = api.choose_workspace()
+        self.url = str(self.window_kwargs["url"])
+        with urllib.request.urlopen(self.url + "api/state", timeout=2) as response:
+            self.http_status = response.status
+
+
+class DesktopUtilsTests(unittest.TestCase):
+    def test_compute_window_size_uses_screen_ratio(self):
+        self.assertEqual(compute_window_size(1920, 1032), (1536, 825))
+        self.assertEqual(compute_window_size(2560, 1400), (2048, 1120))
+
+    def test_compute_window_size_respects_minimum(self):
+        self.assertEqual(compute_window_size(1366, 768), (1092, 640))
+        self.assertEqual(compute_window_size(1024, 600), (1024, 640))
+
+    def test_primary_screen_prefers_origin_and_work_area(self):
+        webview = FakeWebview(
+            screens=[
+                FakeScreen(1920, 0, 1707, 1067, 1707, 1019),
+                FakeScreen(0, 0, 1920, 1080, 1920, 1032),
+            ]
+        )
+        self.assertEqual(primary_screen_size(webview), (1920, 1032))
+
+    def test_primary_screen_falls_back_without_screens(self):
+        self.assertEqual(primary_screen_size(FakeWebview(screens=[])), DEFAULT_SCREEN_SIZE)
+
+    def test_pick_port_falls_back_when_preferred_is_busy(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as blocker:
+            blocker.bind(("127.0.0.1", 0))
+            blocker.listen(1)
+            busy_port = int(blocker.getsockname()[1])
+            fallback_port = pick_port("127.0.0.1", busy_port)
+            self.assertNotEqual(fallback_port, busy_port)
+            self.assertGreater(fallback_port, 0)
+
+    def test_workspace_config_round_trip(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workspace = root / "project"
+            workspace.mkdir()
+            config_file = root / "config.json"
+            saved = save_workspace(config_file, workspace)
+            self.assertEqual(saved, str(workspace.resolve()))
+            self.assertEqual(load_saved_workspace(config_file), saved)
+            payload = json.loads(config_file.read_text(encoding="utf-8"))
+            self.assertEqual(payload["workspace"], saved)
+
+    def test_workspace_config_ignores_invalid_content(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config_file = Path(temp) / "config.json"
+            config_file.write_text("{broken", encoding="utf-8")
+            self.assertIsNone(load_saved_workspace(config_file))
+            config_file.write_text(
+                json.dumps({"workspace": str(Path(temp) / "missing")}),
+                encoding="utf-8",
+            )
+            self.assertIsNone(load_saved_workspace(config_file))
+
+    def test_desktop_paths_root_override(self):
+        root = Path(tempfile.gettempdir()) / "myagent-desktop-test"
+        paths = desktop_paths(root)
+        self.assertEqual(paths.config_file, root / "config.json")
+        self.assertEqual(paths.log_file, root / "logs" / "myagent.log")
+        self.assertEqual(paths.webview_storage, root / "webview")
+
+
+class DesktopBridgeTests(unittest.TestCase):
+    def test_choose_workspace_saves_path_and_updates_default(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workspace = root / "chosen"
+            workspace.mkdir()
+            config_file = root / "config.json"
+            app = SimpleNamespace(
+                state=SimpleNamespace(default_workspace=root)
+            )
+            bridge = DesktopBridge(
+                app=app,
+                workspace=str(root),
+                needs_selection=True,
+                config_file=config_file,
+                dialog_factory=lambda initial: [str(workspace)],
+            )
+            result = bridge.choose_workspace()
+            self.assertEqual(result, {"workspace": str(workspace.resolve()), "cancelled": False})
+            self.assertFalse(bridge.needs_selection)
+            self.assertEqual(app.state.default_workspace, workspace.resolve())
+            self.assertEqual(load_saved_workspace(config_file), str(workspace.resolve()))
+
+    def test_choose_workspace_cancel_keeps_state(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            config_file = root / "config.json"
+            bridge = DesktopBridge(
+                app=SimpleNamespace(state=SimpleNamespace(default_workspace=root)),
+                workspace=str(root),
+                needs_selection=True,
+                config_file=config_file,
+                dialog_factory=lambda initial: None,
+            )
+            result = bridge.choose_workspace()
+            self.assertTrue(result["cancelled"])
+            self.assertEqual(result["workspace"], str(root))
+            self.assertTrue(bridge.needs_selection)
+            self.assertFalse(config_file.exists())
+
+    def test_choose_workspace_survives_dialog_error(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+
+            def broken_dialog(initial: str) -> None:
+                raise RuntimeError("dialog failed")
+
+            bridge = DesktopBridge(
+                app=SimpleNamespace(state=SimpleNamespace(default_workspace=root)),
+                workspace=str(root),
+                needs_selection=True,
+                config_file=root / "config.json",
+                dialog_factory=broken_dialog,
+            )
+            result = bridge.choose_workspace()
+            self.assertTrue(result["cancelled"])
+
+
+class DesktopMainTests(unittest.TestCase):
+    def setUp(self):
+        self._temp = tempfile.TemporaryDirectory()
+        self.root = Path(self._temp.name)
+        self.paths = DesktopPaths(
+            data_dir=self.root / "data",
+            config_file=self.root / "data" / "config.json",
+            log_file=self.root / "data" / "logs" / "myagent.log",
+            webview_storage=self.root / "data" / "webview",
+        )
+        self.settings = Settings(host="127.0.0.1", port=0)
+
+    def tearDown(self):
+        root_logger = logging.getLogger()
+        for handler in list(root_logger.handlers):
+            if getattr(handler, "_myagent_desktop_file", False) or getattr(
+                handler, "_myagent_desktop_console", False
+            ):
+                root_logger.removeHandler(handler)
+                handler.close()
+        self._temp.cleanup()
+
+    def test_main_opens_window_selects_workspace_and_stops_server(self):
+        chosen = self.root / "chosen"
+        chosen.mkdir()
+        fake = FakeWebview(dialog_result=[str(chosen)])
+
+        main(webview_module=fake, settings=self.settings, paths=self.paths)
+
+        assert fake.window_kwargs is not None
+        self.assertEqual(fake.window_kwargs["title"], "MyAgent")
+        self.assertEqual(fake.window_kwargs["width"], 1536)
+        self.assertEqual(fake.window_kwargs["height"], 825)
+        self.assertEqual(fake.window_kwargs["min_size"], (1024, 640))
+        self.assertEqual(fake.start_kwargs["gui"], "edgechromium")
+        self.assertFalse(fake.start_kwargs["private_mode"])
+        self.assertEqual(fake.http_status, 200)
+        self.assertTrue(fake.initial_state["needs_selection"])
+        self.assertEqual(fake.chosen["workspace"], str(chosen.resolve()))
+
+        stored = json.loads(self.paths.config_file.read_text(encoding="utf-8"))
+        self.assertEqual(stored["workspace"], str(chosen.resolve()))
+        self.assertTrue(self.paths.log_file.is_file())
+        self.assertIn("桌面服务已就绪", self.paths.log_file.read_text(encoding="utf-8"))
+
+        assert fake.url is not None
+        port = int(fake.url.rstrip("/").rsplit(":", 1)[1])
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            self.assertNotEqual(probe.connect_ex(("127.0.0.1", port)), 0)
+
+    def test_main_reuses_saved_workspace_without_prompt(self):
+        workspace = self.root / "saved"
+        workspace.mkdir()
+        self.paths.config_file.parent.mkdir(parents=True, exist_ok=True)
+        save_workspace(self.paths.config_file, workspace)
+        fake = FakeWebview(dialog_result=None)
+
+        main(webview_module=fake, settings=self.settings, paths=self.paths)
+
+        self.assertFalse(fake.initial_state["needs_selection"])
+        self.assertIsNone(fake.chosen)
+        self.assertEqual(fake.initial_state["workspace"], str(workspace.resolve()))
+
+    def test_create_app_exposes_custom_default_workspace(self):
+        workspace = self.root / "default"
+        workspace.mkdir()
+        app = create_app(settings=self.settings, default_workspace=workspace)
+        with TestClient(app) as client:
+            payload = client.get("/api/state").json()
+        self.assertEqual(payload["default_workspace"], str(workspace.resolve()))
+
+
+if __name__ == "__main__":
+    unittest.main()
