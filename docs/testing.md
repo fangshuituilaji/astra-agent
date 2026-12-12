@@ -27,12 +27,15 @@
   - 参数非法、文件不存在、目录当文件读、超长写入均返回结构化错误，不抛出未捕获异常。
   - `run_command` 固定在工作目录非交互运行，Windows 下启动命令与 `taskkill` 均携带 `CREATE_NO_WINDOW` 后台静默不弹控制台窗口，超时必终止子进程树，超长输出标记截断，非零退出码返回失败。
 
-### 2.2 Agent 主循环与思考分段摘要
+### 2.2 Agent 主循环与思考分段摘要（含 Magpie 多模型与流式输出）
 
-- 对应代码：`app/agent.py`、`app/model.py`、`app/thinking.py`、`app/events.py`
-- 聚焦测试：`tests.test_agent`、`tests.test_thinking`
-- 浏览器验证：涉及思考展示或停止中断时，用假模型验证普通任务（长思考分段摘要 + 展开原文）、“短思考”（直显原文无箭头）、“停止”（运行中中断且状态变为已停止）及刷新恢复
+- 对应代码：`app/agent.py`、`app/model.py`、`app/magpie.py`、`app/model_manager.py`、`app/thinking.py`、`app/events.py`
+- 聚焦测试：`tests.test_agent`、`tests.test_thinking`、`tests.test_models`
+- 浏览器验证：涉及思考展示、模型切换、正文流式输出或停止中断时，用假 Magpie 网关验证模型列表拉取、主模型/思考摘要模型独立切换、刷新持久化、“流式”场景（确认 `.message.agent.streaming` 逐帧渲染与主/摘要模型分流）、“短思考”与“停止”场景
 - 达成目标与通过标准：
+  - 自动发现 `~/.config/magpie/gateway.json`（或 `MAGPIE_BASE_URL`）拉取 `/v1/models`，过滤非对话模型；Magpie 离线时平滑回退 `.env` 直连配置。
+  - 主模型与思考摘要模型可独立选择（含“跟随主模型”与指定具体模型）并持久化至 `config.json`（与桌面工作目录互不覆盖），实际请求准确路由至对应模型；任务运行中切换返回 `409`，非法模型返回 `422`。
+  - AI 正文通过 `model.message.started` / `model.message.delta` / `model.message` 流式推送并实时 Markdown 渲染，中途停止保留已输出文本。
   - 单轮回复、多工具调用、工具失败回传与模型异常降级均正常进入对应终态，应用不崩溃。
   - 带工具的多轮请求每轮 `assistant` 消息均回传 `reasoning_content`（空思考传 `""`），摘要绝不写入 `session.messages`。
   - 思考分段严格遵守配置阈值（默认 100 字内直显、600 字上限回看标点分段、并发与超时受控），单段或全部摘要失败不影响主任务完成与原文查看，手动停止立即取消未完成摘要与子进程。

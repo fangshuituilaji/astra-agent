@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+from uuid import uuid4
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -53,6 +56,44 @@ def user_logs_dir(home: Path | None = None) -> Path:
 
 def user_webview_dir(home: Path | None = None) -> Path:
     return (home or user_home_dir()) / "webview"
+
+
+def load_user_config(config_file: Path | None = None) -> dict[str, Any]:
+    """读取 ~/.myagent/config.json；缺失或损坏时返回空字典。"""
+    target = config_file or user_config_file()
+    try:
+        payload = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def update_user_config(
+    updates: dict[str, Any],
+    config_file: Path | None = None,
+) -> dict[str, Any]:
+    """原子合并写入 ~/.myagent/config.json，保留未修改字段。"""
+    target = config_file or user_config_file()
+    current = load_user_config(target)
+    merged = dict(current)
+    for key, value in updates.items():
+        if value is None:
+            merged.pop(key, None)
+        else:
+            merged[key] = value
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.parent / f".{target.name}.{os.getpid()}.{uuid4().hex}.tmp"
+    serialized = json.dumps(merged, ensure_ascii=False, indent=2)
+    try:
+        tmp.write_text(serialized, encoding="utf-8")
+        os.replace(tmp, target)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    return merged
 
 
 def legacy_desktop_dir() -> Path | None:
@@ -109,6 +150,11 @@ class Settings:
     thinking_summary_max_chars: int = 40
     thinking_summary_timeout_seconds: float = 30.0
     thinking_summary_concurrency: int = 3
+    summary_model: str | None = None
+    magpie_enabled: bool = False
+    magpie_base_url: str | None = None
+    magpie_api_key: str | None = None
+    magpie_gateway_file: str | None = None
 
     @property
     def model_ready(self) -> bool:
@@ -245,13 +291,23 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         load_dotenv_into(os.environ, user_env_file())
         load_dotenv_into(os.environ, ENV_FILE)
         values: dict[str, str] = os.environ
+        default_magpie_enabled = True
     else:
         values = env
+        default_magpie_enabled = bool(
+            (values.get("MAGPIE_BASE_URL") or "").strip()
+            or (values.get("MAGPIE_GATEWAY_FILE") or "").strip()
+        )
     chunk_chars = _read_int(
         values.get("THINKING_SUMMARY_CHUNK_CHARS"),
         600,
         "THINKING_SUMMARY_CHUNK_CHARS",
         minimum=101,
+    )
+    magpie_enabled = _read_bool(
+        values.get("MAGPIE_ENABLED"),
+        default_magpie_enabled,
+        "MAGPIE_ENABLED",
     )
     return Settings(
         api_key=values.get("DEEPSEEK_API_KEY") or None,
@@ -286,4 +342,9 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
             3,
             "THINKING_SUMMARY_CONCURRENCY",
         ),
+        summary_model=(values.get("THINKING_SUMMARY_MODEL") or "").strip() or None,
+        magpie_enabled=magpie_enabled,
+        magpie_base_url=(values.get("MAGPIE_BASE_URL") or "").strip() or None,
+        magpie_api_key=(values.get("MAGPIE_API_KEY") or "").strip() or None,
+        magpie_gateway_file=(values.get("MAGPIE_GATEWAY_FILE") or "").strip() or None,
     )

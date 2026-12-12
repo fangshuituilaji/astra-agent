@@ -1,0 +1,361 @@
+"""多模型目录管理、Magpie 网关发现与主模型/摘要模型选择持久化。"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from app.config import Settings, load_user_config, update_user_config, user_config_file
+from app.magpie import (
+    DEFAULT_MAGPIE_API_KEY,
+    MagpieCatalog,
+    ModelInfo,
+    fetch_magpie_catalog,
+)
+from app.model import EndpointConfig, ModelError, OpenAICompatClient
+
+
+logger = logging.getLogger("myagent.models")
+
+PREFERRED_DEFAULT_MAGPIE_MODELS = ("deepseek/deepseek-flash",)
+
+
+@dataclass(frozen=True)
+class ModelSelection:
+    main_source: str | None = None
+    main_model: str | None = None
+    summary_mode: str = "follow"
+    summary_source: str | None = None
+    summary_model: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "main_source": self.main_source,
+            "main_model": self.main_model,
+            "summary_mode": self.summary_mode,
+            "summary_source": self.summary_source,
+            "summary_model": self.summary_model,
+        }
+
+
+class ModelManager:
+    """统一管理 Magpie 模型目录、.env 直连回退及主/摘要模型热切换。"""
+
+    def __init__(
+        self,
+        settings: Settings,
+        config_file: Path | None = None,
+    ) -> None:
+        self.settings = settings
+        self.config_file = config_file or user_config_file()
+        self.catalog = MagpieCatalog(enabled=settings.magpie_enabled)
+        self._refreshed = False
+        self._saved_selection = self._load_saved_selection()
+        self.selection = self._resolve_selection(self._saved_selection)
+
+    def _load_saved_selection(self) -> ModelSelection:
+        payload = load_user_config(self.config_file).get("model_selection")
+        if not isinstance(payload, dict):
+            return ModelSelection()
+        main_source = str(payload.get("main_source") or "").strip() or None
+        main_model = str(payload.get("main_model") or "").strip() or None
+        summary_mode = str(payload.get("summary_mode") or "follow").strip().lower()
+        if summary_mode not in ("follow", "custom"):
+            summary_mode = "follow"
+        summary_source = str(payload.get("summary_source") or "").strip() or None
+        summary_model = str(payload.get("summary_model") or "").strip() or None
+        if summary_mode != "custom" or not summary_model:
+            summary_mode = "follow"
+            summary_source = None
+            summary_model = None
+        return ModelSelection(
+            main_source=main_source,
+            main_model=main_model,
+            summary_mode=summary_mode,
+            summary_source=summary_source,
+            summary_model=summary_model,
+        )
+
+    def _direct_model_info(self) -> ModelInfo | None:
+        if not self.settings.model_ready or not self.settings.model:
+            return None
+        model_id = self.settings.model
+        return ModelInfo(
+            id=model_id,
+            source="direct",
+            display_name=model_id,
+            label=f"{model_id} · 直连配置",
+            owned_by="deepseek" if "deepseek" in model_id.lower() else "direct",
+            reasoning=True,
+            reasoning_levels=("low", "high", "max"),
+            tool_call=True,
+        )
+
+    def available_models(self) -> list[ModelInfo]:
+        models: list[ModelInfo] = list(self.catalog.models)
+        direct = self._direct_model_info()
+        if direct is not None:
+            models.append(direct)
+        return models
+
+    def _find_model(
+        self,
+        model_id: str | None,
+        source: str | None = None,
+    ) -> ModelInfo | None:
+        if not model_id:
+            return None
+        candidates = self.available_models()
+        if source:
+            for item in candidates:
+                if item.source == source and item.id == model_id:
+                    return item
+            return None
+        for item in candidates:
+            if item.id == model_id:
+                return item
+        return None
+
+    def _pick_default_main(self) -> ModelInfo | None:
+        magpie_models = list(self.catalog.models)
+        if magpie_models:
+            by_id = {item.id: item for item in magpie_models}
+            for preferred in PREFERRED_DEFAULT_MAGPIE_MODELS:
+                if preferred in by_id:
+                    return by_id[preferred]
+            return magpie_models[0]
+        return self._direct_model_info()
+
+    def _resolve_selection(self, preferred: ModelSelection) -> ModelSelection:
+        main_info = self._find_model(preferred.main_model, preferred.main_source)
+        if main_info is None and preferred.main_model and not preferred.main_source:
+            main_info = self._find_model(preferred.main_model, None)
+        if main_info is None:
+            main_info = self._pick_default_main()
+
+        summary_mode = "follow"
+        summary_info: ModelInfo | None = None
+        if preferred.summary_mode == "custom" and preferred.summary_model:
+            summary_info = self._find_model(
+                preferred.summary_model, preferred.summary_source
+            )
+            if summary_info is not None:
+                summary_mode = "custom"
+        elif self.settings.summary_model and preferred.summary_mode == "follow":
+            env_summary = self._find_model(
+                self.settings.summary_model,
+                main_info.source if main_info else None,
+            ) or self._find_model(self.settings.summary_model, None)
+            if env_summary is not None:
+                summary_info = env_summary
+                summary_mode = "custom"
+
+        return ModelSelection(
+            main_source=main_info.source if main_info else None,
+            main_model=main_info.id if main_info else None,
+            summary_mode=summary_mode,
+            summary_source=summary_info.source if summary_info else None,
+            summary_model=summary_info.id if summary_info else None,
+        )
+
+    @property
+    def needs_initial_refresh(self) -> bool:
+        return self.settings.magpie_enabled and not self._refreshed
+
+    async def refresh(self) -> MagpieCatalog:
+        """重新探测 Magpie 网关并刷新可用模型列表。"""
+        self.catalog = await fetch_magpie_catalog(self.settings)
+        self._refreshed = True
+        # 若用户已有持久化/手动选择则优先恢复，否则在首次探测 Magpie 后优先选择 Magpie 模型。
+        base = self._saved_selection if self._saved_selection.main_model else ModelSelection()
+        self.selection = self._resolve_selection(base)
+        return self.catalog
+
+    def update_selection(
+        self,
+        *,
+        main_model: str | None = None,
+        main_source: str | None = None,
+        summary_mode: str | None = None,
+        summary_model: str | None = None,
+        summary_source: str | None = None,
+    ) -> ModelSelection:
+        """校验并更新主对话模型与思考摘要模型，同时持久化到 config.json。"""
+        next_main_info: ModelInfo | None
+        if main_model is not None:
+            next_main_info = self._find_model(main_model, main_source)
+            if next_main_info is None:
+                raise ValueError(f"模型不可用或未注册：{main_model}")
+        else:
+            next_main_info = self._find_model(
+                self.selection.main_model, self.selection.main_source
+            )
+            if next_main_info is None:
+                next_main_info = self._pick_default_main()
+            if next_main_info is None:
+                raise ValueError("当前没有可用的主对话模型。")
+
+        next_summary_mode = self.selection.summary_mode
+        next_summary_info = (
+            self._find_model(self.selection.summary_model, self.selection.summary_source)
+            if self.selection.summary_mode == "custom"
+            else None
+        )
+
+        if summary_mode is not None or summary_model is not None:
+            resolved_mode = summary_mode
+            if resolved_mode is None:
+                resolved_mode = "custom" if (summary_model or "").strip() else "follow"
+            if resolved_mode == "follow":
+                next_summary_mode = "follow"
+                next_summary_info = None
+            elif resolved_mode == "custom":
+                cleaned_summary = (summary_model or "").strip()
+                if not cleaned_summary:
+                    raise ValueError("选择自定义摘要模型时，summary_model 不能为空。")
+                next_summary_info = self._find_model(cleaned_summary, summary_source)
+                if next_summary_info is None:
+                    raise ValueError(f"摘要模型不可用或未注册：{cleaned_summary}")
+                next_summary_mode = "custom"
+            else:
+                raise ValueError("summary_mode 仅支持 follow 或 custom。")
+
+        updated = ModelSelection(
+            main_source=next_main_info.source,
+            main_model=next_main_info.id,
+            summary_mode=next_summary_mode,
+            summary_source=next_summary_info.source if next_summary_info else None,
+            summary_model=next_summary_info.id if next_summary_info else None,
+        )
+        self.selection = updated
+        self._saved_selection = updated
+        update_user_config({"model_selection": updated.to_dict()}, self.config_file)
+        return updated
+
+    @property
+    def is_ready(self) -> bool:
+        return self._endpoint_for(
+            self.selection.main_source, self.selection.main_model
+        ) is not None
+
+    @property
+    def config_error(self) -> str | None:
+        if self.is_ready:
+            return None
+        if not self.settings.magpie_enabled:
+            return self.settings.config_error
+        if self.catalog.error:
+            return (
+                f"{self.catalog.error} "
+                "也可在 ~/.myagent/.env 中配置 DEEPSEEK_API_KEY、DEEPSEEK_BASE_URL、DEEPSEEK_MODEL 作为直连回退。"
+            )
+        return (
+            "未检测到可用模型：请启动本地 Magpie 并在其中启用至少一个对话模型，"
+            "或在 ~/.myagent/.env 中配置 DEEPSEEK_API_KEY、DEEPSEEK_BASE_URL、DEEPSEEK_MODEL。"
+        )
+
+    def _endpoint_for(
+        self,
+        source: str | None,
+        model_id: str | None,
+    ) -> EndpointConfig | None:
+        info = self._find_model(model_id, source)
+        if info is None:
+            return None
+        if info.source == "magpie":
+            if not self.catalog.connected or not self.catalog.base_url:
+                return None
+            return EndpointConfig(
+                base_url=self.catalog.base_url,
+                api_key=self.settings.magpie_api_key or DEFAULT_MAGPIE_API_KEY,
+                model=info.id,
+                source="magpie",
+                owned_by=info.owned_by,
+                reasoning=info.reasoning,
+                reasoning_levels=info.reasoning_levels,
+            )
+        if info.source == "direct":
+            if not self.settings.model_ready:
+                return None
+            assert self.settings.base_url is not None
+            assert self.settings.api_key is not None
+            return EndpointConfig(
+                base_url=self.settings.base_url,
+                api_key=self.settings.api_key,
+                model=info.id,
+                source="direct",
+                owned_by=info.owned_by,
+                reasoning=info.reasoning,
+                reasoning_levels=info.reasoning_levels,
+            )
+        return None
+
+    def build_client(self) -> OpenAICompatClient:
+        """按当前激活的主模型与摘要模型构造客户端。"""
+        main_endpoint = self._endpoint_for(
+            self.selection.main_source, self.selection.main_model
+        )
+        if main_endpoint is None:
+            raise ModelError(self.config_error or "模型未配置，无法执行任务。")
+
+        summary_endpoint = main_endpoint
+        if self.selection.summary_mode == "custom" and self.selection.summary_model:
+            resolved_summary = self._endpoint_for(
+                self.selection.summary_source, self.selection.summary_model
+            )
+            if resolved_summary is not None:
+                summary_endpoint = resolved_summary
+
+        return OpenAICompatClient(
+            main_endpoint=main_endpoint,
+            summary_endpoint=summary_endpoint,
+            reasoning_effort=self.settings.reasoning_effort,
+        )
+
+    def active_model_label(self) -> str:
+        return self.selection.main_model or self.settings.model_label
+
+    def active_model_display(self) -> str:
+        info = self._find_model(self.selection.main_model, self.selection.main_source)
+        if info is not None:
+            return info.label
+        return self.active_model_label()
+
+    def active_summary_model_id(self) -> str | None:
+        if self.selection.summary_mode == "custom" and self.selection.summary_model:
+            return self.selection.summary_model
+        return self.selection.main_model
+
+    def active_summary_display(self) -> str:
+        if self.selection.summary_mode == "custom" and self.selection.summary_model:
+            info = self._find_model(
+                self.selection.summary_model, self.selection.summary_source
+            )
+            return info.label if info is not None else self.selection.summary_model
+        if self.selection.main_model:
+            return f"跟随主模型（{self.active_model_display()}）"
+        return "跟随主模型"
+
+    def models_payload(self) -> dict[str, Any]:
+        models = [item.to_dict() for item in self.available_models()]
+        return {
+            "model": self.active_model_label(),
+            "model_display": self.active_model_display(),
+            "model_source": self.selection.main_source,
+            "summary_model": self.active_summary_model_id() or "未配置",
+            "summary_model_display": self.active_summary_display(),
+            "summary_follows_main": self.selection.summary_mode != "custom",
+            "config_error": self.config_error,
+            "magpie": {
+                "enabled": self.settings.magpie_enabled,
+                "connected": self.catalog.connected,
+                "addr": self.catalog.addr if self.settings.magpie_enabled else None,
+                "version": self.catalog.version,
+                "model_count": len(self.catalog.models),
+                "error": self.catalog.error if self.settings.magpie_enabled else None,
+            },
+            "selection": self.selection.to_dict(),
+            "models": models,
+        }

@@ -22,6 +22,16 @@
   const configBanner = $("configBanner");
   const securityNote = $("securityNote");
   const dirDetail = $("dirDetail");
+  const mainModelSelect = $("mainModelSelect");
+  const composerModelSelect = $("composerModelSelect");
+  const summaryModelSelect = $("summaryModelSelect");
+  const refreshModelsBtn = $("refreshModels");
+  const gatewayBadge = $("gatewayBadge");
+  const gatewayBadgeText = $("gatewayBadgeText");
+  const modelHint = $("modelHint");
+  const summaryModelLabel = $("summaryModelLabel");
+  const summaryModelDetail = $("summaryModelDetail");
+  const DEFAULT_SECURITY_NOTE_HTML = securityNote ? securityNote.innerHTML : "";
 
   const WS_KEY = "myagent.workspace";
   const STATUS = {
@@ -67,6 +77,11 @@
   let toolCount = 0;
   const toolCards = new Map();
   const thinkingCards = new Map();
+  const streamingMessages = new Map();
+  let turnHasOutput = false;
+  let lastModelState = null;
+  let refreshingModels = false;
+  let savingModels = false;
 
   function icon(id) {
     return `<svg><use href="#${id}"/></svg>`;
@@ -179,6 +194,7 @@
     stopBtn.style.display = value ? "inline-block" : "none";
     stopBtn.disabled = false;
     stopBtn.textContent = "停止";
+    syncModelControlsDisabled();
   }
 
   function clearTyping() {
@@ -434,6 +450,8 @@
       }
       closeEvents();
       taskId = null;
+      turnHasOutput = false;
+      clearStreamingMessages();
       toolCards.clear();
       thinkingCards.clear();
       messagesEl.innerHTML = "";
@@ -466,6 +484,8 @@
       if (sessionId === activeSessionId) {
         closeEvents();
         taskId = null;
+        turnHasOutput = false;
+        clearStreamingMessages();
         toolCards.clear();
         thinkingCards.clear();
         messagesEl.innerHTML = "";
@@ -571,6 +591,81 @@
       renderAssistantMarkdown(body, text);
       content.appendChild(body);
     }, "MyAgent", timestamp);
+  }
+
+  function startStreamingMessage(messageId, timestamp) {
+    if (!messageId) return null;
+    const existing = streamingMessages.get(messageId);
+    if (existing) return existing;
+    clearTyping();
+    turnHasOutput = true;
+    let bodyEl = null;
+    const wrapper = appendMessage("agent", (content) => {
+      const body = document.createElement("div");
+      body.className = "text markdown";
+      content.appendChild(body);
+      bodyEl = body;
+    }, "MyAgent", timestamp);
+    wrapper.classList.add("streaming");
+    wrapper.dataset.messageId = messageId;
+    const entry = {
+      wrapper,
+      body: bodyEl,
+      rawText: "",
+      rafId: null,
+    };
+    streamingMessages.set(messageId, entry);
+    return entry;
+  }
+
+  function flushStreamingMessage(messageId) {
+    const entry = streamingMessages.get(messageId);
+    if (!entry) return;
+    entry.rafId = null;
+    const wasNearBottom = shouldStickToBottom();
+    renderAssistantMarkdown(entry.body, entry.rawText);
+    scrollBottom(wasNearBottom);
+  }
+
+  function appendStreamingDelta(messageId, delta, timestamp) {
+    if (!messageId || !delta) return;
+    const entry = startStreamingMessage(messageId, timestamp);
+    if (!entry) return;
+    entry.rawText += delta;
+    if (entry.rafId === null) {
+      entry.rafId = window.requestAnimationFrame(() => flushStreamingMessage(messageId));
+    }
+  }
+
+  function finishStreamingMessage(messageId, finalContent, timestamp) {
+    const entry = messageId ? streamingMessages.get(messageId) : null;
+    if (!entry) {
+      if (finalContent) addAssistantMessage(finalContent, timestamp);
+      return;
+    }
+    if (entry.rafId !== null) {
+      window.cancelAnimationFrame(entry.rafId);
+      entry.rafId = null;
+    }
+    const wasNearBottom = shouldStickToBottom();
+    entry.wrapper.classList.remove("streaming");
+    renderAssistantMarkdown(entry.body, finalContent || entry.rawText);
+    streamingMessages.delete(messageId);
+    scrollBottom(wasNearBottom);
+  }
+
+  function clearStreamingMessages() {
+    streamingMessages.forEach((entry) => {
+      if (entry.rafId !== null) {
+        window.cancelAnimationFrame(entry.rafId);
+        entry.rafId = null;
+      }
+      entry.wrapper.classList.remove("streaming");
+      if (entry.rawText) {
+        renderAssistantMarkdown(entry.body, entry.rawText);
+      }
+    });
+    streamingMessages.clear();
   }
 
   function addNotice(status, message) {
@@ -962,12 +1057,27 @@
       }
       case "model.thinking.finished": {
         finishThinkingCard(data.thinking_id, data);
-        if (running) showTyping();
+        if (running && !turnHasOutput && streamingMessages.size === 0) showTyping();
+        break;
+      }
+      case "model.message.started": {
+        startStreamingMessage(data.message_id, event.timestamp);
+        break;
+      }
+      case "model.message.delta": {
+        appendStreamingDelta(data.message_id, data.delta || "", event.timestamp);
         break;
       }
       case "model.message": {
         clearTyping();
-        if (data.content) addAssistantMessage(data.content, event.timestamp);
+        turnHasOutput = true;
+        if (data.content) {
+          if (data.message_id) {
+            finishStreamingMessage(data.message_id, data.content, event.timestamp);
+          } else {
+            addAssistantMessage(data.content, event.timestamp);
+          }
+        }
         break;
       }
       case "tool.started": {
@@ -982,6 +1092,7 @@
         break;
       }
       case "tool.finished": {
+        turnHasOutput = false;
         finishToolCard(data.tool_call_id, data, event.task_id);
         showTyping();
         break;
@@ -1014,6 +1125,8 @@
 
   function finishRun(status, data) {
     clearTyping();
+    clearStreamingMessages();
+    turnHasOutput = false;
     if (data && data.finished_at) finishedAt = Date.parse(data.finished_at) || Date.now();
     setStatus(status);
     stopTimer(null);
@@ -1025,6 +1138,229 @@
     focusInputIfIdle();
   }
 
+  function encodeModelOption(source, id) {
+    if (!source || !id) return "";
+    return `${source}::${id}`;
+  }
+
+  function decodeModelOption(raw) {
+    if (!raw || raw === "follow") return { mode: "follow", source: null, model: null };
+    const sep = raw.indexOf("::");
+    if (sep <= 0) return { mode: "custom", source: null, model: raw };
+    return {
+      mode: "custom",
+      source: raw.slice(0, sep),
+      model: raw.slice(sep + 2),
+    };
+  }
+
+  function populateModelSelect(selectEl, models, { includeFollow = false, selectedValue = "" } = {}) {
+    if (!selectEl) return;
+    selectEl.innerHTML = "";
+    if (includeFollow) {
+      const followOption = document.createElement("option");
+      followOption.value = "follow";
+      followOption.textContent = "跟随主模型";
+      selectEl.appendChild(followOption);
+    }
+
+    const magpieModels = models.filter((item) => item.source === "magpie");
+    const directModels = models.filter((item) => item.source !== "magpie");
+
+    const appendGroup = (label, items) => {
+      if (!items.length) return;
+      const group = document.createElement("optgroup");
+      group.label = label;
+      items.forEach((item) => {
+        const opt = document.createElement("option");
+        opt.value = encodeModelOption(item.source, item.id);
+        opt.textContent = item.label || item.display_name || item.id;
+        opt.title = item.id;
+        group.appendChild(opt);
+      });
+      selectEl.appendChild(group);
+    };
+
+    appendGroup("Magpie 本地网关", magpieModels);
+    appendGroup(".env 直连配置", directModels);
+
+    if (!includeFollow && !models.length) {
+      const empty = document.createElement("option");
+      empty.value = "";
+      empty.textContent = "暂无可用模型";
+      selectEl.appendChild(empty);
+    }
+
+    if (selectedValue && Array.from(selectEl.options).some((opt) => opt.value === selectedValue)) {
+      selectEl.value = selectedValue;
+    } else if (includeFollow) {
+      selectEl.value = "follow";
+    }
+  }
+
+  function syncModelControlsDisabled() {
+    const busy = running || savingModels || refreshingModels;
+    const hasModels = Boolean(lastModelState && Array.isArray(lastModelState.models) && lastModelState.models.length);
+    const lockSelects = busy || !hasModels;
+    const title = running ? "任务运行中，暂不可切换模型" : "";
+    [mainModelSelect, composerModelSelect, summaryModelSelect].forEach((el) => {
+      if (!el) return;
+      el.disabled = lockSelects;
+      if (title) el.title = title;
+      else if (el === composerModelSelect) el.title = "主对话模型";
+      else el.title = "";
+    });
+    if (refreshModelsBtn) {
+      refreshModelsBtn.disabled = busy;
+      refreshModelsBtn.classList.toggle("spinning", refreshingModels);
+    }
+  }
+
+  function applyModelState(data) {
+    if (!data || typeof data !== "object") return;
+    lastModelState = data;
+    const modelText = data.model_display || data.model || "未配置";
+    const summaryText = data.summary_model_display || (data.summary_follows_main ? "跟随主模型" : (data.summary_model || "跟随主模型"));
+    $("modelLabel").textContent = modelText;
+    $("modelLabel").title = data.model || modelText;
+    $("modelDetail").textContent = modelText;
+    $("modelDetail").title = data.model || modelText;
+    if (summaryModelLabel) {
+      summaryModelLabel.textContent = data.summary_follows_main ? "跟随主模型" : summaryText;
+      summaryModelLabel.title = summaryText;
+    }
+    if (summaryModelDetail) {
+      summaryModelDetail.textContent = data.summary_follows_main ? "跟随主模型" : summaryText;
+      summaryModelDetail.title = summaryText;
+    }
+
+    const magpie = data.magpie || {};
+    if (gatewayBadge && gatewayBadgeText) {
+      if (magpie.enabled && magpie.connected) {
+        gatewayBadge.className = "gateway-badge connected";
+        gatewayBadgeText.textContent = `Magpie · ${magpie.model_count || 0}`;
+        gatewayBadge.title = magpie.addr ? `已连接本地 Magpie（${magpie.addr}）` : "已连接本地 Magpie";
+      } else if (magpie.enabled) {
+        gatewayBadge.className = "gateway-badge offline";
+        gatewayBadgeText.textContent = "Magpie 未连接";
+        gatewayBadge.title = magpie.error || "未检测到运行中的 Magpie";
+      } else {
+        gatewayBadge.className = "gateway-badge direct";
+        gatewayBadgeText.textContent = "直连模式";
+        gatewayBadge.title = "使用 .env 直连配置";
+      }
+    }
+
+    const models = Array.isArray(data.models) ? data.models : [];
+    const selection = data.selection || {};
+    const mainValue = encodeModelOption(selection.main_source, selection.main_model);
+    const summaryValue = selection.summary_mode === "custom" && selection.summary_model
+      ? encodeModelOption(selection.summary_source, selection.summary_model)
+      : "follow";
+
+    populateModelSelect(mainModelSelect, models, { includeFollow: false, selectedValue: mainValue });
+    populateModelSelect(composerModelSelect, models, { includeFollow: false, selectedValue: mainValue });
+    populateModelSelect(summaryModelSelect, models, { includeFollow: true, selectedValue: summaryValue });
+
+    if (modelHint) {
+      if (magpie.enabled && !magpie.connected && magpie.error) {
+        modelHint.hidden = false;
+        modelHint.textContent = magpie.error;
+      } else if (magpie.enabled && magpie.connected && !magpie.model_count && magpie.error) {
+        modelHint.hidden = false;
+        modelHint.textContent = magpie.error;
+      } else {
+        modelHint.hidden = true;
+        modelHint.textContent = "";
+      }
+    }
+
+    if (data.config_error) {
+      configBanner.hidden = false;
+      configBanner.textContent = data.config_error;
+      securityNote.classList.add("warn");
+      securityNote.textContent = "当前没有可用的模型连接，暂无法提交任务。请启动本地 Magpie 后点击刷新，或在 ~/.myagent/.env 中配置直连参数。";
+    } else {
+      configBanner.hidden = true;
+      configBanner.textContent = "";
+      securityNote.classList.remove("warn");
+      if (DEFAULT_SECURITY_NOTE_HTML) securityNote.innerHTML = DEFAULT_SECURITY_NOTE_HTML;
+    }
+    syncModelControlsDisabled();
+  }
+
+  async function refreshModels() {
+    if (running || refreshingModels) return;
+    refreshingModels = true;
+    syncModelControlsDisabled();
+    try {
+      const response = await fetch("/api/models?refresh=1");
+      const payload = await readJson(response);
+      if (!response.ok) {
+        throw new Error(payload.detail || `刷新模型列表失败（HTTP ${response.status}）`);
+      }
+      applyModelState(payload);
+    } catch (err) {
+      addNotice("failed", err.message);
+    } finally {
+      refreshingModels = false;
+      syncModelControlsDisabled();
+    }
+  }
+
+  async function saveModelSelection(patch) {
+    if (running || savingModels) {
+      if (lastModelState) applyModelState(lastModelState);
+      return;
+    }
+    savingModels = true;
+    syncModelControlsDisabled();
+    try {
+      const response = await fetch("/api/models/selection", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      const payload = await readJson(response);
+      if (!response.ok) {
+        throw new Error(payload.detail || `切换模型失败（HTTP ${response.status}）`);
+      }
+      applyModelState(payload);
+    } catch (err) {
+      addNotice("failed", err.message);
+      if (lastModelState) applyModelState(lastModelState);
+    } finally {
+      savingModels = false;
+      syncModelControlsDisabled();
+    }
+  }
+
+  function handleMainModelChange(rawValue) {
+    const parsed = decodeModelOption(rawValue);
+    if (!parsed.model) return;
+    saveModelSelection({
+      main_source: parsed.source,
+      main_model: parsed.model,
+    });
+  }
+
+  function handleSummaryModelChange(rawValue) {
+    const parsed = decodeModelOption(rawValue);
+    if (parsed.mode === "follow") {
+      saveModelSelection({
+        summary_mode: "follow",
+        summary_source: null,
+        summary_model: null,
+      });
+      return;
+    }
+    saveModelSelection({
+      summary_mode: "custom",
+      summary_source: parsed.source,
+      summary_model: parsed.model,
+    });
+  }
+
   async function readJson(response) {
     try {
       return await response.json();
@@ -1034,9 +1370,7 @@
   }
 
   function applyConfig(state) {
-    const model = state.model || "未配置";
-    $("modelLabel").textContent = model;
-    $("modelDetail").textContent = model;
+    applyModelState(state);
     const tools = Array.isArray(state.tools) ? state.tools : [];
     $("toolTotal").textContent = `${tools.length} 个`;
     const list = $("toolList");
@@ -1051,14 +1385,6 @@
       row.append(name, label);
       list.appendChild(row);
     });
-    if (state.config_error) {
-      configBanner.hidden = false;
-      configBanner.textContent = state.config_error;
-      securityNote.classList.add("warn");
-      securityNote.textContent = "模型配置缺失，当前只能查看界面，无法提交任务。请在 ~/.myagent/.env 或环境变量中配置后重启。";
-    } else {
-      configBanner.hidden = true;
-    }
   }
 
   function applyWorkspace(state) {
@@ -1245,6 +1571,8 @@
       updateToolCount(messagesEl.querySelectorAll(".tool").length);
       startedAt = null;
       finishedAt = null;
+      turnHasOutput = false;
+      clearStreamingMessages();
       setStatus(payload.status === "pending" ? "pending" : "running");
       setRunning(true);
       startTimer(null);
@@ -1291,6 +1619,8 @@
       closeEvents();
       taskId = null;
       activeSessionId = null;
+      turnHasOutput = false;
+      clearStreamingMessages();
       toolCards.clear();
       thinkingCards.clear();
       updateToolCount(0);
@@ -1325,6 +1655,24 @@
     newTaskBtn.addEventListener("click", newSession);
     if (editCrumbTitleBtn) {
       editCrumbTitleBtn.addEventListener("click", editCurrentSessionTitle);
+    }
+    if (refreshModelsBtn) {
+      refreshModelsBtn.addEventListener("click", refreshModels);
+    }
+    if (mainModelSelect) {
+      mainModelSelect.addEventListener("change", (event) => {
+        handleMainModelChange(event.target.value);
+      });
+    }
+    if (composerModelSelect) {
+      composerModelSelect.addEventListener("change", (event) => {
+        handleMainModelChange(event.target.value);
+      });
+    }
+    if (summaryModelSelect) {
+      summaryModelSelect.addEventListener("change", (event) => {
+        handleSummaryModelChange(event.target.value);
+      });
     }
     chooseWorkspaceBtn.addEventListener("click", chooseWorkspace);
     window.addEventListener("pywebviewready", setupDesktopShell);

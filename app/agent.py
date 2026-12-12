@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 from typing import Any, Awaitable, Callable, TypeVar
+from uuid import uuid4
 
 from app.model import ModelClient, ModelError
 from app.schemas import TaskState, ToolCallRequest
@@ -58,7 +60,20 @@ class AgentRunner:
         self._on_auto_title = on_auto_title
         self._thinking: ThinkingTracker | None = None
         self._title_task: asyncio.Task[None] | None = None
+        self._active_stream: tuple[str, list[str]] | None = None
         self._finished = False
+
+    @staticmethod
+    def _supports_content_delta(stream_fn: Any) -> bool:
+        try:
+            params = inspect.signature(stream_fn).parameters
+        except (TypeError, ValueError):
+            return False
+        if "on_content_delta" in params:
+            return True
+        return any(
+            param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()
+        )
 
     async def run(self) -> None:
         task = self.task
@@ -74,22 +89,56 @@ class AgentRunner:
                     task, self.session, self.model, self.thinking_config
                 )
                 self._thinking = tracker
-                reply = await self._await_or_stop(
-                    self.model.stream(
+                stream_message_id: str | None = None
+                stream_parts: list[str] = []
+                self._active_stream = None
+
+                async def on_content_delta(delta: str) -> None:
+                    nonlocal stream_message_id
+                    if not delta or self.task.stop_requested:
+                        return
+                    if stream_message_id is None:
+                        tracker.flush_tail()
+                        stream_message_id = uuid4().hex
+                        self._active_stream = (stream_message_id, stream_parts)
+                        await task.publish(
+                            "model.message.started",
+                            {"message_id": stream_message_id},
+                        )
+                    stream_parts.append(delta)
+                    await task.publish(
+                        "model.message.delta",
+                        {"message_id": stream_message_id, "delta": delta},
+                    )
+
+                if self._supports_content_delta(self.model.stream):
+                    stream_coro = self.model.stream(
+                        self._chat_messages(),
+                        self.registry.definitions(),
+                        tracker.on_reasoning_delta,
+                        on_content_delta,
+                    )
+                else:
+                    stream_coro = self.model.stream(
                         self._chat_messages(),
                         self.registry.definitions(),
                         tracker.on_reasoning_delta,
                     )
-                )
+                reply = await self._await_or_stop(stream_coro)
                 await tracker.finish()
                 self._raise_if_stopped()
 
                 if reply.tool_calls:
+                    self._active_stream = None
                     await self._handle_tool_calls(
-                        reply.tool_calls, reply.content, reply.reasoning_content
+                        reply.tool_calls,
+                        reply.content,
+                        reply.reasoning_content,
+                        message_id=stream_message_id,
                     )
                     continue
 
+                self._active_stream = None
                 content = (reply.content or "").strip()
                 if not content:
                     raise ModelError("模型既没有返回文本，也没有请求工具。")
@@ -101,7 +150,10 @@ class AgentRunner:
                     assistant_message["reasoning_content"] = reply.reasoning_content
                 self.session.messages.append(assistant_message)
                 self.session.record_assistant(task.id, content)
-                await task.publish("model.message", {"content": content, "final": True})
+                message_payload: dict[str, Any] = {"content": content, "final": True}
+                if stream_message_id is not None:
+                    message_payload["message_id"] = stream_message_id
+                await task.publish("model.message", message_payload)
                 await self._await_title_gracefully()
                 await self._finish(
                     TaskState.COMPLETED,
@@ -110,6 +162,7 @@ class AgentRunner:
                 )
                 return
         except TaskStopped:
+            await self._finalize_partial_stream()
             await self._safe_cancel_thinking()
             await self._safe_cancel_title()
             self.session.close_running_tools()
@@ -120,6 +173,7 @@ class AgentRunner:
                 {"message": "任务已停止。"},
             )
         except ModelError as exc:
+            await self._finalize_partial_stream()
             await self._safe_cancel_thinking()
             await self._safe_cancel_title()
             task.error = exc.message
@@ -131,6 +185,7 @@ class AgentRunner:
                 {"message": exc.message},
             )
         except asyncio.CancelledError:
+            await self._finalize_partial_stream()
             await self._safe_cancel_thinking()
             await self._safe_cancel_title()
             self.session.close_running_tools()
@@ -144,6 +199,7 @@ class AgentRunner:
             raise
         except Exception as exc:  # noqa: BLE001 - 任务边界必须兜底，服务不能退出
             logger.warning("任务异常 task=%s type=%s", task.id, type(exc).__name__)
+            await self._finalize_partial_stream()
             await self._safe_cancel_thinking()
             await self._safe_cancel_title()
             message = f"任务执行异常：{type(exc).__name__}"
@@ -170,17 +226,45 @@ class AgentRunner:
             *self.session.messages,
         ]
 
+    async def _finalize_partial_stream(self) -> None:
+        """若在正文流式输出中途被停止或出错，保留已输出内容到记录并通知前端收尾。"""
+        active = self._active_stream
+        self._active_stream = None
+        if active is None:
+            return
+        message_id, parts = active
+        partial = "".join(parts).strip()
+        if not partial:
+            return
+        self.session.record_assistant(self.task.id, partial)
+        try:
+            await self.task.publish(
+                "model.message",
+                {
+                    "message_id": message_id,
+                    "content": partial,
+                    "final": False,
+                    "stopped": True,
+                },
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
     async def _handle_tool_calls(
         self,
         tool_calls: list[ToolCallRequest],
         content: str | None,
         reasoning_content: str | None,
+        message_id: str | None = None,
     ) -> None:
         task = self.task
         if content and content.strip():
             text = content.strip()
             self.session.record_assistant(task.id, text)
-            await task.publish("model.message", {"content": text, "final": False})
+            message_payload: dict[str, Any] = {"content": text, "final": False}
+            if message_id is not None:
+                message_payload["message_id"] = message_id
+            await task.publish("model.message", message_payload)
 
         assistant_message: dict[str, Any] = {
             "role": "assistant",

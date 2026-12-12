@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -56,6 +56,21 @@ class SessionRenameRequest(BaseModel):
         if not cleaned:
             raise ValueError("会话标题不能为空。")
         return cleaned
+
+
+class ModelSelectionRequest(BaseModel):
+    main_model: str | None = Field(default=None, max_length=200)
+    main_source: Literal["magpie", "direct"] | None = None
+    summary_mode: Literal["follow", "custom"] | None = None
+    summary_model: str | None = Field(default=None, max_length=200)
+    summary_source: Literal["magpie", "direct"] | None = None
+
+    @field_validator("main_model", "summary_model")
+    @classmethod
+    def strip_optional_model(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip()
 
 
 class ToolCallRequest(BaseModel):

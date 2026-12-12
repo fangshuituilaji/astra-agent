@@ -20,7 +20,9 @@ from app.config import (
     Settings,
     data_root,
     load_settings,
+    load_user_config,
     migrate_legacy_user_files,
+    update_user_config,
     user_home_dir,
 )
 
@@ -76,12 +78,7 @@ def desktop_paths(root: Path | None = None) -> DesktopPaths:
 
 def load_saved_workspace(config_file: Path) -> str | None:
     """读取上次选择的工作目录；配置缺失、损坏或目录不存在时返回 None。"""
-    try:
-        payload = json.loads(config_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(payload, dict):
-        return None
+    payload = load_user_config(config_file)
     value = payload.get("workspace")
     if not isinstance(value, str) or not value.strip():
         return None
@@ -92,13 +89,9 @@ def load_saved_workspace(config_file: Path) -> str | None:
 
 
 def save_workspace(config_file: Path, workspace: str | Path) -> str:
-    """保存工作目录并返回规范化后的绝对路径。"""
+    """保存工作目录并返回规范化后的绝对路径（保留其他配置字段）。"""
     resolved = Path(workspace).expanduser().resolve()
-    config_file.parent.mkdir(parents=True, exist_ok=True)
-    config_file.write_text(
-        json.dumps({"workspace": str(resolved)}, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    update_user_config({"workspace": str(resolved)}, config_file)
     return str(resolved)
 
 
@@ -302,6 +295,7 @@ def main(
         settings=resolved_settings,
         default_workspace=workspace,
         sessions_dir=resolved_paths.resolved_sessions_dir,
+        config_file=resolved_paths.config_file,
     )
 
     port = pick_port(resolved_settings.host, resolved_settings.port)

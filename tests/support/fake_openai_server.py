@@ -11,12 +11,49 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 MODEL_NAME = "fake-deepseek"
 SUMMARY_MARKER = "思考摘要器"
 TITLE_MARKER = "会话标题生成器"
+
+FAKE_MAGPIE_MODELS = [
+    {
+        "id": "deepseek/deepseek-flash",
+        "object": "model",
+        "type": "model",
+        "owned_by": "deepseek",
+        "display_name": "DeepSeek-V4.1-Flash",
+        "magpie_label": "DeepSeek-V4.1-Flash · DeepSeek",
+        "reasoning": True,
+        "reasoning_levels": ["none", "low", "high", "max"],
+        "tool_call": True,
+    },
+    {
+        "id": "kimi/k3.1-pro",
+        "object": "model",
+        "type": "model",
+        "owned_by": "kimi",
+        "display_name": "Kimi K3.1 Pro",
+        "magpie_label": "Kimi K3.1 Pro · Kimi Code",
+        "reasoning": True,
+        "reasoning_levels": ["low", "high", "max"],
+        "tool_call": True,
+    },
+    {
+        "id": "auto/step-5",
+        "object": "model",
+        "type": "model",
+        "owned_by": "science",
+        "display_name": "Step 5",
+        "magpie_label": "Step 5 · routing group",
+        "reasoning": True,
+        "reasoning_levels": ["low", "medium", "high", "xhigh", "max"],
+        "tool_call": True,
+    },
+]
 
 LONG_REASONING_SENTENCE = (
     "我先检查当前工作目录的结构，确认有哪些文件和目录可以读取。"
@@ -62,19 +99,19 @@ def check(path: str) -> bool:
 安全转义检查：<script>window.__xss=1</script> <img src=x onerror="window.__xss=2"> [危险链接](javascript:alert(1))"""
 
 
-def summary_response(text: str) -> dict:
+def summary_response(text: str, model: str = MODEL_NAME) -> dict:
     del text
     return {
         "id": "chatcmpl-fake-summary",
         "object": "chat.completion",
         "created": 0,
-        "model": MODEL_NAME,
+        "model": model,
         "choices": [
             {
                 "index": 0,
                 "message": {
                     "role": "assistant",
-                    "content": "模型确认了目录和说明文件，准备整理结论。",
+                    "content": f"[{model}] 模型确认了目录和说明文件，准备整理结论。",
                 },
                 "finish_reason": "stop",
             }
@@ -173,6 +210,12 @@ def stream_chunk(delta: dict, finish_reason: str | None = None) -> dict:
 
 
 class Handler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler 约定
+        if self.path.rstrip("/").endswith("/models"):
+            self.write_json({"object": "list", "data": FAKE_MAGPIE_MODELS})
+            return
+        self.send_error(404)
+
     def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler 约定
         if not self.path.rstrip("/").endswith("/chat/completions"):
             self.send_error(404)
@@ -184,6 +227,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(400)
             return
 
+        req_model = str(body.get("model") or MODEL_NAME)
         messages = body.get("messages") or []
         system_text = "\n".join(
             str(message.get("content") or "")
@@ -191,10 +235,10 @@ class Handler(BaseHTTPRequestHandler):
             if message.get("role") == "system"
         )
         if SUMMARY_MARKER in system_text:
-            self.write_json(summary_response(self.last_user_text(messages)))
+            self.write_json(summary_response(self.last_user_text(messages), model=req_model))
             return
         if TITLE_MARKER in system_text:
-            if body.get("thinking") != {"type": "disabled"}:
+            if "deepseek" in req_model.lower() and body.get("thinking") != {"type": "disabled"}:
                 self.send_error(400, "title generation must disable thinking")
                 return
             self.write_json(title_response(self.last_user_text(messages)))
@@ -220,18 +264,38 @@ class Handler(BaseHTTPRequestHandler):
             if message.get("role") == "tool"
         )
 
-        reasoning, payload = self.pick_response(prompt, tool_count, prompts)
+        reasoning, payload = self.pick_response(prompt, tool_count, prompts, req_model)
         if body.get("stream"):
-            self.write_stream(reasoning, payload)
+            slow_stream = "流式" in prompt
+            self.write_stream(reasoning, payload, slow_stream=slow_stream)
         else:
             message = payload["choices"][0]["message"]
             message["reasoning_content"] = reasoning
             self.write_json(payload)
 
     def pick_response(
-        self, prompt: str, tool_count: int, all_prompts: list[str] | None = None
+        self,
+        prompt: str,
+        tool_count: int,
+        all_prompts: list[str] | None = None,
+        req_model: str = MODEL_NAME,
     ) -> tuple[str, dict]:
         history_text = "\n".join(all_prompts or [prompt])
+        if "流式" in prompt:
+            return (
+                LONG_REASONING_SENTENCE * 10,
+                text_response(
+                    f"当前由 **{req_model}** 流式输出：\n\n"
+                    "- 第一段内容正在逐步呈现。\n"
+                    "- 第二段包含 `inline_code` 与实时 Markdown 渲染。\n"
+                    "- 第三段确认整句完整结束。"
+                ),
+            )
+        if "模型回显" in prompt:
+            return (
+                LONG_REASONING_SENTENCE * 10,
+                text_response(f"本次任务由主模型 `{req_model}` 完成。"),
+            )
         if "暗号是什么" in prompt:
             import re
 
@@ -303,7 +367,12 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def write_stream(self, reasoning: str, payload: dict) -> None:
+    def write_stream(
+        self,
+        reasoning: str,
+        payload: dict,
+        slow_stream: bool = False,
+    ) -> None:
         message = payload["choices"][0]["message"]
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -337,8 +406,11 @@ class Handler(BaseHTTPRequestHandler):
             send(stream_chunk({"tool_calls": deltas}, finish_reason="tool_calls"))
         else:
             content = message.get("content") or ""
-            for index in range(0, len(content), 24):
-                send(stream_chunk({"content": content[index:index + 24]}))
+            step = 8 if slow_stream else 24
+            for index in range(0, len(content), step):
+                send(stream_chunk({"content": content[index:index + step]}))
+                if slow_stream:
+                    time.sleep(0.06)
             send(stream_chunk({}, finish_reason="stop"))
 
         self.wfile.write(b"data: [DONE]\n\n")

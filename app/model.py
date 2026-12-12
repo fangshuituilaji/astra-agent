@@ -1,4 +1,4 @@
-"""DeepSeek 流式调用、思考解析与摘要调用。"""
+"""OpenAI 兼容模型流式调用、多模型路由、思考解析与摘要/标题调用。"""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from openai import (
     APITimeoutError,
     AsyncOpenAI,
     AuthenticationError,
+    BadRequestError,
     RateLimitError,
 )
 
@@ -42,6 +43,8 @@ TITLE_SYSTEM_PROMPT = (
 
 _TITLE_PREFIX_RE = re.compile(r"^(?:会话标题|标题|主题)\s*[:：]\s*")
 _TITLE_WRAP_CHARS = "\"'`“”‘’「」『』《》【】"
+_EFFORT_PRIORITY_MAIN = ("high", "medium", "max", "xhigh", "low")
+_EFFORT_PRIORITY_LOW = ("low", "medium", "high", "xhigh", "max")
 
 
 def clean_session_title(raw: str, max_chars: int = TITLE_MAX_CHARS) -> str:
@@ -63,7 +66,22 @@ def clean_session_title(raw: str, max_chars: int = TITLE_MAX_CHARS) -> str:
         cleaned = cleaned[:max_chars].rstrip()
     return cleaned
 
+
 ReasoningCallback = Callable[[str], Awaitable[None]]
+ContentCallback = Callable[[str], Awaitable[None]]
+
+
+@dataclass(frozen=True)
+class EndpointConfig:
+    """单个模型调用端点配置（支持 Magpie 网关与直连配置）。"""
+
+    base_url: str
+    api_key: str
+    model: str
+    source: str = "direct"
+    owned_by: str = ""
+    reasoning: bool = True
+    reasoning_levels: tuple[str, ...] = ()
 
 
 @dataclass
@@ -87,42 +105,142 @@ class ModelClient(Protocol):
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
         on_reasoning_delta: ReasoningCallback | None = None,
+        on_content_delta: ContentCallback | None = None,
     ) -> ModelReply: ...
 
     async def summarize(self, text: str, max_chars: int) -> str: ...
 
 
-class DeepSeekClient:
-    """通过 OpenAI 兼容接口流式调用 DeepSeek。"""
+def _is_deepseek_model(endpoint: EndpointConfig) -> bool:
+    return (
+        endpoint.owned_by.lower() == "deepseek"
+        or "deepseek" in endpoint.model.lower()
+    )
 
-    def __init__(self, settings: Settings) -> None:
-        if not settings.model_ready:
-            raise ModelError(settings.config_error or "模型配置不完整。")
-        assert settings.api_key is not None
-        assert settings.base_url is not None
-        assert settings.model is not None
-        self._model = settings.model
-        self._reasoning_effort = settings.reasoning_effort
+
+def _pick_main_effort(endpoint: EndpointConfig, preferred: str) -> str | None:
+    if not endpoint.reasoning:
+        return None
+    if not endpoint.reasoning_levels:
+        return preferred
+    non_none = [level for level in endpoint.reasoning_levels if level != "none"]
+    if not non_none:
+        return None
+    if preferred in non_none:
+        return preferred
+    for candidate in _EFFORT_PRIORITY_MAIN:
+        if candidate in non_none:
+            return candidate
+    return non_none[-1]
+
+
+def _pick_low_effort(endpoint: EndpointConfig) -> str | None:
+    if not endpoint.reasoning:
+        return None
+    if not endpoint.reasoning_levels:
+        return None
+    for candidate in _EFFORT_PRIORITY_LOW:
+        if candidate in endpoint.reasoning_levels:
+            return candidate
+    return endpoint.reasoning_levels[0]
+
+
+def _build_auxiliary_kwargs(
+    endpoint: EndpointConfig,
+    messages: list[dict[str, Any]],
+    compact_max_tokens: int,
+    timeout: float | None = None,
+) -> dict[str, Any]:
+    """构造摘要/标题请求参数：能关闭思考则关闭，否则使用低强度并预留充足输出上限。"""
+    kwargs: dict[str, Any] = {
+        "model": endpoint.model,
+        "messages": messages,
+        "temperature": 0.2,
+    }
+    if timeout is not None:
+        kwargs["timeout"] = timeout
+
+    if endpoint.source == "direct":
+        kwargs["max_tokens"] = compact_max_tokens
+        kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+        return kwargs
+
+    levels = endpoint.reasoning_levels
+    if "none" in levels:
+        kwargs["max_tokens"] = compact_max_tokens
+        kwargs["reasoning_effort"] = "none"
+        if _is_deepseek_model(endpoint):
+            kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+    elif not endpoint.reasoning:
+        kwargs["max_tokens"] = compact_max_tokens
+    else:
+        # 始终开启思考的模型（如部分推理模型）需要预留推理 token 空间，避免正文被截空。
+        kwargs["max_tokens"] = max(1024, compact_max_tokens)
+        low_effort = _pick_low_effort(endpoint)
+        if low_effort:
+            kwargs["reasoning_effort"] = low_effort
+    return kwargs
+
+
+class OpenAICompatClient:
+    """支持独立主对话端点与思考摘要/标题端点的 OpenAI 兼容客户端。"""
+
+    def __init__(
+        self,
+        main_endpoint: EndpointConfig,
+        summary_endpoint: EndpointConfig | None = None,
+        reasoning_effort: str = "high",
+    ) -> None:
+        self._main_endpoint = main_endpoint
+        self._summary_endpoint = summary_endpoint or main_endpoint
+        self._model = main_endpoint.model
+        self._summary_model = self._summary_endpoint.model
+        self._reasoning_effort = reasoning_effort
         self._client = AsyncOpenAI(
-            api_key=settings.api_key,
-            base_url=settings.base_url,
+            api_key=main_endpoint.api_key,
+            base_url=main_endpoint.base_url,
             timeout=MODEL_TIMEOUT_SECONDS,
             max_retries=1,
         )
+        if (
+            self._summary_endpoint.base_url == main_endpoint.base_url
+            and self._summary_endpoint.api_key == main_endpoint.api_key
+        ):
+            self._dedicated_summary_client: AsyncOpenAI | None = None
+        else:
+            self._dedicated_summary_client = AsyncOpenAI(
+                api_key=self._summary_endpoint.api_key,
+                base_url=self._summary_endpoint.base_url,
+                timeout=SUMMARY_TIMEOUT_SECONDS,
+                max_retries=1,
+            )
+
+    @property
+    def _summary_client(self) -> AsyncOpenAI:
+        return self._dedicated_summary_client or self._client
 
     async def stream(
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
         on_reasoning_delta: ReasoningCallback | None = None,
+        on_content_delta: ContentCallback | None = None,
     ) -> ModelReply:
+        endpoint = self._main_endpoint
         kwargs: dict[str, Any] = {
-            "model": self._model,
+            "model": endpoint.model,
             "messages": messages,
             "stream": True,
-            "reasoning_effort": self._reasoning_effort,
-            "extra_body": {"thinking": {"type": "enabled"}},
         }
+        if endpoint.source == "direct":
+            kwargs["reasoning_effort"] = self._reasoning_effort
+            kwargs["extra_body"] = {"thinking": {"type": "enabled"}}
+        else:
+            effort = _pick_main_effort(endpoint, self._reasoning_effort)
+            if effort:
+                kwargs["reasoning_effort"] = effort
+            if endpoint.reasoning and _is_deepseek_model(endpoint):
+                kwargs["extra_body"] = {"thinking": {"type": "enabled"}}
         if tools:
             kwargs["tools"] = tools
             kwargs["tool_choice"] = "auto"
@@ -130,7 +248,7 @@ class DeepSeekClient:
         try:
             stream = await self._client.chat.completions.create(**kwargs)
         except Exception as exc:  # noqa: BLE001 - 模型边界必须兜底
-            raise self._translate_error(exc) from exc
+            raise self._translate_error(exc, endpoint.source) from exc
 
         reasoning_parts: list[str] = []
         content_parts: list[str] = []
@@ -140,13 +258,17 @@ class DeepSeekClient:
                 if not chunk.choices:
                     continue
                 delta = chunk.choices[0].delta
-                reasoning_delta = getattr(delta, "reasoning_content", None)
+                reasoning_delta = getattr(delta, "reasoning_content", None) or getattr(
+                    delta, "reasoning", None
+                )
                 if reasoning_delta:
                     reasoning_parts.append(reasoning_delta)
                     if on_reasoning_delta is not None:
                         await on_reasoning_delta(reasoning_delta)
                 if delta.content:
                     content_parts.append(delta.content)
+                    if on_content_delta is not None:
+                        await on_content_delta(delta.content)
                 for tool_delta in delta.tool_calls or []:
                     index = tool_delta.index or 0
                     item = tool_calls.setdefault(
@@ -161,7 +283,7 @@ class DeepSeekClient:
                         if function.arguments:
                             item["arguments"] += function.arguments
         except Exception as exc:  # noqa: BLE001 - 流式迭代同样需要兜底
-            raise self._translate_error(exc) from exc
+            raise self._translate_error(exc, endpoint.source) from exc
         finally:
             try:
                 await stream.close()
@@ -178,7 +300,7 @@ class DeepSeekClient:
             if item["name"]
         ]
         # 思考模式下即使本轮没有推理内容，也需要回传空字符串字段，
-        # 否则后续携带 tools 的请求会被 DeepSeek 拒绝。
+        # 否则后续携带 tools 的请求会被 DeepSeek 等模型拒绝。
         reasoning = "".join(reasoning_parts)
         content = "".join(content_parts) or None
         return ModelReply(
@@ -187,23 +309,51 @@ class DeepSeekClient:
             tool_calls=calls,
         )
 
-    async def summarize(self, text: str, max_chars: int) -> str:
+    async def _create_auxiliary_completion(
+        self,
+        messages: list[dict[str, Any]],
+        compact_max_tokens: int,
+        timeout: float | None = None,
+    ) -> Any:
+        endpoint = self._summary_endpoint
+        kwargs = _build_auxiliary_kwargs(
+            endpoint,
+            messages,
+            compact_max_tokens=compact_max_tokens,
+            timeout=timeout,
+        )
         try:
-            response = await self._client.chat.completions.create(
-                model=self._model,
-                messages=[
-                    {
-                        "role": "system",
-                        "content": SUMMARY_SYSTEM_PROMPT.format(max_chars=max_chars),
-                    },
-                    {"role": "user", "content": text},
-                ],
-                temperature=0.2,
-                max_tokens=max(60, max_chars * 3),
-                extra_body={"thinking": {"type": "disabled"}},
+            return await self._summary_client.chat.completions.create(**kwargs)
+        except BadRequestError:
+            if endpoint.source != "magpie" or (
+                "reasoning_effort" not in kwargs and "extra_body" not in kwargs
+            ):
+                raise
+            fallback_kwargs: dict[str, Any] = {
+                "model": endpoint.model,
+                "messages": messages,
+                "temperature": 0.2,
+                "max_tokens": max(512, compact_max_tokens),
+            }
+            if timeout is not None:
+                fallback_kwargs["timeout"] = timeout
+            return await self._summary_client.chat.completions.create(**fallback_kwargs)
+
+    async def summarize(self, text: str, max_chars: int) -> str:
+        messages = [
+            {
+                "role": "system",
+                "content": SUMMARY_SYSTEM_PROMPT.format(max_chars=max_chars),
+            },
+            {"role": "user", "content": text},
+        ]
+        try:
+            response = await self._create_auxiliary_completion(
+                messages,
+                compact_max_tokens=max(60, max_chars * 3),
             )
         except Exception as exc:  # noqa: BLE001 - 摘要失败由调用方降级
-            raise self._translate_error(exc) from exc
+            raise self._translate_error(exc, self._summary_endpoint.source) from exc
 
         if not response.choices:
             raise ModelError("摘要模型没有返回结果。")
@@ -217,35 +367,36 @@ class DeepSeekClient:
         first_prompt: str,
         max_chars: int = TITLE_MAX_CHARS,
     ) -> str:
-        """使用关闭思考模式的模型（默认 deepseek-flash）根据首条输入生成简短标题。"""
+        """使用摘要模型（默认关闭或低思考模式）根据首条输入生成简短标题。"""
         snippet = (first_prompt or "").strip()[:1000]
         if not snippet:
             raise ModelError("无法为空输入生成标题。")
+        messages = [
+            {"role": "system", "content": TITLE_SYSTEM_PROMPT},
+            {"role": "user", "content": snippet},
+        ]
         try:
-            response = await self._client.chat.completions.create(
-                model=self._model,
-                messages=[
-                    {"role": "system", "content": TITLE_SYSTEM_PROMPT},
-                    {"role": "user", "content": snippet},
-                ],
-                temperature=0.2,
-                max_tokens=48,
+            response = await self._create_auxiliary_completion(
+                messages,
+                compact_max_tokens=48,
                 timeout=TITLE_TIMEOUT_SECONDS,
-                extra_body={"thinking": {"type": "disabled"}},
             )
         except Exception as exc:  # noqa: BLE001 - 标题生成失败由调用方降级
-            raise self._translate_error(exc) from exc
+            raise self._translate_error(exc, self._summary_endpoint.source) from exc
 
         if not response.choices:
             raise ModelError("标题模型没有返回结果。")
         raw = response.choices[0].message.content or ""
         return clean_session_title(raw, max_chars=max_chars)
 
-    def _translate_error(self, exc: Exception) -> ModelError:
+    def _translate_error(self, exc: Exception, source: str = "direct") -> ModelError:
         if isinstance(exc, ModelError):
             return exc
+        is_magpie = source == "magpie"
         if isinstance(exc, AuthenticationError):
             logger.warning("模型认证失败 status=%s", getattr(exc, "status_code", None))
+            if is_magpie:
+                return ModelError("Magpie 网关认证失败，请检查 MAGPIE_API_KEY 是否正确。")
             return ModelError("模型认证失败，请检查 DEEPSEEK_API_KEY 是否正确。")
         if isinstance(exc, RateLimitError):
             logger.warning("模型请求被限流 status=%s", getattr(exc, "status_code", None))
@@ -255,6 +406,8 @@ class DeepSeekClient:
             return ModelError("模型请求超时，请稍后重试。")
         if isinstance(exc, APIConnectionError):
             logger.warning("模型连接失败 type=%s", type(exc).__name__)
+            if is_magpie:
+                return ModelError("无法连接本地 Magpie 网关，请确认 Magpie 正在运行。")
             return ModelError("无法连接模型服务，请检查 DEEPSEEK_BASE_URL 与网络。")
         if isinstance(exc, APIError):
             status = getattr(exc, "status_code", None)
@@ -264,3 +417,41 @@ class DeepSeekClient:
             )
         logger.warning("模型调用异常 type=%s", type(exc).__name__)
         return ModelError(f"模型调用异常：{type(exc).__name__}")
+
+
+class DeepSeekClient(OpenAICompatClient):
+    """兼容原有 .env 单模型配置的 DeepSeek 客户端。"""
+
+    def __init__(self, settings: Settings) -> None:
+        if not settings.model_ready:
+            raise ModelError(settings.config_error or "模型配置不完整。")
+        assert settings.api_key is not None
+        assert settings.base_url is not None
+        assert settings.model is not None
+        main_endpoint = EndpointConfig(
+            base_url=settings.base_url,
+            api_key=settings.api_key,
+            model=settings.model,
+            source="direct",
+            owned_by="deepseek",
+            reasoning=True,
+            reasoning_levels=("low", "high", "max"),
+        )
+        summary_endpoint = (
+            EndpointConfig(
+                base_url=settings.base_url,
+                api_key=settings.api_key,
+                model=settings.summary_model,
+                source="direct",
+                owned_by="deepseek",
+                reasoning=True,
+                reasoning_levels=("low", "high", "max"),
+            )
+            if settings.summary_model
+            else main_endpoint
+        )
+        super().__init__(
+            main_endpoint=main_endpoint,
+            summary_endpoint=summary_endpoint,
+            reasoning_effort=settings.reasoning_effort,
+        )

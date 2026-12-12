@@ -4,13 +4,15 @@
 
 ## 功能
 
-- DeepSeek 官方 API（OpenAI 兼容接口）接入，使用思考模式模型 `deepseek-flash`。
-- Agent 主循环：模型回复 → 工具调用 → 本地执行 → 结果回传模型 → 最终回复。
+- 本地 Magpie 多模型网关自动对接（读取 `~/.config/magpie/gateway.json` 拉取已注册模型，同时兼容 DeepSeek 官方 `.env` 直连配置如 `deepseek-flash` 作为回退）。
+- 独立主对话模型与思考摘要模型切换：可在工作台自由选择主模型与思考摘要模型（或“跟随主模型”），选择持久化至 `%USERPROFILE%\.myagent\config.json` 重启自动恢复。
+- AI 正文流式实时输出与离线安全 Markdown 渲染：逐块推送正文增量并按帧渲染排版，中途停止自动保留已输出内容。
+- Agent 主循环：模型回复 → 工具调用 → 本地执行 → 结果回传模型 → 流式最终回复。
 - 四个内置工具：`read_file`、`write_file`、`list_files`、`run_command`。
-- 思考过程展示：流式接收 `reasoning_content`，按 600 字分段生成 40 字内摘要并逐段拼接展示；不足 100 字的短思考直接展示原文，长思考点开可查看完整原文。
-- 本地 Web 工作台：工作目录、按工作目录分类的持久化历史会话、自动/手动会话标题、模型回复 Markdown 渲染、思考行、工具卡片、状态、耗时、停止与新建任务。
-- 会话持久化与自动标题：所有会话独立保存至 `%USERPROFILE%\.myagent\sessions\`，重启后完整恢复记忆；新会话首条输入并行调用关闭思考模式的 `deepseek-flash` 自动生成简短标题，用户可随时修改标题。
-- SSE 实时推送任务状态、思考摘要、会话标题更新、模型消息和工具执行事件。
+- 思考过程展示：流式接收 `reasoning_content`，按 600 字分段调用所选摘要模型生成 40 字内摘要并逐段拼接展示；不足 100 字的短思考直接展示原文，长思考点开可查看完整原文。
+- 本地 Web 工作台：工作目录、按工作目录分类的持久化历史会话、自动/手动会话标题、模型配置与刷新、流式 Markdown 渲染、思考行、工具卡片、状态、耗时、停止与新建任务。
+- 会话持久化与自动标题：所有会话独立保存至 `%USERPROFILE%\.myagent\sessions\`，重启后完整恢复记忆；新会话首条输入并行调用所选摘要模型自动生成简短标题，用户可随时修改标题。
+- SSE 实时推送任务状态、思考摘要、正文流式增量、会话标题更新、模型消息和工具执行事件。
 - 执行控制：命令超时、输出截断、工作目录边界、手动停止。
 - 页面刷新后恢复当前会话与正在运行的任务状态。
 - 桌面启动器与 Windows 安装包：提供单文件图形安装包 `MyAgent-Setup.exe`（支持选目录、自动覆盖更新、快捷方式与卸载）；配置文件与会话统一存放在 `%USERPROFILE%\.myagent\`，关闭窗口即退出。
@@ -37,10 +39,14 @@ python -m venv .venv
 
 | 配置项 | 说明 | 必需 |
 |---|---|---|
-| `DEEPSEEK_API_KEY` | DeepSeek API 密钥 | 是 |
-| `DEEPSEEK_BASE_URL` | OpenAI 兼容接口地址，例如 `https://api.deepseek.com/v1` | 是 |
-| `DEEPSEEK_MODEL` | 支持思考模式的模型名称，默认使用 `deepseek-flash` | 是 |
+| `MAGPIE_ENABLED` | 是否自动对接本地 Magpie 网关，默认 `true` | 否 |
+| `MAGPIE_BASE_URL` | 手动指定 Magpie 网关地址（不填则自动读取 `~/.config/magpie/gateway.json`） | 否 |
+| `MAGPIE_API_KEY` | Magpie 网关鉴权密钥（仅在 Magpie 启用 Gateway Key 时填写） | 否 |
+| `DEEPSEEK_API_KEY` | DeepSeek 直连 API 密钥（未运行 Magpie 时必需） | 否 |
+| `DEEPSEEK_BASE_URL` | OpenAI 兼容直连接口地址，例如 `https://api.deepseek.com/v1` | 否 |
+| `DEEPSEEK_MODEL` | 直连主模型名称，默认推荐 `deepseek-flash` | 否 |
 | `DEEPSEEK_REASONING_EFFORT` | 思考强度，可选 `low` / `high` / `max`，默认 `high` | 否 |
+| `THINKING_SUMMARY_MODEL` | 默认思考摘要模型 ID（留空则跟随主模型，工作台切换优先） | 否 |
 | `THINKING_SUMMARY_ENABLED` | 是否启用思考摘要，默认 `true` | 否 |
 | `THINKING_SUMMARY_THRESHOLD` | 触发摘要的单段最小字符数，默认 `100` | 否 |
 | `THINKING_SUMMARY_CHUNK_CHARS` | 思考分段上限，默认 `600`；向前回看 100 字寻找句号或换行分界 | 否 |
@@ -176,12 +182,14 @@ MYAGENT_PORT=8123 \
 ```text
 app/
   main.py            FastAPI 入口、HTTP API、SSE、静态页面
-  config.py          环境变量、路径分层与运行配置
+  config.py          环境变量、路径分层、config.json 原子读写与运行配置
+  magpie.py          本地 Magpie 网关自动发现与 /v1/models 目录拉取
+  model_manager.py   多模型目录管理、主/摘要模型选择与持久化
   desktop.py         桌面启动器、后台服务与原生窗口
   schemas.py         API 与工具数据结构
-  agent.py           Agent 主循环
+  agent.py           Agent 主循环与正文流式推送
   thinking.py        思考累积、分段、摘要任务与降级
-  model.py           DeepSeek 调用与响应解析
+  model.py           OpenAI 兼容流式调用、多模型路由与响应解析
   events.py          SSE 事件定义与序列化
   sessions.py        ~/.myagent/sessions 持久化存储与工作目录分组
   tasks.py           当前任务、停止状态与多会话管理

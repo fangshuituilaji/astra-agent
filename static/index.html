@@ -18,6 +18,7 @@
   <symbol id="shield" viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4.4-3 7.4-7 9-4-1.6-7-4.6-7-9V6l7-3z" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
   <symbol id="edit" viewBox="0 0 24 24"><path d="M4 20h4l10.5-10.5a1.5 1.5 0 000-2.1L16.6 5.5a1.5 1.5 0 00-2.1 0L4 16v4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
   <symbol id="trash" viewBox="0 0 24 24"><path d="M5 7h14M9 7V5a1 1 0 011-1h4a1 1 0 011 1v2M8 7l1 12a1 1 0 001 1h4a1 1 0 001-1l1-12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 10-2.1 5.4M20 4v7h-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 </svg>
 
 <div class="app">
@@ -30,7 +31,8 @@
     </div>
     <div class="sidebar-foot">
       <span class="local-badge"><span class="dot"></span>本地运行 · 数据不会上传</span>
-      <div class="sidebar-note">模型：<span id="modelLabel">读取中…</span></div>
+      <div class="sidebar-note">主模型：<span id="modelLabel">读取中…</span></div>
+      <div class="sidebar-note sub">摘要：<span id="summaryModelLabel">跟随主模型</span></div>
     </div>
   </aside>
 
@@ -60,7 +62,10 @@
           <div class="composer">
             <textarea id="input" placeholder="描述一个任务，例如：检查项目测试状态并总结结果" rows="2"></textarea>
             <div class="composer-actions">
-              <span class="hint"><kbd>Enter</kbd> 发送 · <kbd>Shift + Enter</kbd> 换行</span>
+              <div class="composer-left">
+                <select class="composer-model-select" id="composerModelSelect" aria-label="快捷切换主对话模型" title="主对话模型"></select>
+                <span class="hint"><kbd>Enter</kbd> 发送 · <kbd>Shift + Enter</kbd> 换行</span>
+              </div>
               <div class="buttons">
                 <button class="btn stop" id="stop" type="button">停止</button>
                 <button class="btn primary" id="send" type="button">发送</button>
@@ -81,8 +86,28 @@
           </div>
         </div>
 
+        <div class="section-head">
+          <span class="section-title">模型配置</span>
+          <div class="model-panel-actions">
+            <span class="gateway-badge" id="gatewayBadge"><span class="dot"></span><span id="gatewayBadgeText">检测中</span></span>
+            <button class="icon-btn" id="refreshModels" type="button" title="刷新 Magpie 模型列表" aria-label="刷新 Magpie 模型列表"><svg><use href="#refresh"/></svg></button>
+          </div>
+        </div>
+        <div class="model-card">
+          <label class="model-field">
+            <span>主对话模型</span>
+            <select id="mainModelSelect" aria-label="主对话模型"></select>
+          </label>
+          <label class="model-field">
+            <span>思考摘要模型</span>
+            <select id="summaryModelSelect" aria-label="思考摘要模型"></select>
+          </label>
+          <div class="model-hint" id="modelHint" hidden></div>
+        </div>
+
         <div class="section-title">任务环境</div>
-        <div class="detail-row"><span>模型</span><span id="modelDetail">读取中…</span></div>
+        <div class="detail-row"><span>主模型</span><span id="modelDetail">读取中…</span></div>
+        <div class="detail-row"><span>摘要模型</span><span id="summaryModelDetail">跟随主模型</span></div>
         <div class="detail-row"><span>运行模式</span><span>本地工作区</span></div>
         <div class="detail-row"><span>工作目录</span><span id="dirDetail" class="dir-detail" title="">—</span></div>
         <div class="detail-row"><span>可用工具</span><span id="toolTotal">4 个</span></div>

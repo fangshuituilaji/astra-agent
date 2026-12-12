@@ -125,12 +125,23 @@ class ThinkingTracker:
             self.summarized_upto = cut
             self._queue_summary(chunk)
 
+    def flush_tail(self) -> None:
+        """正文开始流式输出时提前提交剩余思考尾巴的摘要任务（不阻塞正文流）。"""
+        if not self.started or self.finished or self.cancelled:
+            return
+        tail = self.buffer[self.summarized_upto:]
+        if not tail:
+            return
+        self.summarized_upto = len(self.buffer)
+        self._queue_summary(tail)
+
     async def finish(self) -> None:
         if not self.started or self.finished:
             return
         self.finished = True
 
         tail = self.buffer[self.summarized_upto:]
+        self.summarized_upto = len(self.buffer)
         self._queue_summary(tail)
         stopped = self.task.stop_requested
         await self._wait_pending(stopped)

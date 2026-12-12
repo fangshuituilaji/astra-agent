@@ -1,6 +1,6 @@
 # MyAgent 技术文档
 
-> 当前基线版本：`v0.2.1`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
+> 当前基线版本：`v0.3.0`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
 >
 > 写作约定：本文件是 MyAgent 的唯一详尽技术参考，完整记录系统架构、数据格式、协议约定、安全边界与构建机制。已落地实现的内容使用正常字重；后续版本新增或计划变更的技术设计使用**粗体**标注，并与版本控制文档中的对应版本条目相呼应；版本发布后转为正常字重。
 
@@ -11,14 +11,14 @@
 端到端运行闭环如下：
 
 ```text
-用户选择工作目录并提交任务
-  ├─ 新会话首条输入 → 并行触发无思考 DeepSeek 请求生成简短标题 → 落盘并推送 session.title_updated
+用户选择主模型、思考摘要模型与工作目录并提交任务
+  ├─ 新会话首条输入 → 并行调用所选摘要模型生成简短标题 → 落盘并推送 session.title_updated
   └─ 持久化用户消息至 ~/.myagent/sessions/<id>.json
         ↓
-  流式调用 DeepSeek（携带系统提示词 + 当前会话完整上下文 + 工具定义）
-        ├─ 内部累积 reasoning_content，按 600 字结合标点分段并行生成摘要并流式推送
+  流式调用 DeepSeek / 本地 Magpie 所选主模型（携带系统提示词 + 当前会话完整上下文 + 工具定义）
+        ├─ 内部累积 reasoning_content，按 600 字结合标点分段并行调用摘要模型生成摘要并流式推送
         ├─ 模型请求工具 → 校验参数与工作目录边界 → 本地执行工具 → 落盘并回传结构化结果继续循环
-        └─ 模型给出最终回复 → 落盘并推送 model.message → 前端以离线安全 Markdown 渲染展示
+        └─ 模型流式输出正文增量（model.message.started / model.message.delta）→ 前端逐帧离线安全 Markdown 渲染 → 落盘并推送终态 model.message
 ```
 
 ## 2. 技术栈
@@ -29,7 +29,7 @@
 | Web 框架 | FastAPI | 提供 HTTP REST API、静态页面、内容哈希注入与 SSE 推送 |
 | ASGI 服务 | Uvicorn | 本地运行 FastAPI 服务（桌面模式下运行于后台线程） |
 | 数据校验 | Pydantic v2 | 校验 API 请求体、会话重命名参数与工具参数/结果结构 |
-| 模型 SDK | OpenAI Python SDK（`AsyncOpenAI`） | 通过 OpenAI 兼容接口流式调用 DeepSeek 主模型，以及非流式无思考调用摘要与标题生成 |
+| 模型 SDK | OpenAI Python SDK（`AsyncOpenAI`）+ `httpx` | 通过 OpenAI 兼容接口对接本地 Magpie 网关与 DeepSeek 直连配置，支持主对话流式输出与独立摘要/标题模型路由 |
 | 前端 | 原生 HTML + CSS + JavaScript | 零框架单页工作台，Web 模式与桌面模式共用一套前后端代码 |
 | Markdown 渲染 | 原生离线模块 `static/markdown.js` | 零外部依赖、防 XSS 的递归下降 Markdown 解析与排版渲染器 |
 | 实时通信 | Server-Sent Events（SSE） | 实时推送任务状态、思考增量/摘要、会话标题更新、工具进度与模型回复 |
@@ -48,12 +48,13 @@ pywebview 原生窗口（WebView2） / 本地浏览器
   ▼
 FastAPI（app/main.py）
   ├─ NoCacheStaticFiles + 首页内容哈希注入（/static/*）
-  ├─ REST 路由（/api/state、/api/tasks、/api/sessions/*）
+  ├─ REST 路由（/api/state、/api/models、/api/models/selection、/api/tasks、/api/sessions/*）
+  ├─ ModelManager（app/model_manager.py + app/magpie.py → ~/.config/magpie/gateway.json & ~/.myagent/config.json）
   ├─ TaskManager（app/tasks.py）
   │    ├─ SessionStore（app/sessions.py → ~/.myagent/sessions/*.json）
   │    └─ TaskRecord（事件队列、停止信号、子进程句柄）
   └─ AgentRunner（app/agent.py）
-       ├─ DeepSeekClient（app/model.py：流式主回复 / 无思考摘要 / 无思考标题）
+       ├─ OpenAICompatClient / DeepSeekClient（app/model.py：主模型流式正文与思考 / 独立摘要与标题模型）
        ├─ ThinkingTracker（app/thinking.py：累积、标点分段、并发摘要与降级）
        └─ ToolRegistry（app/tools/registry.py）
             ├─ 文件工具（app/tools/files.py：read_file / write_file / list_files）
@@ -75,16 +76,18 @@ FastAPI（app/main.py）
 ```text
 myagent/
 ├─ app/
-│  ├─ __init__.py             # 版本号 __version__（当前 0.2.1）
+│  ├─ __init__.py             # 版本号 __version__（当前 0.3.0）
 │  ├─ main.py                 # FastAPI 入口、防缓存静态服务、HTTP API 与 SSE
-│  ├─ config.py               # 环境变量、~/.myagent 路径分层与旧配置迁移
+│  ├─ config.py               # 环境变量、~/.myagent 路径分层、原子 config.json 读写与旧配置迁移
+│  ├─ magpie.py               # 本地 Magpie 网关自动发现（gateway.json）与 /v1/models 目录拉取
+│  ├─ model_manager.py        # 多模型目录统一管理、主/摘要模型选择校验与持久化
 │  ├─ desktop.py              # 桌面启动器、后台 Uvicorn 服务与 pywebview 原生窗口
-│  ├─ schemas.py              # Pydantic 请求体与工具数据结构
+│  ├─ schemas.py              # Pydantic 请求体（任务、重命名、模型选择）与工具数据结构
 │  ├─ sessions.py             # ~/.myagent/sessions 独立 JSON 原子读写与目录分组
 │  ├─ tasks.py                # Session / TaskRecord / TaskManager 状态管理
-│  ├─ agent.py                # Agent 主循环与并发标题任务编排
-│  ├─ thinking.py             # 思考累积、标点分段、并发摘要与降级
-│  ├─ model.py                # DeepSeek 流式调用、无思考摘要与无思考标题生成
+│  ├─ agent.py                # Agent 主循环、正文流式推送与并发标题任务编排
+│  ├─ thinking.py             # 思考累积、标点分段、正文提前结算尾巴、并发摘要与降级
+│  ├─ model.py                # OpenAICompatClient / DeepSeekClient 流式调用与多厂商推理参数适配
 │  ├─ events.py               # SSE 事件模型与序列化
 │  └─ tools/
 │     ├─ base.py              # ToolContext、ToolError 与基础定义
@@ -117,6 +120,7 @@ myagent/
 │  ├─ test_thinking.py
 │  ├─ test_api.py
 │  ├─ test_markdown.py
+│  ├─ test_models.py
 │  ├─ test_sessions.py
 │  ├─ test_desktop.py
 │  ├─ test_installer.py
@@ -153,30 +157,39 @@ myagent/
 
 系统不设强制最大工具调用轮数，但用户在流式等待、摘要生成或子进程执行期间随时可通过停止按钮立即中断。
 
-## 6. 思考过程与分段摘要
+## 6. 多模型网关对接（Magpie）、正文流式输出与思考分段摘要
 
-### 6.1 数据来源与协议
+### 6.1 本地 Magpie 网关发现与多模型路由（`app/magpie.py`、`app/model_manager.py`）
 
-- 主模型默认使用官方思考模式模型 `deepseek-flash`（DeepSeek-V4.1-Flash-1017）。
-- 主请求显式携带 `extra_body={"thinking": {"type": "enabled"}}` 与 `reasoning_effort`（默认 `high`，可选 `low` / `high` / `max`）。
-- 通过 `getattr(delta, "reasoning_content", None)` 读取增量，未返回该字段时视为无思考，不创建思考行也不报错。
+- 启动或刷新时（`MAGPIE_ENABLED=true`，运行时默认开启），`discover_magpie_gateway` 按优先级定位本地 Magpie 网关：`MAGPIE_BASE_URL` 环境变量覆盖 → 读取 `%USERPROFILE%\.config\magpie\gateway.json`（支持 `MAGPIE_GATEWAY_FILE` 测试隔离），规范化为 `http://<addr>/v1`。
+- `fetch_magpie_catalog` 通过 `GET /v1/models`（可选携带 `MAGPIE_API_KEY`）拉取已暴露的对话模型列表（自动过滤 `embedding` / `image` / `video` / `audio` / `rerank` 等非文本对话模型），解析 `display_name`、`magpie_label`、`owned_by`、`reasoning`、`reasoning_levels` 与 `tool_call` 元数据。
+- 若 `.env` 中同时配置了 `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL`，该直连模型同步进入可选目录并在 Magpie 离线时作为自动回退源。
+- 用户在工作台切换主对话模型与思考摘要模型时，`ModelManager.update_selection` 校验模型可用性后，经 `update_user_config` 原子合并写入 `%USERPROFILE%\.myagent\config.json` 的 `model_selection` 字段（与桌面 `workspace` 记忆互不覆盖），重启后自动恢复。
+
+### 6.2 数据来源、多厂商参数适配与正文流式推送
+
+- 主模型默认优先选择 Magpie 中的 `deepseek/deepseek-flash`（或首个可用 Magpie 模型；未连接 Magpie 时回退 `.env` 配置的 `deepseek-flash`）。
+- `OpenAICompatClient.stream` 按模型来源与元数据适配参数：直连模式保持 `extra_body={"thinking": {"type": "enabled"}}` 与 `reasoning_effort`（默认 `high`，可选 `low` / `high` / `max`）；Magpie 模式按模型 `reasoning_levels` 自动择优匹配 `reasoning_effort`，并兼容读取 `delta.reasoning_content` 与 `delta.reasoning`。
+- 正文流式输出：`stream` 通过 `on_content_delta` 回调逐块吐出 `delta.content`；`AgentRunner` 在收到首个正文增量时提前调用 `ThinkingTracker.flush_tail()` 提交剩余思考尾巴摘要（不阻塞正文流），同时推送 `model.message.started` 与逐块 `model.message.delta`（携带 `message_id`），流结束后推送终态 `model.message` 落盘；若运行中途停止，`_finalize_partial_stream` 将已流式输出的文本落盘保留。
 - 思考模式下不依赖 `temperature`、`presence_penalty`、`frequency_penalty`。
 
-### 6.2 分段与触发规则
+### 6.3 分段与触发规则
 
 - 维护累积缓冲 `reasoning` 与指针 `summarized_upto`。
 - 当未分段长度达到 `THINKING_SUMMARY_CHUNK_CHARS`（默认 600，按 Python 字符计数）时，在 `[summarized_upto + CHUNK_CHARS - 100, summarized_upto + CHUNK_CHARS]` 窗口内向前寻找最近分界符：中文句号 `。`、后接空白的英文句号、换行 `\n`。找到则切在其后，找不到则在 `CHUNK_CHARS` 处硬切。
-- 切出片段长度大于 `THINKING_SUMMARY_THRESHOLD`（默认 100）时提交摘要任务；流结束时结算剩余尾巴 `reasoning[summarized_upto:]`，同样仅大于阈值时摘要。
+- 切出片段长度大于 `THINKING_SUMMARY_THRESHOLD`（默认 100）时提交摘要任务；正文开始输出或流结束时结算剩余尾巴 `reasoning[summarized_upto:]`，同样仅大于阈值时摘要。
 - 摘要并发由 `asyncio.Semaphore(THINKING_SUMMARY_CONCURRENCY)` 控制（默认 3）。
 
-### 6.3 展示与摘要请求
+### 6.4 展示与独立摘要/标题请求
 
 - 首次收到思考增量推送 `model.thinking.started`；累计长度未超阈值时推送 `model.thinking.delta`（支持短思考流式直显），超过阈值后切换为摘要模式不再推送原文增量。
-- 摘要请求复用 `DEEPSEEK_MODEL`，显式传入 `extra_body={"thinking": {"type": "disabled"}}`，不带 `tools`，`temperature=0.2`，独立超时 `THINKING_SUMMARY_TIMEOUT_SECONDS`（默认 30 秒），要求输出不超过 `THINKING_SUMMARY_MAX_CHARS`（默认 40）汉字的单句摘要。
+- 摘要与标题请求由用户选定的「思考摘要模型」承担（`summary_mode="follow"` 时跟随主模型，`summary_mode="custom"` 时路由至指定 Magpie 或直连模型，亦支持 `THINKING_SUMMARY_MODEL` 环境变量默认指定）：
+  - 直连模式与支持 `none` 思考档位的 Magpie 模型显式关闭思考（`reasoning_effort="none"` / `extra_body={"thinking": {"type": "disabled"}}`）；
+  - 始终开启思考的模型自动选用最低档位（如 `low`）并放宽 `max_tokens`（≥ 1024）防止思考消耗完额度导致正文为空，若上游拒绝推理参数（HTTP 400）自动降级为标准请求重试一次。
 - 每段完成后推送 `model.thinking.summary`（带 `chunk_index`），前端按序拼接；流结束与摘要收尾后推送 `model.thinking.finished`（携带完整原文与最终 `summary_status`：`streaming` / `completed` / `partial` / `failed` / `skipped` / `stopped`）。
 - 终态前等待未完成摘要总超时 10 秒，超时片段标记 `failed`；单段或全部摘要失败均不影响主任务状态与原文展开。
 
-### 6.4 上下文回传规则
+### 6.5 上下文回传规则
 
 - DeepSeek 思考模式要求：携带 `tools` 时，历史 `assistant` 消息必须包含 `reasoning_content` 字段，否则返回 HTTP 400。
 - 因此 `DeepSeekClient.stream` 在本轮无思考时也返回空字符串 `""`，确保写入 `session.messages` 的每条 `assistant` 消息都携带 `reasoning_content`。
@@ -267,7 +280,9 @@ pending → running → completed
 |---|---|---|
 | `GET` | `/` | 返回注入内容哈希 `?v=<hash>` 的工作台 HTML（`Cache-Control: no-store`） |
 | `GET` | `/static/{path}` | 返回静态资源（`NoCacheStaticFiles`，统一带 `Cache-Control: no-store`） |
-| `GET` | `/api/state` | 获取当前激活会话、任务快照、版本、模型、工具列表、所有会话摘要与工作目录分组 |
+| `GET` | `/api/state` | 获取当前激活会话、任务快照、版本、当前主/摘要模型与 Magpie 状态、工具列表、所有会话摘要与工作目录分组 |
+| `GET` | `/api/models` | 获取可用模型目录（Magpie + 直连回退）、Magpie 连接状态与当前模型选择；传 `?refresh=1` 强制重新探测 Magpie `/v1/models` |
+| `PATCH` | `/api/models/selection` | 热切换主对话模型与思考摘要模型（支持 `follow` / `custom`）并持久化至 `config.json`；任务运行中返回 `409`，模型不可用返回 `422` |
 | `POST` | `/api/tasks` | 提交任务并启动执行（`202`），返回 `task_id`、`status`、`session`；任务运行中返回 `409`，配置缺失返回 `503` |
 | `GET` | `/api/tasks/{task_id}/events` | 订阅任务 SSE 事件流，支持 `Last-Event-ID` 断点续传与 15 秒心跳 |
 | `POST` | `/api/tasks/{task_id}/stop` | 幂等请求停止当前任务并终止子进程 |
@@ -289,7 +304,9 @@ pending → running → completed
 | `model.thinking.delta` | 短思考或未超阈值前的思考增量 |
 | `model.thinking.summary` | 单段思考摘要完成或失败 |
 | `model.thinking.finished` | 本轮思考结束，携带完整原文与摘要汇总状态 |
-| `model.message` | 模型产生中间文本或最终回复 |
+| `model.message.started` | 模型开始流式输出正文文本（携带 `message_id`） |
+| `model.message.delta` | 模型正文文本流式增量（携带 `message_id` 与 `delta`），前端通过 `requestAnimationFrame` 逐帧渲染安全 Markdown |
+| `model.message` | 模型中间文本或最终回复完成（含 `message_id` 时对流式消息定稿收尾） |
 | `tool.started` | 工具开始执行 |
 | `tool.finished` | 工具执行完成（成功或失败） |
 | `task.completed` | 任务正常完成 |
@@ -330,10 +347,15 @@ pending → running → completed
 
 | 配置项 | 说明 | 默认值 / 必需 |
 |---|---|---|
-| `DEEPSEEK_API_KEY` | DeepSeek API 密钥 | 必需（无默认值） |
-| `DEEPSEEK_BASE_URL` | OpenAI 兼容接口地址 | 必需（无默认值） |
-| `DEEPSEEK_MODEL` | 主模型名（同时用于摘要与标题） | 必需（推荐 `deepseek-flash`） |
+| `MAGPIE_ENABLED` | 是否启用本地 Magpie 网关自动对接 | 运行时默认 `true` |
+| `MAGPIE_BASE_URL` | 手动指定 Magpie OpenAI 兼容网关地址（覆盖 `gateway.json`） | 可选 |
+| `MAGPIE_API_KEY` | Magpie 网关鉴权密钥（仅在网关启用 Gateway Key 时需要） | 可选 |
+| `MAGPIE_GATEWAY_FILE` | 覆盖 Magpie `gateway.json` 路径（主要用于测试隔离） | `~/.config/magpie/gateway.json` |
+| `DEEPSEEK_API_KEY` | DeepSeek 直连 API 密钥（无 Magpie 时必需） | 可选（回退直连必需） |
+| `DEEPSEEK_BASE_URL` | DeepSeek 直连 OpenAI 兼容接口地址 | 可选（回退直连必需） |
+| `DEEPSEEK_MODEL` | 直连主模型名（推荐 `deepseek-flash`） | 可选（回退直连必需） |
 | `DEEPSEEK_REASONING_EFFORT` | 思考强度（`low` / `high` / `max`） | `high` |
+| `THINKING_SUMMARY_MODEL` | 默认思考摘要模型 ID（工作台切换后以 `config.json` 为准） | 空（默认跟随主模型） |
 | `THINKING_SUMMARY_ENABLED` | 是否启用思考摘要 | `true` |
 | `THINKING_SUMMARY_THRESHOLD` | 触发摘要的单段最小字符数 | `100` |
 | `THINKING_SUMMARY_CHUNK_CHARS` | 思考分段上限（需 > 100） | `600` |

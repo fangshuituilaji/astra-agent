@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import hashlib
 import logging
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -20,11 +21,13 @@ from app.config import (
     RESOURCE_ROOT,
     Settings,
     load_settings,
+    user_config_file,
     user_home_dir,
     user_sessions_dir,
 )
-from app.model import DeepSeekClient, ModelClient
-from app.schemas import SessionRenameRequest, TaskCreateRequest
+from app.model import ModelClient, ModelError
+from app.model_manager import ModelManager
+from app.schemas import ModelSelectionRequest, SessionRenameRequest, TaskCreateRequest
 from app.sessions import SessionStore
 from app.tasks import (
     SessionNotFoundError,
@@ -88,8 +91,9 @@ def create_app(
     manager: TaskManager | None = None,
     default_workspace: str | Path | None = None,
     sessions_dir: str | Path | None = None,
+    config_file: str | Path | None = None,
+    model_manager: ModelManager | None = None,
 ) -> FastAPI:
-    app = FastAPI(title="MyAgent", version=__version__, docs_url=None, redoc_url=None)
     resolved_settings = settings or load_settings()
     tool_registry = registry or build_default_registry()
     if manager is not None:
@@ -104,17 +108,41 @@ def create_app(
     workspace_default = (
         Path(default_workspace).resolve() if default_workspace else PROJECT_ROOT
     )
+    resolved_config_file = (
+        Path(config_file).resolve() if config_file is not None else user_config_file()
+    )
+    resolved_model_manager = model_manager or ModelManager(
+        settings=resolved_settings,
+        config_file=resolved_config_file,
+    )
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> Any:
+        if resolved_model_manager.needs_initial_refresh:
+            await resolved_model_manager.refresh()
+        if model is None and resolved_model_manager.config_error:
+            logger.warning("模型配置缺失或网关未连接，任务提交将被拒绝。")
+        yield
+
+    app = FastAPI(
+        title="MyAgent",
+        version=__version__,
+        docs_url=None,
+        redoc_url=None,
+        lifespan=lifespan,
+    )
 
     app.state.settings = resolved_settings
     app.state.registry = tool_registry
     app.state.manager = task_manager
     app.state.model = model
+    app.state.model_manager = resolved_model_manager
     app.state.default_workspace = workspace_default
     thinking_config = ThinkingConfig.from_settings(resolved_settings)
-    if model is None and resolved_settings.model_ready:
-        app.state.model = DeepSeekClient(resolved_settings)
-    if resolved_settings.config_error:
-        logger.warning("模型配置缺失，任务提交将被拒绝。")
+
+    async def _ensure_models_initialized() -> None:
+        if resolved_model_manager.needs_initial_refresh:
+            await resolved_model_manager.refresh()
 
     @app.middleware("http")
     async def limit_request_body(request: Request, call_next: Any) -> Any:
@@ -170,21 +198,48 @@ def create_app(
 
     def _build_state_payload() -> dict[str, Any]:
         payload = task_manager.state_payload()
+        models_info = resolved_model_manager.models_payload()
         payload.update(
             {
                 "version": __version__,
-                "model": resolved_settings.model_label,
+                **models_info,
                 "tools": tool_registry.describe(),
                 "default_workspace": str(app.state.default_workspace),
                 "user_home": str(user_home_dir()),
-                "config_error": resolved_settings.config_error,
             }
         )
         return payload
 
     @app.get("/api/state")
     async def get_state() -> dict[str, Any]:
+        await _ensure_models_initialized()
         return _build_state_payload()
+
+    @app.get("/api/models")
+    async def get_models(refresh: bool = Query(default=False)) -> dict[str, Any]:
+        if refresh or resolved_model_manager.needs_initial_refresh:
+            await resolved_model_manager.refresh()
+        return resolved_model_manager.models_payload()
+
+    @app.patch("/api/models/selection")
+    async def update_model_selection(payload: ModelSelectionRequest) -> Any:
+        if task_manager.is_running:
+            return JSONResponse(
+                status_code=409,
+                content=_error_detail("任务运行中，暂不可切换模型。请先停止当前任务。"),
+            )
+        await _ensure_models_initialized()
+        try:
+            resolved_model_manager.update_selection(
+                main_model=payload.main_model,
+                main_source=payload.main_source,
+                summary_mode=payload.summary_mode,
+                summary_model=payload.summary_model,
+                summary_source=payload.summary_source,
+            )
+        except ValueError as exc:
+            return JSONResponse(status_code=422, content=_error_detail(str(exc)))
+        return resolved_model_manager.models_payload()
 
     @app.get("/api/sessions")
     async def list_sessions() -> dict[str, Any]:
@@ -224,14 +279,17 @@ def create_app(
         return _build_state_payload()
 
     @app.post("/api/tasks", status_code=202)
-    async def create_task(payload: TaskCreateRequest) -> dict[str, Any]:
-        if app.state.model is None:
-            return JSONResponse(
-                status_code=503,
-                content=_error_detail(
-                    resolved_settings.config_error or "模型未配置，无法执行任务。"
-                ),
-            )
+    async def create_task(payload: TaskCreateRequest) -> Any:
+        active_model = app.state.model
+        if active_model is None:
+            await _ensure_models_initialized()
+            try:
+                active_model = resolved_model_manager.build_client()
+            except ModelError as exc:
+                return JSONResponse(
+                    status_code=503,
+                    content=_error_detail(exc.message),
+                )
         try:
             workspace = resolve_workspace(payload.workspace)
         except ToolError as exc:
@@ -250,7 +308,7 @@ def create_app(
         runner = AgentRunner(
             task=task,
             session=task_manager.session,
-            model=app.state.model,
+            model=active_model,
             registry=tool_registry,
             thinking_config=thinking_config,
             on_auto_title=task_manager.apply_auto_title,
