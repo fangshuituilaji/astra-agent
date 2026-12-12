@@ -3,294 +3,313 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>MyAgent Demo 08 · Kimi Code Web 风格</title>
+<title>MyAgent Demo 08 · Kimi Code Desktop 还原版</title>
 <link rel="stylesheet" href="../../static/vendor/katex/katex.min.css">
 <style>
   :root {
-    --bg: #0D1017;
-    --sidebar: #111520;
-    --surface: #161C2A;
-    --surface-2: #1D2536;
-    --border: rgba(148, 163, 184, 0.16);
-    --border-hi: rgba(96, 165, 250, 0.42);
-    --ink: #F1F5F9;
-    --ink-2: #94A3B8;
-    --ink-3: #64748B;
-    --accent: #3B82F6;
-    --accent-soft: rgba(59, 130, 246, 0.15);
-    --green: #10B981;
-    --amber: #F59E0B;
+    --sidebar: #FAFAFB;
+    --bg: #FFFFFF;
+    --surface: #F3F4F6;
+    --border: #EBECEF;
+    --border-2: #E2E4E9;
+    --ink: #111318;
+    --ink-2: #525866;
+    --ink-3: #8F95A3;
+    --kimi-blue: #1677FF;
+    --kimi-blue-soft: #EBF3FF;
+    --green: #16A34A;
     --red: #EF4444;
-    --modal-bg: #141925;
-    --modal-fg: #F1F5F9;
-    --modal-border: rgba(148, 163, 184, 0.2);
-    --code-inline-bg: rgba(59, 130, 246, 0.15);
-    --code-block-bg: #080B10;
-    --code-block-fg: #E2E8F0;
-    --code-block-border: #1E293B;
-    --table-border: rgba(148, 163, 184, 0.22);
-    --table-head-bg: #161C2A;
-    --sans: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
-    --mono: "JetBrains Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
-  }
-  body.light {
-    --bg: #F8FAFC;
-    --sidebar: #F1F5F9;
-    --surface: #FFFFFF;
-    --surface-2: #F1F5F9;
-    --border: #E2E8F0;
-    --border-hi: #3B82F6;
-    --ink: #0F172A;
-    --ink-2: #475569;
-    --ink-3: #94A3B8;
-    --accent: #2563EB;
-    --accent-soft: #EFF6FF;
+    --accent: #1677FF;
     --modal-bg: #FFFFFF;
-    --modal-fg: #0F172A;
-    --modal-border: #E2E8F0;
-    --code-inline-bg: #EFF6FF;
-    --code-block-bg: #0F172A;
-    --code-block-fg: #E2E8F0;
-    --table-border: #E2E8F0;
-    --table-head-bg: #F8FAFC;
+    --modal-fg: #111318;
+    --modal-border: #E5E7EB;
+    --code-inline-bg: #F3F4F6;
+    --code-block-bg: #111318;
+    --code-block-fg: #F3F4F6;
+    --code-block-border: #252830;
+    --table-border: #E5E7EB;
+    --table-head-bg: #F8F9FB;
+    --sans: "Inter", -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    --mono: ui-monospace, "Cascadia Code", Consolas, monospace;
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  html, body { height: 100%; margin: 0; background: var(--bg); color: var(--ink); font-family: var(--sans); overflow: hidden; transition: background 0.18s, color 0.18s; }
+  html, body { height: 100%; margin: 0; background: var(--bg); color: var(--ink); font-family: var(--sans); overflow: hidden; }
   button, input, select, textarea { font-family: inherit; }
 
-  .kimi { display: flex; height: 100vh; width: 100vw; position: relative; }
+  .kimi-app { display: flex; height: 100vh; width: 100vw; position: relative; }
 
-  /* Left Session Sidebar with Live Search Palette */
+  /* Authentic Cool Off-White Left Sidebar (matching step_28_shot_1_kimi_desktop_fig_0.png) */
   .sidebar {
-    width: 274px; flex-shrink: 0; background: var(--sidebar); border-right: 1px solid var(--border);
-    display: flex; flex-direction: column;
+    width: 248px; flex-shrink: 0; background: var(--sidebar); border-right: 1px solid var(--border);
+    display: flex; flex-direction: column; transition: width 0.2s ease; overflow: hidden;
   }
-  .sb-head { padding: 14px 14px 10px; display: flex; align-items: center; justify-content: space-between; }
-  .kimi-logo { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; letter-spacing: -0.02em; }
-  .moon-ic {
-    width: 26px; height: 26px; border-radius: 8px; background: linear-gradient(135deg, #2563EB, #60A5FA);
-    color: #fff; display: grid; place-items: center; font-size: 13px; font-weight: 800;
-  }
-  .k-btn {
-    border: 1px solid var(--border); background: var(--surface); color: var(--ink); padding: 5px 10px;
-    border-radius: 8px; font-size: 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
-  }
-  .k-btn:hover { border-color: var(--accent); color: var(--accent); }
-  .k-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .sidebar.collapsed { width: 0; border-right: 0; }
 
-  .search-wrap { padding: 0 12px 10px; position: relative; }
-  .search-input {
-    width: 100%; padding: 8px 36px 8px 11px; border-radius: 9px; border: 1px solid var(--border);
-    background: var(--surface); color: var(--ink); font-size: 12.5px; outline: 0;
+  .sb-top { height: 46px; padding: 0 12px; display: flex; align-items: center; justify-content: space-between; }
+  .ic-btn {
+    border: 0; background: transparent; color: var(--ink-2); width: 28px; height: 28px;
+    border-radius: 7px; cursor: pointer; display: grid; place-items: center; font-size: 14px;
   }
-  .search-input:focus { border-color: var(--accent); }
-  .search-kbd {
-    position: absolute; right: 20px; top: 50%; transform: translateY(-72%);
-    font-family: var(--mono); font-size: 10px; color: var(--ink-3); border: 1px solid var(--border);
-    padding: 1px 5px; border-radius: 4px;
-  }
+  .ic-btn:hover { background: var(--surface); color: var(--ink); }
 
-  .sb-list { flex: 1; overflow-y: auto; padding: 0 10px 10px; }
-  .ws-grp { padding: 8px 6px 4px; font-size: 11px; font-weight: 650; color: var(--ink-3); display: flex; justify-content: space-between; cursor: pointer; }
-  .sess-row {
+  .sb-actions { padding: 4px 10px 8px; display: flex; flex-direction: column; gap: 2px; }
+  .sb-act {
+    width: 100%; border: 0; background: transparent; color: var(--ink); padding: 8px 10px;
+    border-radius: 9px; font-size: 13.5px; font-weight: 500; cursor: pointer;
+    display: flex; align-items: center; gap: 9px; text-align: left;
+  }
+  .sb-act:hover { background: var(--surface); }
+
+  .search-wrap { padding: 0 12px 8px; }
+  .search-inp {
+    width: 100%; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border-2);
+    background: #FFFFFF; font-size: 12.5px; outline: 0;
+  }
+  .search-inp:focus { border-color: var(--kimi-blue); }
+
+  .sess-head {
+    padding: 8px 14px 4px; display: flex; align-items: center; justify-content: space-between;
+    font-size: 12px; color: var(--ink-3);
+  }
+  .sb-scroll { flex: 1; overflow-y: auto; padding: 2px 10px 12px; }
+  .ws-folder {
+    padding: 7px 8px 4px; font-size: 11.5px; font-weight: 600; color: var(--ink-3);
+    display: flex; justify-content: space-between; cursor: pointer;
+  }
+  .sess-item {
     display: flex; align-items: center; justify-content: space-between; gap: 6px;
-    padding: 8px 10px; border-radius: 9px; font-size: 13px; color: var(--ink-2); cursor: pointer; margin-bottom: 2px;
+    padding: 7px 10px; border-radius: 8px; font-size: 13px; color: var(--ink-2); cursor: pointer; margin-bottom: 1px;
   }
-  .sess-row:hover { background: var(--surface-2); color: var(--ink); }
-  .sess-row.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
-  .sess-row .t { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sess-row .ops { display: none; gap: 2px; }
-  .sess-row:hover .ops { display: flex; }
-  .sm-ic { border: 0; background: transparent; color: var(--ink-3); cursor: pointer; font-size: 11.5px; padding: 2px 4px; }
-  .sm-ic:hover { color: var(--ink); }
+  .sess-item:hover { background: var(--surface); color: var(--ink); }
+  .sess-item.active { background: #ECEFF5; color: var(--ink); font-weight: 550; }
+  .sess-t { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sess-ops { display: none; gap: 2px; }
+  .sess-item:hover .sess-ops { display: flex; }
+  .op-tiny { border: 0; background: transparent; color: var(--ink-3); cursor: pointer; font-size: 11px; padding: 1px 4px; }
+  .op-tiny:hover { color: var(--ink); }
 
-  .sb-foot { padding: 11px 14px; border-top: 1px solid var(--border); font-size: 11.5px; color: var(--ink-2); display: flex; flex-direction: column; gap: 4px; }
+  .sb-foot {
+    padding: 10px 12px; border-top: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; color: var(--ink-2);
+  }
 
-  /* Center Main */
-  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; overflow: hidden; }
+  /* Main Pure-White Workspace + Optional Right Split Pane (matching step_28_shot_3_kimi_desktop_fig_2.png) */
+  .main-wrap { flex: 1; min-width: 0; display: flex; }
+  .chat-col { flex: 1; min-width: 0; background: var(--bg); display: flex; flex-direction: column; position: relative; }
+
   .topbar {
-    height: 52px; padding: 0 20px; border-bottom: 1px solid var(--border); background: var(--sidebar);
-    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-shrink: 0;
+    height: 46px; padding: 0 18px; display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; flex-shrink: 0;
   }
-  .top-l { display: flex; align-items: center; gap: 8px; min-width: 0; }
-  .top-l strong { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .crumb { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-2); min-width: 0; }
+  .crumb-dir { color: var(--ink-3); cursor: pointer; white-space: nowrap; }
+  .crumb-dir:hover { color: var(--ink); }
+  .crumb-name { color: var(--ink); font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 
-  .feed { flex: 1; overflow-y: auto; padding: 22px 26px; }
-  .feed-in { max-width: 800px; margin: 0 auto; }
-
-  .kimi-empty { text-align: center; padding: 62px 10px 20px; }
-  .kimi-empty h1 { font-size: 30px; font-weight: 700; letter-spacing: -0.03em; margin: 0 0 10px; }
-  .kimi-empty p { color: var(--ink-2); font-size: 14px; max-width: 520px; margin: 0 auto 24px; line-height: 1.65; }
-  .qp-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; max-width: 640px; margin: 0 auto; }
-  .qp-card {
-    text-align: left; padding: 13px 15px; border-radius: 12px; background: var(--surface);
-    border: 1px solid var(--border); color: var(--ink-2); font-size: 13px; cursor: pointer;
+  /* Authentic Blue-Tinted Right Split Toggle Dropdown (matching step_28_shot_3) */
+  .split-btn-wrap { position: relative; display: flex; align-items: center; gap: 4px; }
+  .blue-split-btn {
+    border: 0; background: var(--kimi-blue-soft); color: var(--kimi-blue);
+    padding: 5px 10px; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 5px;
   }
-  .qp-card:hover { border-color: var(--accent); color: var(--ink); }
+  .blue-split-btn:hover { background: #DCEBFF; }
+  .split-menu {
+    position: absolute; top: 34px; right: 0; width: 170px; background: #FFFFFF;
+    border: 1px solid var(--border-2); border-radius: 12px; padding: 5px;
+    box-shadow: 0 12px 30px rgba(17,19,24,0.12); z-index: 40; display: flex; flex-direction: column; gap: 2px;
+  }
+  .split-menu button {
+    border: 0; background: transparent; color: var(--ink); padding: 7px 10px; border-radius: 8px;
+    font-size: 12.5px; cursor: pointer; display: flex; align-items: center; justify-content: space-between;
+  }
+  .split-menu button:hover { background: var(--surface); }
 
+  /* Authentic Empty State: Centered KIMI <Code> + Folder Pill + Peeking Blue Mascot! */
+  .empty-stage {
+    flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 0 28px 60px;
+  }
+  .kimi-wordmark {
+    font-size: 40px; font-weight: 800; letter-spacing: -0.03em; margin-bottom: 34px;
+    display: flex; align-items: center; gap: 6px; user-select: none;
+  }
+  .kimi-wordmark .code-blue { color: var(--kimi-blue); font-weight: 600; }
+
+  /* Composer Wrapper with Folder Pill on Top-Left & Cute Peeking Blue Mascot on Top-Right */
+  .comp-shell { width: min(640px, 100%); margin: 0 auto; position: relative; }
+  .folder-peek {
+    display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 9px;
+    background: var(--surface); color: var(--ink-2); font-size: 12px; border: 0; cursor: pointer;
+    margin-bottom: 8px;
+  }
+  .folder-peek:hover { background: #E7E9EE; color: var(--ink); }
+
+  .kimi-mascot {
+    position: absolute; top: -4px; right: 16px; width: 46px; height: 34px; pointer-events: none; z-index: 1;
+  }
+
+  .comp-card {
+    position: relative; z-index: 2; background: #FFFFFF; border: 1px solid var(--border-2);
+    border-radius: 16px; padding: 13px 16px 11px;
+    box-shadow: 0 6px 24px rgba(17, 19, 24, 0.05);
+  }
+  .comp-card:focus-within { border-color: #B7D3FF; box-shadow: 0 8px 28px rgba(22, 119, 255, 0.09); }
+  .comp-card textarea {
+    width: 100%; border: 0; outline: 0; resize: none; background: transparent;
+    font-size: 14px; color: var(--ink); min-height: 44px; max-height: 130px; line-height: 1.5;
+  }
+  .comp-card textarea::placeholder { color: #A6ACB8; }
+  .comp-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+  .cb-l, .cb-r { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .flat-ctl {
+    border: 0; background: transparent; color: var(--ink-2); font-size: 12.5px; cursor: pointer;
+    padding: 4px 7px; border-radius: 7px; display: inline-flex; align-items: center; gap: 5px;
+  }
+  .flat-ctl:hover { background: var(--surface); color: var(--ink); }
+  .flat-sel {
+    border: 0; background: transparent; color: var(--ink); font-size: 12.5px; font-weight: 550;
+    cursor: pointer; outline: 0; padding: 4px 5px; border-radius: 7px;
+  }
+  .flat-sel:hover { background: var(--surface); }
+  .send-up {
+    width: 30px; height: 30px; border-radius: 50%; border: 0; background: var(--surface); color: var(--ink-2);
+    font-size: 15px; font-weight: 700; cursor: pointer; display: grid; place-items: center;
+  }
+  .send-up:hover, .send-up.ready { background: var(--kimi-blue); color: #FFFFFF; }
+
+  /* Active Chat Feed (matching step_28_shot_3_kimi_desktop_fig_2.png) */
+  .feed { flex: 1; overflow-y: auto; padding: 14px 28px 20px; }
+  .feed-in { max-width: 680px; margin: 0 auto; }
   .msg { margin-bottom: 22px; }
-  .u-card {
-    background: var(--surface-2); border: 1px solid var(--border); border-radius: 14px;
-    padding: 12px 16px; max-width: 84%; margin-left: auto; font-size: 14px; line-height: 1.6;
+  .u-wrap { display: flex; flex-direction: column; align-items: flex-end; }
+  .u-bubble {
+    background: var(--surface); color: var(--ink); padding: 10px 15px; border-radius: 13px;
+    max-width: 78%; font-size: 14px; line-height: 1.55;
   }
-  .thumbs { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 9px; }
-  .thumb { width: 122px; height: 74px; border-radius: 9px; overflow: hidden; border: 1px solid var(--border); cursor: zoom-in; }
+  .u-time { font-size: 11px; color: var(--ink-3); margin-top: 5px; }
+  .thumbs { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  .thumb { width: 120px; height: 72px; border-radius: 9px; overflow: hidden; border: 1px solid var(--border-2); cursor: zoom-in; }
   .thumb img { width: 100%; height: 100%; object-fit: cover; }
 
-  .a-head { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink-3); margin-bottom: 9px; }
+  /* Inline lightbulb "思考过程 ›" + compact tool block + tiny blue pixel mascot badge below */
+  .think-row { margin-bottom: 9px; }
+  .think-row summary {
+    list-style: none; cursor: pointer; color: var(--ink-3); font-size: 13px;
+    display: inline-flex; align-items: center; gap: 6px; padding: 2px 0;
+  }
+  .think-row summary::-webkit-details-marker { display: none; }
+  .think-row summary:hover { color: var(--ink-2); }
+  .think-box {
+    margin-top: 7px; padding: 10px 13px; border-radius: 10px; background: #F8F9FB;
+    border: 1px solid var(--border); font-size: 12.5px; color: var(--ink-2); white-space: pre-wrap; line-height: 1.6;
+  }
+  .tool-row { margin-bottom: 9px; border: 1px solid var(--border); border-radius: 10px; background: #FAFBFD; overflow: hidden; }
+  .tool-row summary {
+    padding: 7px 12px; cursor: pointer; list-style: none; display: flex; justify-content: space-between;
+    align-items: center; font-size: 12.5px; color: var(--ink-2); gap: 8px;
+  }
+  .tool-row summary::-webkit-details-marker { display: none; }
+  .tool-row summary > span:last-child { white-space: nowrap; flex-shrink: 0; color: var(--ink-3); font-size: 11.5px; }
+  .tool-body { border-top: 1px solid var(--border); padding: 9px 12px; background: #FFFFFF; font-family: var(--mono); font-size: 11.5px; color: var(--ink-2); white-space: pre-wrap; }
 
-  /* Kimi Code Signature Collapsible Tool Stack */
-  .tool-stack {
-    border: 1px solid var(--border); border-radius: 12px; background: var(--surface);
-    margin-bottom: 12px; overflow: hidden;
+  .kimi-mini-badge {
+    display: inline-flex; align-items: center; justify-content: center; gap: 3px;
+    width: 24px; height: 18px; border-radius: 5px; background: var(--kimi-blue); margin-top: 8px;
   }
-  .tool-stack > summary {
-    padding: 9px 13px; cursor: pointer; list-style: none; display: flex; align-items: center;
-    justify-content: space-between; gap: 10px; font-size: 12.5px; color: var(--ink);
-  }
-  .tool-stack > summary::-webkit-details-marker { display: none; }
-  .tool-stack .stack-toggle { color: var(--ink-3); font-size: 11.5px; white-space: nowrap; flex-shrink: 0; }
-  .tool-stack .stack-toggle::after { content: "展开调用栈 ▾"; }
-  .tool-stack[open] .stack-toggle::after { content: "收起调用栈 ▴"; }
-  .stack-pills { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
-  .st-pill { font-family: var(--mono); font-size: 11px; padding: 2px 7px; border-radius: 6px; background: var(--surface-2); color: var(--accent); }
-  .stack-list { border-top: 1px solid var(--border); padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; background: var(--bg); }
-  .stack-entry { border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px; background: var(--surface); }
-  .stack-pre { margin: 6px 0 0; font-family: var(--mono); font-size: 11px; color: var(--ink-2); white-space: pre-wrap; }
+  .kimi-mini-badge i { width: 2.5px; height: 5px; background: #fff; border-radius: 2px; display: block; }
 
-  .think-bar {
-    border: 1px solid var(--border); border-radius: 10px; background: var(--surface);
-    margin-bottom: 9px; padding: 8px 12px; font-size: 12.5px; color: var(--ink-2);
-  }
-  .think-bar summary { cursor: pointer; list-style: none; display: flex; justify-content: space-between; }
-  .think-bar summary::-webkit-details-marker { display: none; }
-  .think-body { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); white-space: pre-wrap; font-size: 12px; line-height: 1.6; }
+  .chat-dock { padding: 6px 28px 16px; flex-shrink: 0; }
 
-  /* Composer with Agent / Plan / Shell Mode Switcher */
-  .comp-dock { padding: 10px 26px 18px; flex-shrink: 0; }
-  .comp-card {
-    max-width: 800px; margin: 0 auto; background: var(--surface); border: 1px solid var(--border);
-    border-radius: 16px; padding: 10px 14px;
+  /* Optional Right Split Workspace Panel (matching step_28_shot_3 right side!) */
+  .split-right {
+    width: 420px; flex-shrink: 0; border-left: 1px solid var(--border); background: #FFFFFF;
+    display: flex; flex-direction: column; min-height: 0;
   }
-  .comp-card:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
-  .mode-strip { display: flex; align-items: center; justify-content: space-between; margin-bottom: 7px; gap: 8px; flex-wrap: wrap; }
-  .mode-group { display: inline-flex; background: var(--surface-2); padding: 3px; border-radius: 9px; gap: 2px; }
-  .m-btn {
-    border: 0; background: transparent; color: var(--ink-2); padding: 4px 10px; border-radius: 7px;
-    font-size: 11.5px; font-weight: 600; cursor: pointer; font-family: var(--mono);
+  .split-right.hidden { display: none; }
+  .sr-head {
+    height: 46px; padding: 0 12px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
   }
-  .m-btn.active { background: var(--accent); color: #fff; }
-  .comp-card textarea { width: 100%; border: 0; outline: 0; resize: none; background: transparent; color: var(--ink); font-size: 14px; min-height: 40px; }
-  .comp-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 7px; flex-wrap: wrap; }
-  .k-sel { border: 1px solid var(--border); background: var(--surface-2); color: var(--ink); border-radius: 8px; padding: 5px 9px; font-size: 12px; outline: 0; }
-
-  /* Slide-over Inspector */
-  .insp {
-    position: absolute; top: 52px; right: 0; bottom: 0; width: 336px; background: var(--sidebar);
-    border-left: 1px solid var(--border); box-shadow: -12px 0 32px rgba(0,0,0,0.22);
-    transform: translateX(100%); transition: transform 0.2s ease; z-index: 30;
-    overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px;
+  .sr-tabs { display: flex; gap: 4px; }
+  .sr-tab {
+    border: 0; background: transparent; color: var(--ink-2); padding: 5px 10px; border-radius: 8px;
+    font-size: 12px; font-weight: 500; cursor: pointer;
   }
-  .insp.open { transform: translateX(0); }
-  .insp-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px; }
-  .insp-h { font-size: 11.5px; font-weight: 700; color: var(--ink-3); text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 9px; display: flex; justify-content: space-between; align-items: center; }
+  .sr-tab.active { background: var(--surface); color: var(--ink); font-weight: 600; }
+  .sr-body { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+  .sr-card { border: 1px solid var(--border); border-radius: 12px; padding: 13px; background: #FFFFFF; }
+  .sr-pre { margin: 8px 0 0; background: #111318; color: #E5E7EB; border-radius: 9px; padding: 10px; font-family: var(--mono); font-size: 11px; line-height: 1.55; max-height: 230px; overflow: auto; white-space: pre-wrap; }
 </style>
 </head>
 <body>
-<div class="kimi">
-  <aside class="sidebar">
-    <div class="sb-head">
-      <div class="kimi-logo"><div class="moon-ic">K</div>MyAgent Code</div>
-      <button class="k-btn primary" id="newBtn">＋ 新建</button>
+<div class="kimi-app">
+  <aside class="sidebar" id="sidebar">
+    <div class="sb-top">
+      <div style="display:flex;align-items:center;gap:7px;font-weight:650;font-size:13.5px">
+        <span style="width:20px;height:20px;border-radius:6px;background:var(--kimi-blue);color:#fff;display:grid;place-items:center;font-size:11px;font-weight:800">M</span>
+        <span>MyAgent Code</span>
+      </div>
+      <button class="ic-btn" id="closeSb" title="收起侧栏">◧</button>
     </div>
-    <div class="search-wrap">
-      <input class="search-input" id="searchInput" placeholder="搜索历史会话或目录…">
-      <span class="search-kbd">Ctrl+K</span>
+
+    <div class="sb-actions">
+      <button class="sb-act" id="newBtn"><span>⊕</span><span>新建会话</span></button>
+      <button class="sb-act" id="searchToggleBtn"><span>🔍</span><span>搜索</span></button>
     </div>
-    <div class="sb-list" id="sbList"></div>
+    <div class="search-wrap" id="searchWrap" hidden>
+      <input class="search-inp" id="searchInp" placeholder="按标题或目录筛选会话…">
+    </div>
+
+    <div class="sess-head">
+      <span>会话</span>
+      <button class="ic-btn" id="sideWsBtn" style="width:22px;height:22px;font-size:12px" title="选择工作目录">📁</button>
+    </div>
+    <div class="sb-scroll" id="sbList"></div>
+
     <div class="sb-foot">
-      <div style="color:var(--green);font-weight:600">● 本地工作区 · 127.0.0.1</div>
-      <div id="footModel" style="color:var(--ink-3);font-size:11px"></div>
+      <span style="display:flex;align-items:center;gap:6px"><span style="color:var(--green)">●</span> 本地 127.0.0.1</span>
+      <button class="ic-btn" id="gearBtn" title="模型与网关设置">⚙</button>
     </div>
   </aside>
 
-  <main class="main">
-    <header class="topbar">
-      <div class="top-l">
-        <strong id="topTitle">新任务</strong>
-        <button class="sm-ic" id="rnBtn" title="修改标题">✎</button>
-      </div>
-      <div style="display:flex;align-items:center;gap:8px">
-        <button class="k-btn" id="wsBtn">📁 <span id="wsShort"></span></button>
-        <button class="k-btn" id="themeBtn" title="切换深浅色主题">☀ 浅色</button>
-        <button class="k-btn" id="inspBtn">⚡ <span id="inspLabel">状态与配置</span></button>
-      </div>
-    </header>
-
-    <div class="feed"><div class="feed-in" id="feedIn"></div></div>
-
-    <div class="comp-dock">
-      <div class="comp-card">
-        <div class="mode-strip">
-          <div class="mode-group" id="modeGroup">
-            <button class="m-btn active" data-mode="agent">Agent</button>
-            <button class="m-btn" data-mode="plan">/plan 规划</button>
-            <button class="m-btn" data-mode="shell">! Shell 命令</button>
-          </div>
-          <span id="modeHint" style="font-size:11.5px;color:var(--ink-3)">默认自主读写文件与调用工具</span>
+  <div class="main-wrap">
+    <main class="chat-col">
+      <header class="topbar">
+        <div class="crumb">
+          <button class="ic-btn" id="openSb" hidden title="展开侧栏">◧</button>
+          <span class="crumb-dir" id="crumbDir" title="切换工作目录"></span>
+          <span>/</span>
+          <span class="crumb-name" id="crumbName" title="点击修改标题">新任务</span>
         </div>
-        <div id="attRow" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:7px" hidden></div>
-        <textarea id="inp" placeholder="输入开发任务、/plan 规划需求，或切换到 ! Shell 直接执行命令…"></textarea>
-        <input type="file" id="fIn" accept="image/*" multiple hidden>
-        <div class="comp-foot">
-          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-            <button class="k-btn" id="upBtn">🖼 图片</button>
-            <button class="k-btn" id="smpBtn">＋ 示例图</button>
-            <select class="k-sel" id="cModel"></select>
-            <select class="k-sel" id="cEffort"></select>
-          </div>
-          <div style="display:flex;gap:6px">
-            <button class="k-btn" id="stopBtn" style="border-color:var(--red);color:var(--red)" hidden>■ 停止</button>
-            <button class="k-btn primary" id="sendBtn">发送 ↵</button>
+
+        <div class="split-btn-wrap">
+          <button class="blue-split-btn" id="splitMenuBtn">◨ <span id="splitBtnTxt">工作台</span> ⌄</button>
+          <div class="split-menu" id="splitMenu" hidden>
+            <button data-st="jobs"><span>💻 终端与后台任务</span><span style="color:var(--ink-3);font-size:11px" id="menuJobCnt">1</span></button>
+            <button data-st="changes"><span>⎇ 工作区改动</span></button>
+            <button data-st="config"><span>⚙ 模型与网关配置</span></button>
+            <button data-st="close" style="color:var(--ink-3)"><span>收起右侧分屏</span></button>
           </div>
         </div>
-      </div>
-    </div>
+      </header>
 
-    <aside class="insp" id="inspPane">
-      <div class="insp-card">
-        <div class="insp-h"><span>实时遥测</span><button class="sm-ic" id="closeInsp">×</button></div>
-        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center">
-          <div style="background:var(--surface-2);padding:8px;border-radius:8px"><b id="stStage" style="font-size:13px">空闲</b><div style="font-size:10.5px;color:var(--ink-3)">状态</div></div>
-          <div style="background:var(--surface-2);padding:8px;border-radius:8px"><b id="stTools" style="font-size:13px">0</b><div style="font-size:10.5px;color:var(--ink-3)">工具</div></div>
-          <div style="background:var(--surface-2);padding:8px;border-radius:8px"><b id="stTime" style="font-size:13px">0s</b><div style="font-size:10.5px;color:var(--ink-3)">耗时</div></div>
+      <div id="mainBody" style="flex:1;min-height:0;display:flex;flex-direction:column"></div>
+    </main>
+
+    <aside class="split-right" id="splitRight">
+      <div class="sr-head">
+        <div class="sr-tabs">
+          <button class="sr-tab active" data-st="jobs">后台终端</button>
+          <button class="sr-tab" data-st="changes">改动</button>
+          <button class="sr-tab" data-st="config">模型与工具</button>
         </div>
+        <button class="ic-btn" id="closeSplitBtn" title="关闭右侧栏">×</button>
       </div>
-
-      <div class="insp-card">
-        <div class="insp-h">
-          <span>Magpie 模型配置</span>
-          <button class="k-btn" id="gwBtn" style="padding:2px 8px;font-size:11px">↻ <span id="gwTxt">Magpie·5</span></button>
-        </div>
-        <div style="display:flex;flex-direction:column;gap:8px">
-          <label style="font-size:11.5px;color:var(--ink-2)">主对话模型<select id="iModel" class="k-sel" style="width:100%;margin-top:4px"></select></label>
-          <label style="font-size:11.5px;color:var(--ink-2)">思考强度<select id="iEffort" class="k-sel" style="width:100%;margin-top:4px"></select></label>
-          <label style="font-size:11.5px;color:var(--ink-2)">思考摘要模型<select id="iSummary" class="k-sel" style="width:100%;margin-top:4px"></select></label>
-        </div>
-      </div>
-
-      <div class="insp-card">
-        <div class="insp-h"><span>后台长任务</span><span id="jobBadge"></span></div>
-        <div id="iJobs" style="display:flex;flex-direction:column;gap:8px"></div>
-      </div>
-
-      <div class="insp-card">
-        <div class="insp-h"><span>内置受限工具</span><span>6</span></div>
-        <div id="iTools" style="display:flex;flex-direction:column;gap:5px"></div>
-      </div>
+      <div class="sr-body" id="srBody"></div>
     </aside>
-  </main>
+  </div>
 </div>
 
 <script src="../../static/vendor/katex/katex.min.js"></script>
@@ -303,51 +322,121 @@
   const widgets = window.MyAgentDemoWidgets.createWidgets(store);
   const $ = (id) => document.getElementById(id);
 
-  let searchQuery = "";
-  let inspOpen = false;
+  let splitOpen = !!store.getActiveSession();
+  let splitTab = "jobs";
+  let searchQ = "";
+  let draftText = "";
 
-  $("inspBtn").onclick = () => { inspOpen = !inspOpen; $("inspPane").classList.toggle("open", inspOpen); };
-  $("closeInsp").onclick = () => { inspOpen = false; $("inspPane").classList.remove("open"); };
-  $("themeBtn").onclick = () => {
-    const isLight = document.body.classList.toggle("light");
-    $("themeBtn").textContent = isLight ? "🌙 深色" : "☀ 浅色";
-  };
-
-  $("searchInput").oninput = (e) => { searchQuery = e.target.value.trim().toLowerCase(); render(store.state); };
-  document.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
-      e.preventDefault();
-      $("searchInput").focus();
-      $("searchInput").select();
-    }
-  });
-
-  document.querySelectorAll("[data-mode]").forEach((btn) => {
-    btn.onclick = () => store.setMode(btn.dataset.mode);
-  });
-
-  $("newBtn").onclick = () => store.newTask();
-  $("rnBtn").onclick = () => widgets.promptRename(store.getActiveSession());
-  $("wsBtn").onclick = () => widgets.promptWorkspace();
-  $("gwBtn").onclick = () => store.refreshGateway();
-  $("upBtn").onclick = () => $("fIn").click();
-  $("smpBtn").onclick = () => store.addSampleImage();
-  $("fIn").onchange = (e) => { Array.from(e.target.files || []).forEach((f) => store.addUploadedFile(f)); e.target.value = ""; };
-  $("cModel").onchange = (e) => store.setModel(e.target.value);
-  $("iModel").onchange = (e) => store.setModel(e.target.value);
-  $("cEffort").onchange = (e) => store.setEffort(e.target.value);
-  $("iEffort").onchange = (e) => store.setEffort(e.target.value);
-  $("iSummary").onchange = (e) => store.setSummaryModel(e.target.value);
-
-  function go() {
-    const v = $("inp").value;
-    if (!v.trim() && !store.state.pendingImages.length) return;
-    $("inp").value = "";
-    store.sendMessage(v);
+  function syncSplit() {
+    $("splitRight").classList.toggle("hidden", !splitOpen);
+    document.querySelectorAll(".sr-tab").forEach((b) => b.classList.toggle("active", b.dataset.st === splitTab));
   }
-  $("sendBtn").onclick = go;
-  $("stopBtn").onclick = () => store.stopRun();
-  $("inp").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); go(); } });
+  syncSplit();
+
+  $("closeSb").onclick = () => { $("sidebar").classList.add("collapsed"); $("openSb").hidden = false; };
+  $("openSb").onclick = () => { $("sidebar").classList.remove("collapsed"); $("openSb").hidden = true; };
+  $("newBtn").onclick = () => { store.newTask(); splitOpen = false; syncSplit(); };
+  $("searchToggleBtn").onclick = () => {
+    $("searchWrap").hidden = !$("searchWrap").hidden;
+    if (!$("searchWrap").hidden) $("searchInp").focus();
+  };
+  $("searchInp").oninput = (e) => { searchQ = e.target.value.trim().toLowerCase(); render(store.state); };
+  $("sideWsBtn").onclick = () => widgets.promptWorkspace();
+  $("crumbDir").onclick = () => widgets.promptWorkspace();
+  $("crumbName").onclick = () => widgets.promptRename(store.getActiveSession());
+  $("gearBtn").onclick = () => { splitTab = "config"; splitOpen = true; syncSplit(); render(store.state); };
+  $("closeSplitBtn").onclick = () => { splitOpen = false; syncSplit(); };
+
+  $("splitMenuBtn").onclick = (e) => { e.stopPropagation(); $("splitMenu").hidden = !$("splitMenu").hidden; };
+  document.addEventListener("click", () => { $("splitMenu").hidden = true; });
+  $("splitMenu").querySelectorAll("button").forEach((b) => b.onclick = () => {
+    const t = b.dataset.st;
+    $("splitMenu").hidden = true;
+    if (t === "close") { splitOpen = false; }
+    else { splitTab = t; splitOpen = true; }
+    syncSplit();
+    render(store.state);
+  });
+  document.querySelectorAll(".sr-tab").forEach((b) => b.onclick = () => {
+    splitTab = b.dataset.st;
+    syncSplit();
+    render(store.state);
+  });
+
+  function buildComposerHtml(state, isEmpty) {
+    const model = store.getSelectedModel();
+    const effort = store.getSelectedEffort();
+    return `
+      <div class="comp-shell">
+        ${isEmpty ? `
+          <button class="folder-peek" id="folderPeekBtn">📁 ${Core.escapeHtml(Core.shortDirName(state.activeWorkspace))}</button>
+          <svg class="kimi-mascot" viewBox="0 0 46 34" aria-hidden="true">
+            <path d="M5 34 C5 14 14 4 24 4 C34 4 41 14 41 34 Z" fill="#1677FF"/>
+            <rect x="17" y="15" width="4" height="8" rx="2" fill="#FFFFFF"/>
+            <rect x="26" y="15" width="4" height="8" rx="2" fill="#FFFFFF"/>
+            <circle cx="42" cy="8" r="2.8" fill="#1677FF"/>
+          </svg>
+        ` : ""}
+        <div class="comp-card">
+          ${state.pendingImages.length ? `
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:7px">
+              ${state.pendingImages.map((im, i) => `
+                <span class="folder-peek" style="margin:0;padding:3px 8px">
+                  <img src="${Core.escapeHtml(im.url)}" style="width:18px;height:14px;object-fit:cover;border-radius:3px">${Core.escapeHtml(im.name)}
+                  <b data-rm="${i}" style="cursor:pointer">×</b>
+                </span>
+              `).join("")}
+            </div>
+          ` : ""}
+          <textarea id="kInput" placeholder="输入消息…">${Core.escapeHtml(draftText)}</textarea>
+          <input type="file" id="kFile" accept="image/*" multiple hidden>
+          <div class="comp-bar">
+            <div class="cb-l">
+              <button class="flat-ctl" id="kUp" title="上传图片">＋</button>
+              <button class="flat-ctl" id="kSmp">🖼 示例图</button>
+              <span class="flat-ctl" style="cursor:default;color:var(--ink-3)">✋ 仅目录内执行</span>
+            </div>
+            <div class="cb-r">
+              <select class="flat-sel" id="kModel" ${state.isRunning ? "disabled" : ""}>
+                ${state.models.map((m) => `<option value="${m.id}" ${m.id === model.id ? "selected" : ""}>${Core.escapeHtml(m.name)}</option>`).join("")}
+              </select>
+              <select class="flat-sel" id="kEffort" style="color:var(--kimi-blue)" ${state.isRunning ? "disabled" : ""}>
+                ${model.efforts.map((ef) => `<option value="${ef}" ${ef === effort ? "selected" : ""}>· ${ef.charAt(0).toUpperCase() + ef.slice(1)}</option>`).join("")}
+              </select>
+              <button class="flat-ctl" id="kStop" style="color:var(--red);font-weight:600" ${state.isRunning ? "" : "hidden"}>停止</button>
+              <button class="send-up ${draftText.trim() ? "ready" : ""}" id="kSend" title="发送">↑</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function bindComposer() {
+    const inp = $("kInput");
+    if (!inp) return;
+    inp.oninput = (e) => {
+      draftText = e.target.value;
+      $("kSend").classList.toggle("ready", !!draftText.trim());
+    };
+    const go = () => {
+      const v = inp.value;
+      if (!v.trim() && !store.state.pendingImages.length) return;
+      draftText = "";
+      inp.value = "";
+      store.sendMessage(v);
+    };
+    inp.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); go(); } });
+    $("kSend").onclick = go;
+    $("kStop").onclick = () => store.stopRun();
+    $("kUp").onclick = () => $("kFile").click();
+    $("kSmp").onclick = () => store.addSampleImage();
+    $("kFile").onchange = (e) => { Array.from(e.target.files || []).forEach((f) => store.addUploadedFile(f)); e.target.value = ""; };
+    $("kModel").onchange = (e) => store.setModel(e.target.value);
+    $("kEffort").onchange = (e) => store.setEffort(e.target.value);
+    if ($("folderPeekBtn")) $("folderPeekBtn").onclick = () => widgets.promptWorkspace();
+    document.querySelectorAll("[data-rm]").forEach((el) => el.onclick = () => store.removePendingImage(Number(el.dataset.rm)));
+  }
 
   function render(state) {
     const sess = store.getActiveSession();
@@ -355,39 +444,30 @@
     const effort = store.getSelectedEffort();
     const runningJobs = state.jobs.filter((j) => j.status === "running").length;
 
-    $("topTitle").textContent = sess ? sess.title : "新任务";
-    $("rnBtn").style.visibility = sess ? "visible" : "hidden";
-    $("wsShort").textContent = Core.shortDirName(state.activeWorkspace);
-    $("footModel").textContent = `${model.name} · 摘要: ${state.selectedSummaryModel}`;
-    $("inspLabel").textContent = state.isRunning ? `${state.runStage} ${Core.formatDuration(state.runElapsed)}` : runningJobs ? `后台 ${runningJobs} · 配置` : "状态与配置";
+    $("crumbDir").textContent = Core.shortDirName(state.activeWorkspace);
+    $("crumbName").textContent = sess ? sess.title : "新会话";
+    $("menuJobCnt").textContent = String(runningJobs);
+    $("splitBtnTxt").textContent = runningJobs ? `后台 ${runningJobs}` : "工作台";
 
-    // Mode strip
-    document.querySelectorAll("[data-mode]").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.mode));
-    $("modeHint").textContent =
-      state.mode === "plan" ? "先输出结构化步骤计划，确认后再执行" :
-      state.mode === "shell" ? "直接在当前工作目录执行本地 Shell 命令" :
-      "默认自主读写文件与调用工具";
-
-    // Filtered sidebar sessions
-    const filtered = state.sessions.filter((s) => !searchQuery || s.title.toLowerCase().includes(searchQuery) || s.workspace.toLowerCase().includes(searchQuery));
+    // Sidebar sessions
+    const list = state.sessions.filter((s) => !searchQ || s.title.toLowerCase().includes(searchQ) || s.workspace.toLowerCase().includes(searchQ));
     const groups = {};
-    filtered.forEach((s) => (groups[s.workspace] = groups[s.workspace] || []).push(s));
-    $("sbList").innerHTML = Object.keys(groups).length ? Object.keys(groups).map((ws) => `
-      <div class="ws-grp" data-ws="${Core.escapeHtml(ws)}">
+    list.forEach((s) => (groups[s.workspace] = groups[s.workspace] || []).push(s));
+    $("sbList").innerHTML = Object.keys(groups).map((ws) => `
+      <div class="ws-folder" data-ws="${Core.escapeHtml(ws)}">
         <span>${state.collapsedGroups[ws] ? "▸" : "▾"} ${Core.escapeHtml(Core.shortDirName(ws))}</span>
         <span>${groups[ws].length}</span>
       </div>
       ${state.collapsedGroups[ws] ? "" : groups[ws].map((s) => `
-        <div class="sess-row ${s.id === state.activeSessionId ? "active" : ""}" data-s="${s.id}">
-          <span class="t">${Core.escapeHtml(s.title)}</span>
-          <span class="ops">
-            <button class="sm-ic" data-rn="${s.id}">✎</button>
-            <button class="sm-ic" data-dl="${s.id}">✕</button>
+        <div class="sess-item ${s.id === state.activeSessionId ? "active" : ""}" data-s="${s.id}">
+          <span class="sess-t">${Core.escapeHtml(s.title)}</span>
+          <span class="sess-ops">
+            <button class="op-tiny" data-rn="${s.id}">✎</button>
+            <button class="op-tiny" data-dl="${s.id}">✕</button>
           </span>
         </div>
       `).join("")}
-    `).join("") : `<div style="padding:18px;text-align:center;font-size:12px;color:var(--ink-3)">未找到匹配会话</div>`;
-
+    `).join("");
     $("sbList").querySelectorAll("[data-ws]").forEach((el) => el.onclick = () => store.toggleGroup(el.dataset.ws));
     $("sbList").querySelectorAll("[data-s]").forEach((el) => el.onclick = (e) => {
       if (e.target.closest("[data-rn]") || e.target.closest("[data-dl]")) return;
@@ -396,109 +476,125 @@
     $("sbList").querySelectorAll("[data-rn]").forEach((el) => el.onclick = () => widgets.promptRename(state.sessions.find((s) => s.id === el.dataset.rn)));
     $("sbList").querySelectorAll("[data-dl]").forEach((el) => el.onclick = () => store.deleteSession(el.dataset.dl));
 
-    // Feed with Kimi Code Signature Collapsible Tool Stack
+    // Main Body: Empty Stage OR Active Chat
     if (!sess) {
-      $("feedIn").innerHTML = `
-        <div class="kimi-empty">
-          <h1>Kimi Code 风格本地工作台</h1>
-          <p>支持顶部深/浅主题瞬切、侧栏 Ctrl+K 实时会话检索、连续工具调用聚合折叠栈（Tool Stack），以及 Agent / Plan / Shell 三模式切换。</p>
-          <div class="qp-cards">
-            ${Core.QUICK_PROMPTS.map((p) => `<button class="qp-card" data-q="${Core.escapeHtml(p)}">${Core.escapeHtml(p)}</button>`).join("")}
+      $("mainBody").innerHTML = `
+        <div class="empty-stage">
+          <div class="kimi-wordmark"><span>MyAgent</span><span class="code-blue">&lt;Code&gt;</span></div>
+          ${buildComposerHtml(state, true)}
+          <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:16px;max-width:640px">
+            ${Core.QUICK_PROMPTS.map((p) => `<button class="folder-peek" style="margin:0" data-q="${Core.escapeHtml(p)}">${Core.escapeHtml(p)}</button>`).join("")}
           </div>
         </div>
       `;
-      $("feedIn").querySelectorAll("[data-q]").forEach((b) => b.onclick = () => store.sendMessage(b.dataset.q));
+      $("mainBody").querySelectorAll("[data-q]").forEach((b) => b.onclick = () => store.sendMessage(b.dataset.q));
+      bindComposer();
     } else {
-      $("feedIn").innerHTML = sess.messages.map((m) => {
-        if (m.role === "user") {
-          return `
-            <div class="msg">
-              <div class="u-card">
-                <div>${Core.escapeHtml(m.text)}</div>
-                ${m.images && m.images.length ? `<div class="thumbs">${m.images.map((im) => `<div class="thumb" data-lb="${Core.escapeHtml(im.url)}" data-cap="${Core.escapeHtml(im.name)}"><img src="${Core.escapeHtml(im.url)}"></div>`).join("")}</div>` : ""}
-              </div>
-            </div>
-          `;
-        }
-        const tools = m.tools || [];
-        return `
-          <div class="msg">
-            <div class="a-head">
-              <b style="color:var(--accent)">${Core.escapeHtml(m.model)}</b>
-              ${m.effort ? `<span>· ${Core.escapeHtml(m.effort)}</span>` : ""}
-              <span>· ${m.time}</span>
-              ${m.streaming ? '<span style="color:var(--green)">● 流式输出中…</span>' : ""}
-            </div>
-            ${m.thinkingSummary ? `
-              <details class="think-bar">
-                <summary><span>💭 <b>思考摘要</b> · ${Core.escapeHtml(m.thinkingSummary)}</span><span>▾</span></summary>
-                <div class="think-body">${Core.escapeHtml(m.thinkingFull)}</div>
-              </details>
-            ` : ""}
-            ${tools.length ? `
-              <details class="tool-stack">
-                <summary>
-                  <div class="stack-pills">
-                    <b>已聚合 ${tools.length} 个工具调用</b>
-                    ${tools.map((t) => `<span class="st-pill">${t.name}</span>`).join("")}
-                  </div>
-                  <span class="stack-toggle"></span>
-                </summary>
-                <div class="stack-list">
-                  ${tools.map((t) => `
-                    <div class="stack-entry">
-                      <div style="display:flex;justify-content:space-between;font-size:12px;align-items:center">
-                        <span><code style="font-family:var(--mono);color:var(--accent);font-weight:700">${t.name}</code> — ${Core.escapeHtml(t.summary)}</span>
-                        <span style="color:var(--ink-3);font-size:11px">${Core.escapeHtml(t.duration)} ${t.jobId ? `<button class="k-btn" style="padding:1px 7px;font-size:10.5px" data-job="${t.jobId}" type="button">日志</button>` : ""}</span>
-                      </div>
-                      <pre class="stack-pre">ARGS: ${Core.escapeHtml(t.args)}\nOUT: ${Core.escapeHtml(t.output)}</pre>
-                      ${t.image ? `<div class="thumbs"><div class="thumb" data-lb="${Core.escapeHtml(t.image.url)}" data-cap="${Core.escapeHtml(t.image.name)}"><img src="${Core.escapeHtml(t.image.url)}"></div></div>` : ""}
+      $("mainBody").innerHTML = `
+        <div class="feed">
+          <div class="feed-in">
+            ${sess.messages.map((m) => {
+              if (m.role === "user") {
+                return `
+                  <div class="msg u-wrap">
+                    <div class="u-bubble">
+                      <div>${Core.escapeHtml(m.text)}</div>
+                      ${m.images && m.images.length ? `<div class="thumbs">${m.images.map((im) => `<div class="thumb" data-lb="${Core.escapeHtml(im.url)}" data-cap="${Core.escapeHtml(im.name)}"><img src="${Core.escapeHtml(im.url)}"></div>`).join("")}</div>` : ""}
                     </div>
+                    <div class="u-time">${Core.escapeHtml(m.time)}</div>
+                  </div>
+                `;
+              }
+              return `
+                <div class="msg">
+                  ${m.thinkingSummary ? `
+                    <details class="think-row">
+                      <summary>💡 思考过程 ›</summary>
+                      <div class="think-box">${Core.escapeHtml(m.thinkingFull)}</div>
+                    </details>
+                  ` : ""}
+                  ${(m.tools || []).map((t) => `
+                    <details class="tool-row">
+                      <summary>
+                        <span><code style="font-family:var(--mono);color:var(--kimi-blue);font-weight:600">${t.name}</code> · ${Core.escapeHtml(t.summary)}</span>
+                        <span>${Core.escapeHtml(t.duration)} ${t.jobId ? `<button class="flat-ctl" style="color:var(--kimi-blue);padding:1px 6px;font-size:11.5px" data-job="${t.jobId}" type="button">日志</button>` : ""}</span>
+                      </summary>
+                      <div class="tool-body">ARGS: ${Core.escapeHtml(t.args)}\n\nOUT:\n${Core.escapeHtml(t.output)}</div>
+                      ${t.image ? `<div style="padding:0 12px 10px"><div class="thumb" data-lb="${Core.escapeHtml(t.image.url)}" data-cap="${Core.escapeHtml(t.image.name)}"><img src="${Core.escapeHtml(t.image.url)}"></div></div>` : ""}
+                    </details>
                   `).join("")}
+                  <div class="md-body">${Core.renderMarkdownSafe(m.markdown)}</div>
+                  <div style="display:flex;align-items:center;gap:8px;margin-top:6px;font-size:11px;color:var(--ink-3)">
+                    <span>${Core.escapeHtml(m.time)} · ${Core.escapeHtml(m.model)}</span>
+                  </div>
+                  <div class="kimi-mini-badge" title="MyAgent Code"><i></i><i></i></div>
                 </div>
-              </details>
-            ` : ""}
-            <div class="md-body">${Core.renderMarkdownSafe(m.markdown)}</div>
+              `;
+            }).join("")}
           </div>
-        `;
-      }).join("");
-      $("feedIn").querySelectorAll("[data-lb]").forEach((el) => el.onclick = () => widgets.openLightbox(el.dataset.lb, el.dataset.cap));
-      $("feedIn").querySelectorAll("[data-job]").forEach((el) => el.onclick = (e) => { e.preventDefault(); e.stopPropagation(); widgets.openJobModal(el.dataset.job); });
+        </div>
+        <div class="chat-dock">${buildComposerHtml(state, false)}</div>
+      `;
+      $("mainBody").querySelectorAll("[data-lb]").forEach((el) => el.onclick = () => widgets.openLightbox(el.dataset.lb, el.dataset.cap));
+      $("mainBody").querySelectorAll("[data-job]").forEach((el) => el.onclick = (e) => { e.preventDefault(); e.stopPropagation(); widgets.openJobModal(el.dataset.job); });
+      bindComposer();
     }
 
-    // Attachments + selects
-    $("attRow").hidden = !state.pendingImages.length;
-    $("attRow").innerHTML = state.pendingImages.map((im, i) => `
-      <span class="k-btn" style="padding:3px 8px"><img src="${Core.escapeHtml(im.url)}" style="width:20px;height:15px;object-fit:cover;border-radius:3px">${Core.escapeHtml(im.name)} <b data-rm="${i}">×</b></span>
-    `).join("");
-    $("attRow").querySelectorAll("[data-rm]").forEach((el) => el.onclick = () => store.removePendingImage(Number(el.dataset.rm)));
-
-    const mHtml = state.models.map((m) => `<option value="${m.id}" ${m.id === model.id ? "selected" : ""}>${Core.escapeHtml(m.name)}</option>`).join("");
-    const eHtml = model.efforts.map((ef) => `<option value="${ef}" ${ef === effort ? "selected" : ""}>思考: ${ef.toUpperCase()}</option>`).join("");
-    const sHtml = state.summaryModels.map((s) => `<option value="${Core.escapeHtml(s)}" ${s === state.selectedSummaryModel ? "selected" : ""}>${Core.escapeHtml(s)}</option>`).join("");
-    $("cModel").innerHTML = mHtml; $("iModel").innerHTML = mHtml;
-    $("cEffort").innerHTML = eHtml; $("iEffort").innerHTML = eHtml;
-    $("iSummary").innerHTML = sHtml;
-    ["cModel", "iModel", "cEffort", "iEffort", "iSummary"].forEach((id) => $(id).disabled = state.isRunning);
-    $("stopBtn").hidden = !state.isRunning;
-
-    // Inspector
-    $("stStage").textContent = state.isRunning ? state.runStage : "空闲";
-    $("stTools").textContent = String(state.runToolCount);
-    $("stTime").textContent = Core.formatDuration(state.runElapsed);
-    $("gwTxt").textContent = state.gateway.refreshing ? "…" : `Magpie·${state.gateway.count}`;
-    $("jobBadge").textContent = `${runningJobs}/${state.jobs.length}`;
-    $("iJobs").innerHTML = state.jobs.map((j) => `
-      <div style="padding:9px;border-radius:9px;background:var(--surface-2);cursor:pointer" data-ij="${j.id}">
-        <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:600">
-          <span>${j.status === "running" ? "🟢" : j.status === "completed" ? "✓" : "■"} ${j.id}</span>
-          <span style="color:var(--ink-3)">${Core.formatDuration(j.elapsed)}</span>
+    // Right Split Pane Body
+    if (splitTab === "jobs") {
+      $("srBody").innerHTML = state.jobs.map((j) => `
+        <div class="sr-card">
+          <div style="display:flex;justify-content:space-between;font-size:12.5px;font-weight:600">
+            <span>${j.status === "running" ? "🟢 运行中" : j.status === "completed" ? "✓ 已完成" : "■ 已停止"} · ${j.id}</span>
+            <span style="font-family:var(--mono);color:var(--ink-3)">${Core.formatDuration(j.elapsed)}</span>
+          </div>
+          <div style="font-family:var(--mono);font-size:11px;color:var(--ink-2);margin-top:4px;word-break:break-all">${Core.escapeHtml(j.command)}</div>
+          <pre class="sr-pre">${Core.escapeHtml(j.log)}</pre>
+          <div style="display:flex;gap:8px;margin-top:9px">
+            <button class="folder-peek" style="margin:0" data-oj="${j.id}">弹窗日志</button>
+            <button class="folder-peek" style="margin:0" data-rj="${j.id}">刷新</button>
+            ${j.status === "running" ? `<button class="folder-peek" style="margin:0;color:var(--red)" data-sj="${j.id}">停止任务</button>` : ""}
+          </div>
         </div>
-        <div style="font-family:var(--mono);font-size:11px;color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:3px">${Core.escapeHtml(j.command)}</div>
-      </div>
-    `).join("");
-    $("iJobs").querySelectorAll("[data-ij]").forEach((el) => el.onclick = () => widgets.openJobModal(el.dataset.ij));
-    $("iTools").innerHTML = state.tools.map((t) => `<div style="display:flex;justify-content:space-between;font-size:12px"><code style="font-family:var(--mono);color:var(--accent)">${t.name}</code><span style="color:var(--ink-2)">${t.desc}</span></div>`).join("");
+      `).join("");
+      $("srBody").querySelectorAll("[data-oj]").forEach((el) => el.onclick = () => widgets.openJobModal(el.dataset.oj));
+      $("srBody").querySelectorAll("[data-rj]").forEach((el) => el.onclick = () => store.refreshJobLog(el.dataset.rj));
+      $("srBody").querySelectorAll("[data-sj]").forEach((el) => el.onclick = () => store.stopJob(el.dataset.sj));
+    } else if (splitTab === "changes") {
+      const files = Core.WORKSPACE_FILES[state.activeWorkspace] || Core.WORKSPACE_FILES[Core.WORKSPACES[0]];
+      $("srBody").innerHTML = `
+        <div class="sr-card">
+          <div style="font-size:13px;font-weight:600;margin-bottom:8px">工作区文件改动</div>
+          ${files.map((f) => `<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border);font-family:var(--mono);font-size:12px"><span>${Core.escapeHtml(f.path)}</span><span style="color:var(--green)">${Core.escapeHtml(f.diff)}</span></div>`).join("")}
+        </div>
+      `;
+    } else {
+      $("srBody").innerHTML = `
+        <div class="sr-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+            <b style="font-size:13px">Magpie 网关与模型</b>
+            <button class="blue-split-btn" id="srGw" style="padding:3px 9px;font-size:11.5px">↻ ${state.gateway.refreshing ? "…" : "Magpie · " + state.gateway.count}</button>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:9px;font-size:12px">
+            <label>主对话模型<select id="srM" style="width:100%;margin-top:4px;padding:6px 8px;border:1px solid var(--border-2);border-radius:8px"></select></label>
+            <label>思考强度<select id="srE" style="width:100%;margin-top:4px;padding:6px 8px;border:1px solid var(--border-2);border-radius:8px"></select></label>
+            <label>思考摘要模型<select id="srS" style="width:100%;margin-top:4px;padding:6px 8px;border:1px solid var(--border-2);border-radius:8px"></select></label>
+          </div>
+        </div>
+        <div class="sr-card">
+          <div style="font-size:13px;font-weight:600;margin-bottom:8px">内置工具 (${state.tools.length})</div>
+          ${state.tools.map((t) => `<div style="display:flex;justify-content:space-between;padding:5px 0;font-size:12px"><code style="font-family:var(--mono);color:var(--kimi-blue)">${t.name}</code><span style="color:var(--ink-2)">${t.desc}</span></div>`).join("")}
+        </div>
+      `;
+      $("srM").innerHTML = state.models.map((m) => `<option value="${m.id}" ${m.id === model.id ? "selected" : ""}>${Core.escapeHtml(m.name)}</option>`).join("");
+      $("srE").innerHTML = model.efforts.map((ef) => `<option value="${ef}" ${ef === effort ? "selected" : ""}>${ef.toUpperCase()}</option>`).join("");
+      $("srS").innerHTML = state.summaryModels.map((s) => `<option value="${Core.escapeHtml(s)}" ${s === state.selectedSummaryModel ? "selected" : ""}>${Core.escapeHtml(s)}</option>`).join("");
+      ["srM", "srE", "srS"].forEach((id) => $(id).disabled = state.isRunning);
+      $("srM").onchange = (e) => store.setModel(e.target.value);
+      $("srE").onchange = (e) => store.setEffort(e.target.value);
+      $("srS").onchange = (e) => store.setSummaryModel(e.target.value);
+      $("srGw").onclick = () => store.refreshGateway();
+    }
   }
 
   store.subscribe(render);

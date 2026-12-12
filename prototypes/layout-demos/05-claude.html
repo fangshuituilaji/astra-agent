@@ -3,35 +3,38 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>MyAgent Demo 05 · Claude Code Desktop 风格</title>
+<title>MyAgent Demo 05 · Claude Code Desktop 还原版</title>
 <link rel="stylesheet" href="../../static/vendor/katex/katex.min.css">
 <style>
   :root {
-    --bg: #FAF9F5;
-    --sidebar: #F2F0E8;
-    --card: #FFFFFF;
-    --sub: #F5F3EC;
-    --border: #E5E2D7;
-    --border-2: #D5D0C3;
-    --ink: #1F1E1C;
-    --ink-2: #5C5953;
-    --ink-3: #8D8980;
+    --sidebar-bg: #F8F7F4;
+    --bg: #FFFFFF;
+    --pill-hover: #EFECE6;
+    --pill-active: #ECEAE3;
+    --border: #EAE7E1;
+    --border-input: #DFDDD6;
+    --ink: #1C1B19;
+    --ink-2: #57544F;
+    --ink-3: #928E87;
+    --user-bg: #DFECFE;
+    --user-ink: #1A64DB;
+    --badge-bg: #DCEBFF;
+    --badge-ink: #2563EB;
+    --tool-bg: #F5F4F0;
     --coral: #D97757;
-    --coral-hover: #C86747;
-    --coral-soft: #F9EAE4;
-    --green: #2B7A54;
+    --green: #15803D;
+    --red: #DC2626;
+    --accent: #1A64DB;
     --modal-bg: #FFFFFF;
-    --modal-fg: #1F1E1C;
-    --modal-border: #E5E2D7;
-    --code-inline-bg: #EFECE3;
-    --code-block-bg: #262522;
-    --code-block-fg: #F5F3EC;
-    --code-block-border: #3B3934;
-    --table-border: #E5E2D7;
-    --table-head-bg: #F5F3EC;
-    --accent: #D97757;
-    --serif: "Georgia", "Charter", "Songti SC", "Noto Serif SC", serif;
-    --sans: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    --modal-fg: #1C1B19;
+    --modal-border: #EAE7E1;
+    --code-inline-bg: #F2F1EC;
+    --code-block-bg: #1E1D1B;
+    --code-block-fg: #F5F4F0;
+    --code-block-border: #33312E;
+    --table-border: #E5E2DB;
+    --table-head-bg: #F8F7F4;
+    --sans: "Inter", -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
     --mono: ui-monospace, "Cascadia Code", Consolas, monospace;
   }
   * { box-sizing: border-box; }
@@ -39,229 +42,319 @@
   html, body { height: 100%; margin: 0; background: var(--bg); color: var(--ink); font-family: var(--sans); overflow: hidden; }
   button, input, select, textarea { font-family: inherit; }
 
-  .app { display: flex; height: 100vh; width: 100vw; }
+  .claude-app { display: flex; height: 100vh; width: 100vw; position: relative; }
 
-  /* Left Sidebar: Sessions + Live Project Files */
+  /* Left Warm Off-White Sidebar (Authentic Claude Code Desktop) */
   .sidebar {
-    width: 266px; flex-shrink: 0; background: var(--sidebar); border-right: 1px solid var(--border);
+    width: 264px; flex-shrink: 0; background: var(--sidebar-bg); border-right: 1px solid var(--border);
     display: flex; flex-direction: column; transition: width 0.2s ease;
   }
-  .sidebar.closed { width: 0; overflow: hidden; border-right: 0; }
-  .sb-top { padding: 14px 14px 10px; display: flex; align-items: center; justify-content: space-between; }
-  .sb-brand { display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 15px; }
-  .claude-star { color: var(--coral); font-size: 20px; line-height: 1; }
-  .sb-icon { border: 0; background: transparent; color: var(--ink-2); width: 28px; height: 28px; border-radius: 7px; cursor: pointer; display: grid; place-items: center; }
-  .sb-icon:hover { background: rgba(31,30,28,0.07); color: var(--ink); }
+  .sidebar.collapsed { width: 0; overflow: hidden; border-right: 0; }
 
-  .new-chat {
-    margin: 0 12px 10px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--border-2);
-    background: var(--card); color: var(--ink); font-size: 13px; font-weight: 550; cursor: pointer;
-    display: flex; align-items: center; gap: 8px;
+  .sb-chrome {
+    height: 48px; padding: 0 12px; display: flex; align-items: center; justify-content: space-between;
+    flex-shrink: 0;
   }
-  .new-chat:hover { border-color: var(--coral); color: var(--coral); }
-  .new-chat .plus { width: 18px; height: 18px; border-radius: 50%; background: var(--coral); color: #fff; display: grid; place-items: center; font-size: 13px; }
-
-  .sb-scroll { flex: 1; overflow-y: auto; padding: 0 10px 10px; }
-  .sb-label { font-size: 11px; font-weight: 600; color: var(--ink-3); padding: 8px 8px 4px; display: flex; justify-content: space-between; cursor: pointer; }
-  .sb-item {
-    display: flex; align-items: center; justify-content: space-between; gap: 6px;
-    padding: 7px 9px; border-radius: 8px; font-size: 13px; color: var(--ink-2); cursor: pointer;
+  .chrome-left { display: flex; align-items: center; gap: 4px; color: var(--ink-3); }
+  .ic-btn {
+    border: 0; background: transparent; color: var(--ink-2); width: 28px; height: 28px;
+    border-radius: 7px; cursor: pointer; display: grid; place-items: center; font-size: 14px;
   }
-  .sb-item:hover { background: rgba(31,30,28,0.05); color: var(--ink); }
-  .sb-item.active { background: #E7E3D7; color: var(--ink); font-weight: 550; }
-  .sb-item .t { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sb-item .ops { display: none; gap: 2px; }
-  .sb-item:hover .ops { display: flex; }
-  .op-b { border: 0; background: transparent; color: var(--ink-3); cursor: pointer; font-size: 11px; padding: 2px 4px; border-radius: 4px; }
-  .op-b:hover { background: rgba(0,0,0,0.08); color: var(--ink); }
+  .ic-btn:hover { background: var(--pill-hover); color: var(--ink); }
 
-  .files-box {
-    border-top: 1px solid var(--border); padding: 10px 12px; max-height: 180px; overflow-y: auto;
-    background: rgba(255,255,255,0.35);
+  /* Iconic [Chat | </>] Segmented Toggle */
+  .mode-seg {
+    display: inline-flex; align-items: center; background: #ECEAE4; padding: 2px; border-radius: 8px; gap: 2px;
   }
-  .f-row { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 11.5px; padding: 3px 4px; font-family: var(--mono); color: var(--ink-2); }
-  .f-row > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .f-diff { font-size: 10.5px; color: var(--green); white-space: nowrap; flex-shrink: 0; }
+  .mode-seg button {
+    border: 0; background: transparent; color: var(--ink-2); width: 30px; height: 24px;
+    border-radius: 6px; cursor: pointer; font-size: 11.5px; font-weight: 700; display: grid; place-items: center;
+  }
+  .mode-seg button.active { background: #FFFFFF; color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,0.08); }
 
-  /* Center + Split Pane */
-  .workspace { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .sb-scroll { flex: 1; overflow-y: auto; padding: 4px 10px 12px; }
+  .nav-row {
+    width: 100%; border: 0; background: transparent; color: var(--ink); padding: 7px 10px;
+    border-radius: 9px; font-size: 13.5px; cursor: pointer; display: flex; align-items: center;
+    gap: 9px; text-align: left;
+  }
+  .nav-row:hover { background: var(--pill-hover); }
+  .nav-row.active-nav { background: var(--pill-active); font-weight: 550; }
+  .plus-dot {
+    width: 18px; height: 18px; border-radius: 50%; background: #E3E0D8; color: var(--ink-2);
+    display: grid; place-items: center; font-size: 13px; font-weight: 600;
+  }
+  .blue-tag {
+    font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 5px;
+    background: var(--badge-bg); color: var(--badge-ink);
+  }
+
+  .sec-label {
+    font-size: 11.5px; color: var(--ink-3); font-weight: 500; padding: 14px 10px 5px;
+    display: flex; align-items: center; justify-content: space-between; cursor: pointer;
+  }
+  .sess-row {
+    display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 8px;
+    font-size: 13px; color: var(--ink-2); cursor: pointer; margin-bottom: 1px;
+  }
+  .sess-row:hover { background: var(--pill-hover); color: var(--ink); }
+  .sess-row.active { background: var(--pill-active); color: var(--ink); font-weight: 550; }
+  .s-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+  .s-dot.solid { background: #8E8B84; }
+  .s-dot.ring { border: 1.5px solid #A8A49B; background: transparent; }
+  .s-dot.green { background: var(--green); }
+  .sess-t { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sess-ops { display: none; gap: 2px; }
+  .sess-row:hover .sess-ops { display: flex; }
+  .op-tiny { border: 0; background: transparent; color: var(--ink-3); cursor: pointer; font-size: 11px; padding: 1px 4px; border-radius: 4px; }
+  .op-tiny:hover { background: rgba(0,0,0,0.08); color: var(--ink); }
+
+  .sb-foot {
+    padding: 10px 12px; border-top: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0;
+  }
+  .user-foot { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-2); cursor: pointer; min-width: 0; }
+  .avatar-blk { width: 24px; height: 24px; border-radius: 50%; background: #141413; color: #fff; display: grid; place-items: center; font-size: 11px; font-weight: 700; flex-shrink: 0; }
+
+  /* Main Pure White Chat Stage (Authentic Claude Code Desktop) */
+  .main { flex: 1; min-width: 0; background: var(--bg); display: flex; flex-direction: column; position: relative; overflow: hidden; }
   .topbar {
-    height: 48px; padding: 0 18px; display: flex; align-items: center; justify-content: space-between;
-    border-bottom: 1px solid var(--border); flex-shrink: 0; gap: 10px;
+    height: 48px; padding: 0 24px; display: flex; align-items: center; justify-content: space-between;
+    flex-shrink: 0; gap: 12px;
   }
-  .top-l { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13.5px; }
-  .top-l strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .mode-tabs { display: inline-flex; background: var(--sidebar); padding: 3px; border-radius: 9px; border: 1px solid var(--border); }
-  .mode-tab { border: 0; background: transparent; padding: 4px 11px; border-radius: 6px; font-size: 12px; color: var(--ink-2); cursor: pointer; font-weight: 500; }
-  .mode-tab.active { background: var(--card); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
+  .crumb { display: flex; align-items: center; gap: 7px; font-size: 14px; min-width: 0; }
+  .crumb-repo { font-weight: 650; color: var(--ink); cursor: pointer; white-space: nowrap; }
+  .crumb-repo:hover { text-decoration: underline; }
+  .crumb-slash { color: #C5C2BA; }
+  .crumb-title { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+  .crumb-title:hover { color: var(--ink); }
 
-  .split-body { flex: 1; min-height: 0; display: flex; }
+  .feed { flex: 1; overflow-y: auto; padding: 12px 28px 24px; }
+  .feed-inner { max-width: 680px; margin: 0 auto; min-height: 100%; display: flex; flex-direction: column; }
 
-  .chat-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-  .feed { flex: 1; overflow-y: auto; padding: 26px 24px 20px; }
-  .feed-in { max-width: 720px; margin: 0 auto; }
-
-  .greet { text-align: center; padding: 66px 12px 20px; }
-  .greet-star { font-size: 34px; color: var(--coral); margin-bottom: 10px; }
-  .greet h1 { font-family: var(--serif); font-size: 34px; font-weight: 500; margin: 0 0 10px; letter-spacing: -0.02em; }
-  .greet p { color: var(--ink-2); font-size: 14px; margin: 0 auto 24px; max-width: 470px; line-height: 1.6; }
-  .greet-pills { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
-  .g-pill {
-    border: 1px solid var(--border-2); background: var(--card); color: var(--ink-2);
-    padding: 8px 13px; border-radius: 10px; font-size: 12.5px; cursor: pointer;
+  /* Empty state: Authentic clean pure-white breathing canvas */
+  .empty-space { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; padding-bottom: 22px; }
+  .empty-hints { display: flex; flex-wrap: wrap; gap: 8px; opacity: 0.9; }
+  .hint-chip {
+    border: 1px solid var(--border); background: #FAF9F6; color: var(--ink-2);
+    padding: 6px 12px; border-radius: 999px; font-size: 12px; cursor: pointer;
   }
-  .g-pill:hover { border-color: var(--coral); color: var(--ink); }
+  .hint-chip:hover { border-color: #C7C3B9; color: var(--ink); background: var(--sidebar-bg); }
 
-  .m-block { margin-bottom: 24px; }
-  .m-user {
-    background: #EFECE4; padding: 12px 16px; border-radius: 14px; max-width: 84%;
-    margin-left: auto; font-size: 14.5px; line-height: 1.6;
+  /* Messages: Authentic Sky-Blue User Bubble + Unboxed Prose + Inline Muted Tool Disclosure */
+  .msg { margin-bottom: 22px; }
+  .user-wrap { display: flex; justify-content: flex-end; }
+  .user-bubble {
+    background: var(--user-bg); color: var(--user-ink); padding: 11px 16px; border-radius: 13px;
+    max-width: 78%; font-size: 14.5px; line-height: 1.55; font-weight: 450;
   }
   .thumbs { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 9px; }
-  .thumb { width: 120px; height: 74px; border-radius: 8px; overflow: hidden; border: 1px solid var(--border-2); cursor: zoom-in; }
+  .thumb { width: 122px; height: 74px; border-radius: 8px; overflow: hidden; border: 1px solid rgba(26,100,219,0.22); cursor: zoom-in; }
   .thumb img { width: 100%; height: 100%; object-fit: cover; }
 
-  .m-asst-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 12px; color: var(--ink-3); }
-  .c-det { border: 1px solid var(--border); border-radius: 10px; background: var(--card); margin-bottom: 8px; overflow: hidden; }
-  .c-det summary { padding: 8px 12px; cursor: pointer; list-style: none; display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; color: var(--ink-2); gap: 10px; }
-  .c-det summary > span:last-child { white-space: nowrap; flex-shrink: 0; color: var(--ink-3); }
-  .c-det summary::-webkit-details-marker { display: none; }
-  .c-det-body { border-top: 1px solid var(--border); padding: 10px 12px; background: var(--sub); font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; color: var(--ink-2); }
+  /* Inline muted summary line -> expands borderless warm gray card (matching step_10_shot_1 & 2) */
+  .step-det { margin: 10px 0 12px; }
+  .step-det summary {
+    list-style: none; cursor: pointer; color: var(--ink-3); font-size: 13.5px;
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 0; user-select: none;
+  }
+  .step-det summary::-webkit-details-marker { display: none; }
+  .step-det summary:hover { color: var(--ink-2); }
+  .step-det summary::after { content: "›"; font-size: 15px; transition: transform 0.15s; }
+  .step-det[open] summary::after { content: "⌄"; }
+  .step-card {
+    margin-top: 8px; background: var(--tool-bg); border-radius: 11px; padding: 12px 15px;
+    display: flex; flex-direction: column; gap: 9px; font-size: 13px; color: var(--ink-2);
+  }
+  .step-line { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+  .step-line code { font-family: var(--mono); font-size: 12px; color: var(--ink); }
+  .diff-add { color: var(--green); font-family: var(--mono); font-size: 12px; font-weight: 600; }
+  .diff-del { color: var(--red); font-family: var(--mono); font-size: 12px; font-weight: 600; }
+  .step-pre { margin: 4px 0 0; font-family: var(--mono); font-size: 11.5px; color: var(--ink-3); white-space: pre-wrap; }
 
-  /* Signature Claude Composer + Environment Row Underneath */
-  .prompt-dock { padding: 8px 24px 16px; flex-shrink: 0; }
-  .prompt-wrap { max-width: 720px; margin: 0 auto; }
-  .prompt-box {
-    background: var(--card); border: 1px solid var(--border-2); border-radius: 18px;
-    padding: 12px 14px 10px; box-shadow: 0 4px 18px rgba(31,30,28,0.05);
+  .ran-agent-line {
+    text-align: center; color: var(--ink-3); font-size: 13px; margin: 12px 0; padding: 2px 0;
   }
-  .prompt-box:focus-within { border-color: var(--coral); }
-  .prompt-box textarea { width: 100%; border: 0; outline: 0; resize: none; font-size: 14.5px; min-height: 44px; background: transparent; color: var(--ink); line-height: 1.5; }
-  .prompt-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
-  .p-left { display: flex; align-items: center; gap: 6px; }
-  .p-right { display: flex; align-items: center; gap: 8px; }
-  .subtle-sel { border: 0; background: transparent; color: var(--ink-2); font-size: 12.5px; font-weight: 500; padding: 4px 6px; border-radius: 7px; cursor: pointer; outline: 0; }
-  .subtle-sel:hover { background: var(--sub); color: var(--ink); }
-  .send-circle {
-    width: 32px; height: 32px; border-radius: 10px; border: 0; background: var(--coral); color: #fff;
-    font-size: 15px; font-weight: 700; cursor: pointer; display: grid; place-items: center;
-  }
-  .send-circle:hover { background: var(--coral-hover); }
-  .stop-pill { border: 1px solid var(--coral); background: var(--coral-soft); color: var(--coral); border-radius: 9px; padding: 5px 11px; font-size: 12px; font-weight: 600; cursor: pointer; }
+  .asst-prose { font-size: 14.5px; color: var(--ink); line-height: 1.68; }
+  .asst-prose code { background: #F2F1EC; border-radius: 5px; padding: 1px 6px; }
 
-  /* Dedicated Environment Configuration Row directly beneath Prompt Box */
-  .env-row {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-    padding: 8px 6px 0; font-size: 11.5px; color: var(--ink-3);
-  }
-  .env-left, .env-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .env-chip {
-    display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 7px;
-    border: 1px solid var(--border); background: var(--sub); color: var(--ink-2); font-size: 11.5px; cursor: pointer;
-  }
-  .env-chip:hover { border-color: var(--border-2); color: var(--ink); }
+  /* Authentic Claude Code Bottom Composer + Perched Pixel Mascot + Unboxed Bottom Row */
+  .comp-area { padding: 4px 28px 14px; flex-shrink: 0; }
+  .comp-inner { max-width: 680px; margin: 0 auto; position: relative; }
 
-  /* Split Right Workspace Pane (like Claude Artifacts / Code Panel) */
-  .split-pane {
-    width: 360px; flex-shrink: 0; border-left: 1px solid var(--border); background: var(--card);
-    display: flex; flex-direction: column; min-height: 0;
+  /* Terracotta Pixel Mascot perched on top-right corner in empty state */
+  .claude-mascot {
+    position: absolute; top: -21px; right: 14px; width: 32px; height: 22px; pointer-events: none;
   }
-  .split-pane.hidden { display: none; }
-  .sp-head {
-    padding: 10px 14px; border-bottom: 1px solid var(--border); display: flex; align-items: center;
-    justify-content: space-between; background: var(--sub);
+  .comp-box {
+    background: #FFFFFF; border: 1px solid var(--border-input); border-radius: 12px;
+    padding: 10px 14px; display: flex; flex-direction: column; gap: 6px;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.03);
   }
-  .sp-tabs { display: flex; gap: 4px; }
-  .sp-tab { border: 0; background: transparent; padding: 5px 10px; border-radius: 7px; font-size: 12px; color: var(--ink-2); cursor: pointer; }
-  .sp-tab.active { background: var(--card); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
-  .sp-body { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
-  .sp-card { border: 1px solid var(--border); border-radius: 12px; padding: 12px; background: var(--bg); }
-  .sp-pre { margin: 8px 0 0; padding: 10px; border-radius: 8px; background: #262522; color: #F5F3EC; font-family: var(--mono); font-size: 11px; line-height: 1.55; max-height: 220px; overflow: auto; white-space: pre-wrap; }
+  .comp-box:focus-within { border-color: #B8B4AA; }
+  .comp-input-row { display: flex; align-items: flex-end; gap: 8px; }
+  .comp-input-row textarea {
+    flex: 1; border: 0; outline: 0; resize: none; background: transparent;
+    font-size: 14px; color: var(--ink); min-height: 24px; max-height: 130px; line-height: 1.5;
+  }
+  .comp-input-row textarea::placeholder { color: #A6A29A; }
+  .ret-btn {
+    border: 0; background: transparent; color: var(--ink-3); width: 26px; height: 26px;
+    border-radius: 6px; cursor: pointer; display: grid; place-items: center; font-size: 15px; flex-shrink: 0;
+  }
+  .ret-btn:hover { background: var(--tool-bg); color: var(--ink); }
+
+  /* Unboxed Utility Row Directly Below the Bordered Input Box (Signature Claude Code Desktop!) */
+  .comp-under {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 7px 2px 0; font-size: 12.5px; color: var(--ink-2); flex-wrap: wrap;
+  }
+  .cu-left, .cu-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .flat-btn {
+    border: 0; background: transparent; color: var(--ink-2); padding: 3px 6px; border-radius: 6px;
+    font-size: 12.5px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
+  }
+  .flat-btn:hover { background: var(--tool-bg); color: var(--ink); }
+  .flat-sel {
+    border: 0; background: transparent; color: var(--ink); font-size: 12.5px; font-weight: 500;
+    cursor: pointer; outline: 0; padding: 3px 4px; border-radius: 6px;
+  }
+  .flat-sel:hover { background: var(--tool-bg); }
+  .usage-ring {
+    width: 15px; height: 15px; border-radius: 50%;
+    background: conic-gradient(#2563EB 0 65%, #E5E7EB 65% 100%);
+    -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 0);
+    mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 0);
+    cursor: pointer;
+  }
+
+  /* Clean Popover Drawer for Settings / Jobs / Tools (hidden by default so 2-col stays pure!) */
+  .overlay-panel {
+    position: absolute; top: 48px; right: 16px; width: 340px; max-height: calc(100vh - 90px);
+    background: #FFFFFF; border: 1px solid var(--border-input); border-radius: 14px;
+    box-shadow: 0 16px 40px rgba(28,27,25,0.12); z-index: 30; overflow-y: auto; padding: 14px;
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .op-head { display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 600; }
+  .op-sec { background: var(--sidebar-bg); border-radius: 10px; padding: 11px; display: flex; flex-direction: column; gap: 8px; }
+  .op-sec select { width: 100%; padding: 6px 8px; border-radius: 7px; border: 1px solid var(--border-input); background: #fff; font-size: 12.5px; }
 </style>
 </head>
 <body>
-<div class="app">
+<div class="claude-app">
   <aside class="sidebar" id="sidebar">
-    <div class="sb-top">
-      <div class="sb-brand"><span class="claude-star">✳</span>MyAgent</div>
-      <button class="sb-icon" id="closeSb" title="收起侧栏">◧</button>
-    </div>
-    <button class="new-chat" id="newBtn"><span class="plus">+</span>新建任务</button>
-    <div class="sb-scroll" id="sbSessions"></div>
-    <div class="files-box">
-      <div style="font-size:11px;font-weight:600;color:var(--ink-3);margin-bottom:5px;display:flex;justify-content:space-between">
-        <span>当前工作区文件</span><span id="fileDirTag"></span>
+    <div class="sb-chrome">
+      <div class="chrome-left">
+        <button class="ic-btn" id="toggleSb" title="收起侧栏">◧</button>
+        <button class="ic-btn" id="histPrev" title="上一会话">←</button>
+        <button class="ic-btn" id="histNext" title="下一会话">→</button>
       </div>
-      <div id="fileTree"></div>
+      <div class="mode-seg" title="对话 / 代码模式">
+        <button id="segChat" title="对话模式">💬</button>
+        <button id="segCode" class="active" title="本地 Code 工作台">&lt;/&gt;</button>
+      </div>
+    </div>
+
+    <div class="sb-scroll">
+      <button class="nav-row" id="newBtn"><span class="plus-dot">+</span><span>新建任务</span></button>
+      <button class="nav-row" id="projBtn"><span>📁</span><span>工作目录</span><span class="blue-tag" id="wsCountTag">2</span></button>
+      <button class="nav-row" id="jobsNavBtn"><span>⚡</span><span>后台任务</span><span class="blue-tag" id="jobsNavBadge">1</span></button>
+      <button class="nav-row" id="toolsNavBtn"><span>🧰</span><span>模型与工具</span></button>
+
+      <div id="sessionGroups"></div>
+    </div>
+
+    <div class="sb-foot">
+      <div class="user-foot" id="gwFootBtn" title="点击打开模型与 Magpie 网关设置">
+        <div class="avatar-blk">M</div>
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">本地运行 · 127.0.0.1</span>
+      </div>
+      <button class="ic-btn" id="gearBtn" title="模型与摘要设置">⚙</button>
     </div>
   </aside>
 
-  <div class="workspace">
+  <main class="main">
     <header class="topbar">
-      <div class="top-l">
-        <button class="sb-icon" id="openSb" style="display:none" title="展开侧栏">☰</button>
-        <strong id="topTitle">新任务</strong>
-        <button class="sb-icon" id="rnBtn" title="修改标题">✎</button>
+      <div class="crumb">
+        <button class="ic-btn" id="openSb" hidden title="展开侧栏">◧</button>
+        <span class="crumb-repo" id="crumbRepo" title="点击切换工作目录"></span>
+        <span class="crumb-slash">/</span>
+        <span class="crumb-title" id="crumbTitle" title="点击修改会话标题">新任务</span>
+        <span style="color:var(--ink-3);font-size:12px">⌄</span>
       </div>
-      <div class="mode-tabs">
-        <button class="mode-tab active" id="tabFocus">专注对话</button>
-        <button class="mode-tab" id="tabSplit">分屏工作区</button>
-      </div>
-      <div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink-2)">
-        <span id="topStatus">● 空闲</span>
+      <div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink-3)">
+        <span id="runStatusText"></span>
+        <button class="flat-btn" id="panelToggleBtn" style="font-size:12px">状态与日志</button>
       </div>
     </header>
 
-    <div class="split-body">
-      <section class="chat-col">
-        <div class="feed"><div class="feed-in" id="feedIn"></div></div>
+    <div class="feed"><div class="feed-inner" id="feedInner"></div></div>
 
-        <div class="prompt-dock">
-          <div class="prompt-wrap">
-            <div class="prompt-box">
-              <div id="attBar" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:7px" hidden></div>
-              <textarea id="inp" placeholder="今天想让 MyAgent 协助处理什么？支持粘贴截图或拖入图片…"></textarea>
-              <input type="file" id="fIn" accept="image/*" multiple hidden>
-              <div class="prompt-bar">
-                <div class="p-left">
-                  <button class="sb-icon" id="upBtn" title="上传图片">＋</button>
-                  <button class="env-chip" id="smpBtn" style="border-radius:99px">🖼 示例图</button>
-                </div>
-                <div class="p-right">
-                  <select class="subtle-sel" id="cModel"></select>
-                  <select class="subtle-sel" id="cEffort"></select>
-                  <button class="stop-pill" id="stopBtn" hidden>停止</button>
-                  <button class="send-circle" id="sendBtn" title="发送">↑</button>
-                </div>
-              </div>
-            </div>
-            <!-- Claude Code Desktop Signature Environment Row -->
-            <div class="env-row">
-              <div class="env-left">
-                <button class="env-chip" id="wsChip">📁 <span id="wsShort"></span></button>
-                <span class="env-chip" style="cursor:default">摘要: <select id="sumSel" style="border:0;background:transparent;color:var(--ink);font-size:11.5px;outline:0;cursor:pointer"></select></span>
-                <button class="env-chip" id="gwBtn">↻ <span id="gwTxt">Magpie · 5</span></button>
-              </div>
-              <div class="env-right">
-                <span style="color:var(--green)">● 本地 127.0.0.1 · 仅目录内权限</span>
-              </div>
-            </div>
+    <div class="comp-area">
+      <div class="comp-inner">
+        <!-- Authentic Terracotta Pixel Mascot (visible in empty/new session state like step_12_shot_1) -->
+        <svg class="claude-mascot" id="claudeMascot" viewBox="0 0 16 11" aria-hidden="true" style="display:none">
+          <rect x="2" y="1" width="12" height="7" fill="#D97757"/>
+          <rect x="0" y="3" width="2" height="3" fill="#D97757"/>
+          <rect x="14" y="3" width="2" height="3" fill="#D97757"/>
+          <rect x="4" y="3" width="1.8" height="2" fill="#1C1B19"/>
+          <rect x="10.2" y="3" width="1.8" height="2" fill="#1C1B19"/>
+          <rect x="3" y="8" width="2" height="3" fill="#D97757"/>
+          <rect x="6" y="8" width="2" height="3" fill="#D97757"/>
+          <rect x="9" y="8" width="2" height="3" fill="#D97757"/>
+          <rect x="12" y="8" width="1.8" height="3" fill="#D97757"/>
+        </svg>
+
+        <div class="comp-box">
+          <div id="attRow" style="display:flex;gap:6px;flex-wrap:wrap" hidden></div>
+          <div class="comp-input-row">
+            <textarea id="inp" rows="1" placeholder="描述任务或提出问题"></textarea>
+            <input type="file" id="fIn" accept="image/*" multiple hidden>
+            <button class="flat-btn" id="stopBtn" style="color:var(--red);font-weight:600" hidden>停止</button>
+            <button class="ret-btn" id="sendBtn" title="发送 (Enter)">↵</button>
           </div>
         </div>
-      </section>
 
-      <aside class="split-pane" id="splitPane">
-        <div class="sp-head">
-          <div class="sp-tabs">
-            <button class="sp-tab active" data-sp="jobs">后台任务</button>
-            <button class="sp-tab" data-sp="status">运行与工具</button>
+        <!-- Unboxed bottom utility row directly underneath input box -->
+        <div class="comp-under">
+          <div class="cu-left">
+            <button class="flat-btn" id="upBtn" title="上传图片">＋</button>
+            <button class="flat-btn" id="smpBtn" title="附加示例截图">🖼 示例图</button>
+            <button class="flat-btn" id="wsFlatBtn" title="切换工作目录">Auto · <span id="wsMini"></span></button>
           </div>
-          <button class="sb-icon" id="closeSplit" title="收起副屏">×</button>
+          <div class="cu-right">
+            <select class="flat-sel" id="cModel" title="主对话模型"></select>
+            <select class="flat-sel" id="cEffort" title="思考强度"></select>
+            <span class="usage-ring" id="ringBtn" title="运行耗时与后台状态"></span>
+          </div>
         </div>
-        <div class="sp-body" id="spBody"></div>
-      </aside>
+      </div>
     </div>
-  </div>
+
+    <div class="overlay-panel" id="overlayPanel" hidden>
+      <div class="op-head">
+        <span id="opTitle">工作区配置与后台任务</span>
+        <button class="ic-btn" id="closeOverlay" style="width:24px;height:24px">×</button>
+      </div>
+      <div class="op-sec">
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px">
+          <b>Magpie 模型网关</b>
+          <button class="flat-btn" id="gwRefBtn" style="font-size:11.5px;color:var(--user-ink)">↻ <span id="gwTxt">Magpie · 5</span></button>
+        </div>
+        <label style="font-size:11.5px;color:var(--ink-2)">主对话模型<select id="oModel"></select></label>
+        <label style="font-size:11.5px;color:var(--ink-2)">思考强度 (Effort)<select id="oEffort"></select></label>
+        <label style="font-size:11.5px;color:var(--ink-2)">思考摘要模型<select id="oSummary"></select></label>
+      </div>
+      <div class="op-sec">
+        <div style="display:flex;justify-content:space-between;font-size:12px"><b>后台长耗时任务</b><span id="oJobCnt" style="color:var(--ink-3)"></span></div>
+        <div id="oJobs" style="display:flex;flex-direction:column;gap:6px"></div>
+      </div>
+      <div class="op-sec">
+        <div style="font-size:12px;font-weight:600">内置受限工具（6）· 仅工作目录内</div>
+        <div id="oTools" style="display:flex;flex-direction:column;gap:4px;font-size:12px"></div>
+      </div>
+    </div>
+  </main>
 </div>
 
 <script src="../../static/vendor/katex/katex.min.js"></script>
@@ -274,37 +367,48 @@
   const widgets = window.MyAgentDemoWidgets.createWidgets(store);
   const $ = (id) => document.getElementById(id);
 
-  let splitOpen = true;
-  let spTab = "jobs";
-
-  function updateSplitUI() {
-    $("splitPane").classList.toggle("hidden", !splitOpen);
-    $("tabFocus").classList.toggle("active", !splitOpen);
-    $("tabSplit").classList.toggle("active", splitOpen);
+  let panelOpen = false;
+  function togglePanel(force) {
+    panelOpen = typeof force === "boolean" ? force : !panelOpen;
+    $("overlayPanel").hidden = !panelOpen;
   }
-  updateSplitUI();
 
-  $("tabFocus").onclick = () => { splitOpen = false; updateSplitUI(); };
-  $("tabSplit").onclick = () => { splitOpen = true; updateSplitUI(); };
-  $("closeSplit").onclick = () => { splitOpen = false; updateSplitUI(); };
-  document.querySelectorAll(".sp-tab").forEach((b) => b.onclick = () => {
-    spTab = b.dataset.sp;
-    document.querySelectorAll(".sp-tab").forEach((x) => x.classList.toggle("active", x === b));
-    render(store.state);
-  });
-
-  $("closeSb").onclick = () => { $("sidebar").classList.add("closed"); $("openSb").style.display = "grid"; };
-  $("openSb").onclick = () => { $("sidebar").classList.remove("closed"); $("openSb").style.display = "none"; };
+  $("toggleSb").onclick = () => { $("sidebar").classList.add("collapsed"); $("openSb").hidden = false; };
+  $("openSb").onclick = () => { $("sidebar").classList.remove("collapsed"); $("openSb").hidden = true; };
+  $("segChat").onclick = () => { $("segChat").classList.add("active"); $("segCode").classList.remove("active"); store.showToast("已切换至对话视图"); };
+  $("segCode").onclick = () => { $("segCode").classList.add("active"); $("segChat").classList.remove("active"); store.showToast("已切换至 Code 工作台"); };
   $("newBtn").onclick = () => store.newTask();
-  $("rnBtn").onclick = () => widgets.promptRename(store.getActiveSession());
-  $("wsChip").onclick = () => widgets.promptWorkspace();
-  $("gwBtn").onclick = () => store.refreshGateway();
+  $("projBtn").onclick = () => widgets.promptWorkspace();
+  $("crumbRepo").onclick = () => widgets.promptWorkspace();
+  $("wsFlatBtn").onclick = () => widgets.promptWorkspace();
+  $("crumbTitle").onclick = () => widgets.promptRename(store.getActiveSession());
+  $("jobsNavBtn").onclick = () => togglePanel(true);
+  $("toolsNavBtn").onclick = () => togglePanel(true);
+  $("gearBtn").onclick = () => togglePanel();
+  $("gwFootBtn").onclick = () => togglePanel();
+  $("panelToggleBtn").onclick = () => togglePanel();
+  $("ringBtn").onclick = () => togglePanel();
+  $("closeOverlay").onclick = () => togglePanel(false);
+  $("gwRefBtn").onclick = () => store.refreshGateway();
   $("upBtn").onclick = () => $("fIn").click();
   $("smpBtn").onclick = () => store.addSampleImage();
   $("fIn").onchange = (e) => { Array.from(e.target.files || []).forEach((f) => store.addUploadedFile(f)); e.target.value = ""; };
   $("cModel").onchange = (e) => store.setModel(e.target.value);
+  $("oModel").onchange = (e) => store.setModel(e.target.value);
   $("cEffort").onchange = (e) => store.setEffort(e.target.value);
-  $("sumSel").onchange = (e) => store.setSummaryModel(e.target.value);
+  $("oEffort").onchange = (e) => store.setEffort(e.target.value);
+  $("oSummary").onchange = (e) => store.setSummaryModel(e.target.value);
+
+  $("histPrev").onclick = () => {
+    const idx = store.state.sessions.findIndex((s) => s.id === store.state.activeSessionId);
+    const next = store.state.sessions[(idx + 1) % store.state.sessions.length];
+    if (next) store.selectSession(next.id);
+  };
+  $("histNext").onclick = () => {
+    const idx = store.state.sessions.findIndex((s) => s.id === store.state.activeSessionId);
+    const prev = store.state.sessions[(idx - 1 + store.state.sessions.length) % store.state.sessions.length];
+    if (prev) store.selectSession(prev.id);
+  };
 
   function go() {
     const v = $("inp").value;
@@ -320,157 +424,137 @@
     const sess = store.getActiveSession();
     const model = store.getSelectedModel();
     const effort = store.getSelectedEffort();
+    const runningJobs = state.jobs.filter((j) => j.status === "running").length;
 
-    $("topTitle").textContent = sess ? sess.title : "新任务";
-    $("rnBtn").style.visibility = sess ? "visible" : "hidden";
-    $("wsShort").textContent = Core.shortDirName(state.activeWorkspace);
-    $("fileDirTag").textContent = Core.shortDirName(state.activeWorkspace);
-    $("gwTxt").textContent = state.gateway.refreshing ? "刷新中…" : `Magpie · ${state.gateway.count}`;
-    $("topStatus").textContent = state.isRunning ? `● ${state.runStage} (${Core.formatDuration(state.runElapsed)})` : `● 空闲 · ${state.runToolCount} 工具`;
+    $("crumbRepo").textContent = Core.shortDirName(state.activeWorkspace);
+    $("crumbTitle").textContent = sess ? sess.title : "New session";
+    $("wsMini").textContent = Core.shortDirName(state.activeWorkspace);
+    $("wsCountTag").textContent = String(state.workspaces.length);
+    $("jobsNavBadge").textContent = String(runningJobs);
+    $("jobsNavBadge").hidden = !runningJobs;
+    $("claudeMascot").style.display = sess ? "none" : "block";
+    $("runStatusText").textContent = state.isRunning ? `${state.runStage} · ${Core.formatDuration(state.runElapsed)}` : `${state.runToolCount} 工具 · ${Core.formatDuration(state.runElapsed)}`;
 
-    // Sidebar sessions
+    // Sessions grouped cleanly by workspace (Recents style)
     const groups = {};
     state.sessions.forEach((s) => (groups[s.workspace] = groups[s.workspace] || []).push(s));
-    $("sbSessions").innerHTML = Object.keys(groups).map((ws) => `
-      <div class="sb-label" data-ws="${Core.escapeHtml(ws)}">
-        <span>${state.collapsedGroups[ws] ? "▸" : "▾"} ${Core.escapeHtml(Core.shortDirName(ws))}</span>
-        <span>${groups[ws].length}</span>
+    $("sessionGroups").innerHTML = Object.keys(groups).map((ws) => `
+      <div class="sec-label" data-ws="${Core.escapeHtml(ws)}">
+        <span>${Core.escapeHtml(Core.shortDirName(ws))}</span>
+        <span>${state.collapsedGroups[ws] ? "▸" : "▾"}</span>
       </div>
-      ${state.collapsedGroups[ws] ? "" : groups[ws].map((s) => `
-        <div class="sb-item ${s.id === state.activeSessionId ? "active" : ""}" data-s="${s.id}">
-          <span class="t">${Core.escapeHtml(s.title)}</span>
-          <span class="ops">
-            <button class="op-b" data-rn="${s.id}">✎</button>
-            <button class="op-b" data-dl="${s.id}">✕</button>
+      ${state.collapsedGroups[ws] ? "" : groups[ws].map((s, idx) => `
+        <div class="sess-row ${s.id === state.activeSessionId ? "active" : ""}" data-s="${s.id}">
+          <span class="s-dot ${s.status === "running-bg" ? "green" : idx < 2 ? "solid" : "ring"}"></span>
+          <span class="sess-t">${Core.escapeHtml(s.title)}</span>
+          <span class="sess-ops">
+            <button class="op-tiny" data-rn="${s.id}">✎</button>
+            <button class="op-tiny" data-dl="${s.id}">✕</button>
           </span>
         </div>
       `).join("")}
     `).join("");
-    $("sbSessions").querySelectorAll("[data-ws]").forEach((el) => el.onclick = () => store.toggleGroup(el.dataset.ws));
-    $("sbSessions").querySelectorAll("[data-s]").forEach((el) => el.onclick = (e) => {
+    $("sessionGroups").querySelectorAll("[data-ws]").forEach((el) => el.onclick = () => store.toggleGroup(el.dataset.ws));
+    $("sessionGroups").querySelectorAll("[data-s]").forEach((el) => el.onclick = (e) => {
       if (e.target.closest("[data-rn]") || e.target.closest("[data-dl]")) return;
       store.selectSession(el.dataset.s);
     });
-    $("sbSessions").querySelectorAll("[data-rn]").forEach((el) => el.onclick = () => widgets.promptRename(state.sessions.find((s) => s.id === el.dataset.rn)));
-    $("sbSessions").querySelectorAll("[data-dl]").forEach((el) => el.onclick = () => store.deleteSession(el.dataset.dl));
+    $("sessionGroups").querySelectorAll("[data-rn]").forEach((el) => el.onclick = () => widgets.promptRename(state.sessions.find((s) => s.id === el.dataset.rn)));
+    $("sessionGroups").querySelectorAll("[data-dl]").forEach((el) => el.onclick = () => store.deleteSession(el.dataset.dl));
 
-    // Live project files list
-    const files = Core.WORKSPACE_FILES[state.activeWorkspace] || Core.WORKSPACE_FILES[Core.WORKSPACES[0]];
-    $("fileTree").innerHTML = files.map((f) => `
-      <div class="f-row">
-        <span>${f.status ? `<b style="color:var(--coral)">${f.status}</b> ` : "  "}${Core.escapeHtml(f.path)}</span>
-        <span class="f-diff">${Core.escapeHtml(f.diff)}</span>
-      </div>
-    `).join("");
-
-    // Feed
+    // Main feed
     if (!sess) {
-      $("feedIn").innerHTML = `
-        <div class="greet">
-          <div class="greet-star">✳</div>
-          <h1>下午好，今天从哪里开始？</h1>
-          <p>借鉴 Claude Code Desktop 布局：温和纸感居中阅读、输入区下方独立的本地环境配置条，以及顶部一键切换的专注 / 分屏副屏视图。</p>
-          <div class="greet-pills">
-            ${Core.QUICK_PROMPTS.map((p) => `<button class="g-pill" data-q="${Core.escapeHtml(p)}">${Core.escapeHtml(p)}</button>`).join("")}
+      $("feedInner").innerHTML = `
+        <div class="empty-space">
+          <div class="empty-hints">
+            ${Core.QUICK_PROMPTS.map((p) => `<button class="hint-chip" data-q="${Core.escapeHtml(p)}">${Core.escapeHtml(p)}</button>`).join("")}
           </div>
         </div>
       `;
-      $("feedIn").querySelectorAll("[data-q]").forEach((b) => b.onclick = () => store.sendMessage(b.dataset.q));
+      $("feedInner").querySelectorAll("[data-q]").forEach((b) => b.onclick = () => store.sendMessage(b.dataset.q));
     } else {
-      $("feedIn").innerHTML = sess.messages.map((m) => {
+      $("feedInner").innerHTML = sess.messages.map((m) => {
         if (m.role === "user") {
           return `
-            <div class="m-block">
-              <div class="m-user">
+            <div class="msg user-wrap">
+              <div class="user-bubble">
                 <div>${Core.escapeHtml(m.text)}</div>
                 ${m.images && m.images.length ? `<div class="thumbs">${m.images.map((im) => `<div class="thumb" data-lb="${Core.escapeHtml(im.url)}" data-cap="${Core.escapeHtml(im.name)}"><img src="${Core.escapeHtml(im.url)}"></div>`).join("")}</div>` : ""}
               </div>
             </div>
           `;
         }
+        const tools = m.tools || [];
         return `
-          <div class="m-block">
-            <div class="m-asst-head">
-              <span style="color:var(--coral);font-size:15px">✳</span>
-              <b style="color:var(--ink)">${Core.escapeHtml(m.model)}</b>
-              ${m.effort ? `<span>· ${Core.escapeHtml(m.effort)}</span>` : ""}
-              <span>· ${m.time}</span>
-              ${m.streaming ? '<span style="color:var(--coral)">● 思考与输出中…</span>' : ""}
-            </div>
+          <div class="msg">
             ${m.thinkingSummary ? `
-              <details class="c-det">
-                <summary><span><b>思考过程</b> · ${Core.escapeHtml(m.thinkingSummary)}</span><span>展开 ▾</span></summary>
-                <div class="c-det-body">${Core.escapeHtml(m.thinkingFull)}</div>
+              <details class="step-det">
+                <summary>思考摘要 · ${Core.escapeHtml(m.thinkingSummary.slice(0, 48))}…</summary>
+                <div class="step-card"><div style="white-space:pre-wrap;line-height:1.6">${Core.escapeHtml(m.thinkingFull)}</div></div>
               </details>
             ` : ""}
-            ${(m.tools || []).map((t) => `
-              <details class="c-det">
-                <summary>
-                  <span><code style="font-family:var(--mono);font-weight:600">${t.name}</code> — ${Core.escapeHtml(t.summary)}</span>
-                  <span>${Core.escapeHtml(t.duration)} ${t.jobId ? `<button class="env-chip" style="padding:1px 7px" data-job="${t.jobId}" type="button">日志</button>` : ""}</span>
-                </summary>
-                <div class="c-det-body">Args: ${Core.escapeHtml(t.args)}\n\nOutput:\n${Core.escapeHtml(t.output)}</div>
-                ${t.image ? `<div style="padding:0 12px 10px"><div class="thumb" data-lb="${Core.escapeHtml(t.image.url)}" data-cap="${Core.escapeHtml(t.image.name)}"><img src="${Core.escapeHtml(t.image.url)}"></div></div>` : ""}
+            ${tools.length ? `
+              <details class="step-det" open>
+                <summary>执行了 ${tools.length} 个本地步骤 · ${tools.map((t) => t.name).join(", ")}</summary>
+                <div class="step-card">
+                  ${tools.map((t) => `
+                    <div>
+                      <div class="step-line">
+                        <span><code>${t.name}</code> &nbsp;${Core.escapeHtml(t.summary)}</span>
+                        <span style="white-space:nowrap;font-size:12px;color:var(--ink-3)">
+                          ${t.jobId ? `<button class="flat-btn" style="color:var(--user-ink);padding:1px 6px;font-size:11.5px" data-job="${t.jobId}" type="button">查看日志</button>` : ""}
+                          ${Core.escapeHtml(t.duration)}
+                        </span>
+                      </div>
+                      <pre class="step-pre">${Core.escapeHtml(t.output)}</pre>
+                      ${t.image ? `<div class="thumbs"><div class="thumb" data-lb="${Core.escapeHtml(t.image.url)}" data-cap="${Core.escapeHtml(t.image.name)}"><img src="${Core.escapeHtml(t.image.url)}"></div></div>` : ""}
+                    </div>
+                  `).join("")}
+                </div>
               </details>
-            `).join("")}
-            <div class="md-body">${Core.renderMarkdownSafe(m.markdown)}</div>
+              <div class="ran-agent-line">Ran local agent · ${Core.escapeHtml(m.model)} ${m.effort ? "· " + m.effort : ""}</div>
+            ` : ""}
+            <div class="asst-prose md-body">${Core.renderMarkdownSafe(m.markdown)}</div>
           </div>
         `;
       }).join("");
-      $("feedIn").querySelectorAll("[data-lb]").forEach((el) => el.onclick = () => widgets.openLightbox(el.dataset.lb, el.dataset.cap));
-      $("feedIn").querySelectorAll("[data-job]").forEach((el) => el.onclick = (e) => { e.preventDefault(); e.stopPropagation(); widgets.openJobModal(el.dataset.job); });
+      $("feedInner").querySelectorAll("[data-lb]").forEach((el) => el.onclick = () => widgets.openLightbox(el.dataset.lb, el.dataset.cap));
+      $("feedInner").querySelectorAll("[data-job]").forEach((el) => el.onclick = (e) => { e.preventDefault(); e.stopPropagation(); widgets.openJobModal(el.dataset.job); });
     }
 
-    // Composer controls
-    $("attBar").hidden = !state.pendingImages.length;
-    $("attBar").innerHTML = state.pendingImages.map((im, i) => `
-      <span class="env-chip"><img src="${Core.escapeHtml(im.url)}" style="width:20px;height:15px;object-fit:cover;border-radius:3px">${Core.escapeHtml(im.name)} <b data-rm="${i}">×</b></span>
+    // Attachments + selects
+    $("attRow").hidden = !state.pendingImages.length;
+    $("attRow").innerHTML = state.pendingImages.map((im, i) => `
+      <span style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:7px;background:var(--tool-bg);font-size:12px">
+        <img src="${Core.escapeHtml(im.url)}" style="width:20px;height:15px;object-fit:cover;border-radius:3px">${Core.escapeHtml(im.name)}
+        <b data-rm="${i}" style="cursor:pointer">×</b>
+      </span>
     `).join("");
-    $("attBar").querySelectorAll("[data-rm]").forEach((el) => el.onclick = () => store.removePendingImage(Number(el.dataset.rm)));
-    $("cModel").innerHTML = state.models.map((m) => `<option value="${m.id}" ${m.id === model.id ? "selected" : ""}>${Core.escapeHtml(m.name)}</option>`).join("");
-    $("cEffort").innerHTML = model.efforts.map((ef) => `<option value="${ef}" ${ef === effort ? "selected" : ""}>Effort: ${ef}</option>`).join("");
-    $("sumSel").innerHTML = state.summaryModels.map((s) => `<option value="${Core.escapeHtml(s)}" ${s === state.selectedSummaryModel ? "selected" : ""}>${Core.escapeHtml(s)}</option>`).join("");
-    $("cModel").disabled = state.isRunning;
-    $("cEffort").disabled = state.isRunning;
-    $("sumSel").disabled = state.isRunning;
+    $("attRow").querySelectorAll("[data-rm]").forEach((el) => el.onclick = () => store.removePendingImage(Number(el.dataset.rm)));
+
+    const mHtml = state.models.map((m) => `<option value="${m.id}" ${m.id === model.id ? "selected" : ""}>${Core.escapeHtml(m.name)}</option>`).join("");
+    const eHtml = model.efforts.map((ef) => `<option value="${ef}" ${ef === effort ? "selected" : ""}>${ef === "max" ? "Extra high" : ef.charAt(0).toUpperCase() + ef.slice(1)}</option>`).join("");
+    const sHtml = state.summaryModels.map((s) => `<option value="${Core.escapeHtml(s)}" ${s === state.selectedSummaryModel ? "selected" : ""}>${Core.escapeHtml(s)}</option>`).join("");
+    $("cModel").innerHTML = mHtml; $("oModel").innerHTML = mHtml;
+    $("cEffort").innerHTML = eHtml; $("oEffort").innerHTML = eHtml;
+    $("oSummary").innerHTML = sHtml;
+    ["cModel", "oModel", "cEffort", "oEffort", "oSummary"].forEach((id) => $(id).disabled = state.isRunning);
     $("stopBtn").hidden = !state.isRunning;
 
-    // Split Pane Body
-    if (spTab === "jobs") {
-      $("spBody").innerHTML = state.jobs.map((j) => `
-        <div class="sp-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;font-weight:600">
-            <span>${j.status === "running" ? "🟢" : j.status === "completed" ? "✓" : "■"} ${j.id}</span>
-            <span style="color:var(--ink-3);font-weight:500">${Core.formatDuration(j.elapsed)}</span>
-          </div>
-          <div style="font-family:var(--mono);font-size:11px;color:var(--ink-2);margin-top:4px;word-break:break-all">${Core.escapeHtml(j.command)}</div>
-          <pre class="sp-pre">${Core.escapeHtml(j.log)}</pre>
-          <div style="display:flex;gap:8px;margin-top:8px">
-            <button class="env-chip" data-openj="${j.id}">弹窗大屏</button>
-            <button class="env-chip" data-refj="${j.id}">刷新日志</button>
-            ${j.status === "running" ? `<button class="env-chip" style="color:var(--coral);border-color:var(--coral)" data-stopj="${j.id}">停止任务</button>` : ""}
-          </div>
+    // Overlay panel
+    $("gwTxt").textContent = state.gateway.refreshing ? "刷新中…" : `Magpie · ${state.gateway.count}`;
+    $("oJobCnt").textContent = `${runningJobs} 运行中`;
+    $("oJobs").innerHTML = state.jobs.map((j) => `
+      <div style="background:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;cursor:pointer;font-size:12px" data-oj="${j.id}">
+        <div style="display:flex;justify-content:space-between;font-weight:600">
+          <span>${j.status === "running" ? "🟢" : j.status === "completed" ? "✓" : "■"} ${j.id}</span>
+          <span style="color:var(--ink-3)">${Core.formatDuration(j.elapsed)}</span>
         </div>
-      `).join("");
-      $("spBody").querySelectorAll("[data-openj]").forEach((el) => el.onclick = () => widgets.openJobModal(el.dataset.openj));
-      $("spBody").querySelectorAll("[data-refj]").forEach((el) => el.onclick = () => store.refreshJobLog(el.dataset.refj));
-      $("spBody").querySelectorAll("[data-stopj]").forEach((el) => el.onclick = () => store.stopJob(el.dataset.stopj));
-    } else {
-      $("spBody").innerHTML = `
-        <div class="sp-card">
-          <div style="font-size:12px;font-weight:650;margin-bottom:8px">当前运行摘要</div>
-          <div style="font-size:12.5px;color:var(--ink-2);line-height:1.8">
-            状态：<b>${state.isRunning ? state.runStage : "空闲"}</b><br>
-            工具调用：<b>${state.runToolCount} 次</b> · 耗时：<b>${Core.formatDuration(state.runElapsed)}</b><br>
-            工作目录：<code>${Core.escapeHtml(state.activeWorkspace)}</code>
-          </div>
-        </div>
-        <div class="sp-card">
-          <div style="font-size:12px;font-weight:650;margin-bottom:8px">内置受限工具（6）</div>
-          ${state.tools.map((t) => `<div style="display:flex;justify-content:space-between;padding:5px 0;border-bottom:1px solid var(--border);font-size:12px"><code style="font-family:var(--mono)">${t.name}</code><span style="color:var(--ink-2)">${t.desc}</span></div>`).join("")}
-        </div>
-      `;
-    }
+        <div style="font-family:var(--mono);font-size:11px;color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:3px">${Core.escapeHtml(j.command)}</div>
+      </div>
+    `).join("");
+    $("oJobs").querySelectorAll("[data-oj]").forEach((el) => el.onclick = () => widgets.openJobModal(el.dataset.oj));
+    $("oTools").innerHTML = state.tools.map((t) => `<div style="display:flex;justify-content:space-between"><code style="font-family:var(--mono)">${t.name}</code><span style="color:var(--ink-2)">${t.desc}</span></div>`).join("");
   }
 
   store.subscribe(render);
