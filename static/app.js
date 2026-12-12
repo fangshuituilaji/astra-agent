@@ -62,6 +62,23 @@
   const jobLogTitle = $("jobLogTitle");
   const jobLogMeta = $("jobLogMeta");
   const jobLogBody = $("jobLogBody");
+  const appRoot = $("appRoot");
+  const mainStage = $("mainStage");
+  const collapseSidebarBtn = $("collapseSidebar");
+  const expandSidebarBtn = $("expandSidebar");
+  const conversationView = $("conversationView");
+  const tasksView = $("tasksView");
+  const topTasksBtn = $("topTasksBtn");
+  const topTasksCount = $("topTasksCount");
+  const viewTabTasksCount = $("viewTabTasksCount");
+  const jobsEmptyHint = $("jobsEmptyHint");
+  const openSettingsBtn = $("openSettingsBtn");
+  const openToolsBtn = $("openToolsBtn");
+  const closeSettingsBtn = $("closeSettingsBtn");
+  const settingsPopover = $("settingsPopover");
+  const popoverToolsSection = $("popoverToolsSection");
+  const sidebarGatewayBtn = $("sidebarGatewayBtn");
+  const sidebarGatewayText = $("sidebarGatewayText");
   const DEFAULT_SECURITY_NOTE_HTML = securityNote ? securityNote.innerHTML : "";
 
   const WS_KEY = "myagent.workspace";
@@ -122,6 +139,9 @@
   let backgroundJobs = [];
   let jobsPollTimer = null;
   let activeLogJobId = null;
+  let activeView = "chat";
+  let settingsOpen = false;
+  let sidebarCollapsed = false;
   const MAX_ATTACHMENTS = 6;
 
   const EFFORT_LABELS = {
@@ -497,7 +517,10 @@
       addNotice("info", "任务正在运行，请先停止当前任务后再切换会话。");
       return;
     }
-    if (sessionId === activeSessionId) return;
+    if (sessionId === activeSessionId) {
+      setActiveView("chat");
+      return;
+    }
     try {
       const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/select`, {
         method: "POST",
@@ -518,6 +541,7 @@
         localStorage.setItem(WS_KEY, state.session.workspace);
         updateDirDetail();
       }
+      setActiveView("chat");
       renderFromState(state);
       inputEl.focus();
     } catch (err) {
@@ -580,6 +604,52 @@
     dirDetail.title = value || "";
   }
 
+  function syncHeroMode() {
+    if (!mainStage) return;
+    const hasIntro = Boolean(messagesEl && messagesEl.querySelector(".intro"));
+    const isHero = activeView === "chat" && hasIntro;
+    mainStage.classList.toggle("hero-mode", isHero);
+  }
+
+  function setSidebarCollapsed(collapsed) {
+    sidebarCollapsed = Boolean(collapsed);
+    if (appRoot) appRoot.classList.toggle("sidebar-collapsed", sidebarCollapsed);
+    if (expandSidebarBtn) expandSidebarBtn.hidden = !sidebarCollapsed;
+  }
+
+  function setSettingsOpen(open, scrollToTools = false) {
+    settingsOpen = Boolean(open);
+    if (settingsPopover) settingsPopover.hidden = !settingsOpen;
+    if (openSettingsBtn) {
+      openSettingsBtn.setAttribute("aria-expanded", String(settingsOpen));
+      openSettingsBtn.classList.toggle("active", settingsOpen && !scrollToTools);
+    }
+    if (openToolsBtn) {
+      openToolsBtn.classList.toggle("active", settingsOpen && scrollToTools);
+    }
+    if (settingsOpen && scrollToTools && popoverToolsSection) {
+      popoverToolsSection.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
+
+  function setActiveView(view) {
+    activeView = view === "tasks" ? "tasks" : "chat";
+    if (conversationView) conversationView.hidden = activeView !== "chat";
+    if (tasksView) tasksView.hidden = activeView !== "tasks";
+    document.querySelectorAll(".view-switch-btn[data-view]").forEach((btn) => {
+      const match = btn.dataset.view === activeView;
+      btn.classList.toggle("active", match);
+      btn.setAttribute("aria-selected", String(match));
+    });
+    if (topTasksBtn) {
+      topTasksBtn.classList.toggle("active", activeView === "tasks");
+    }
+    syncHeroMode();
+    if (activeView === "tasks") {
+      refreshJobs();
+    }
+  }
+
   function showIntro() {
     messagesEl.innerHTML = INTRO_HTML;
     messagesEl.querySelectorAll(".suggestion").forEach((button) => {
@@ -590,11 +660,13 @@
         autoSize();
       });
     });
+    syncHeroMode();
   }
 
   function removeIntro() {
     const intro = messagesEl.querySelector(".intro");
     if (intro) intro.remove();
+    syncHeroMode();
   }
 
   function appendMessage(role, bodyBuilder, metaName, timestamp) {
@@ -1632,6 +1704,10 @@
       refreshModelsBtn.disabled = busy;
       refreshModelsBtn.classList.toggle("spinning", refreshingModels);
     }
+    if (sidebarGatewayBtn) {
+      sidebarGatewayBtn.disabled = busy;
+      sidebarGatewayBtn.classList.toggle("spinning", refreshingModels);
+    }
   }
 
   function applyModelState(data) {
@@ -1658,20 +1734,27 @@
     }
 
     const magpie = data.magpie || {};
+    let gatewaySummary = "直连模式";
     if (gatewayBadge && gatewayBadgeText) {
       if (magpie.enabled && magpie.connected) {
         gatewayBadge.className = "gateway-badge connected";
-        gatewayBadgeText.textContent = `Magpie · ${magpie.model_count || 0}`;
+        gatewaySummary = `Magpie · ${magpie.model_count || 0}`;
+        gatewayBadgeText.textContent = gatewaySummary;
         gatewayBadge.title = magpie.addr ? `已连接本地 Magpie（${magpie.addr}）` : "已连接本地 Magpie";
       } else if (magpie.enabled) {
         gatewayBadge.className = "gateway-badge offline";
-        gatewayBadgeText.textContent = "Magpie 未连接";
+        gatewaySummary = "Magpie 未连接";
+        gatewayBadgeText.textContent = gatewaySummary;
         gatewayBadge.title = magpie.error || "未检测到运行中的 Magpie";
       } else {
         gatewayBadge.className = "gateway-badge direct";
-        gatewayBadgeText.textContent = "直连模式";
+        gatewaySummary = "直连模式";
+        gatewayBadgeText.textContent = gatewaySummary;
         gatewayBadge.title = "使用 .env 直连配置";
       }
+    }
+    if (sidebarGatewayText) {
+      sidebarGatewayText.textContent = `刷新模型 · ${gatewaySummary}`;
     }
 
     const models = Array.isArray(data.models) ? data.models : [];
@@ -1834,6 +1917,7 @@
     if (!task) {
       if (transcript.length) {
         transcript.forEach(renderTranscriptItem);
+        syncHeroMode();
       } else {
         showIntro();
       }
@@ -1864,6 +1948,7 @@
         renderTranscriptItem(item);
       });
       if (!userRendered) addUserMessage(task.prompt, task.created_at, task.attachments);
+      syncHeroMode();
       updateToolCount(messagesEl.querySelectorAll(".tool").length);
       taskId = task.task_id;
       setStatus(task.status);
@@ -1875,6 +1960,7 @@
     }
 
     transcript.forEach(renderTranscriptItem);
+    syncHeroMode();
     updateToolCount(messagesEl.querySelectorAll(".tool").length);
     taskId = task.task_id;
     setStatus(task.status);
@@ -2090,17 +2176,32 @@
 
   function renderBackgroundJobs(jobs) {
     backgroundJobs = Array.isArray(jobs) ? jobs : [];
-    if (!jobsSectionHead || !jobsListEl) return;
+    const runningCount = backgroundJobs.filter((j) => j.status === "running").length;
+    const badgeCount = runningCount || backgroundJobs.length;
+    if (topTasksCount) {
+      topTasksCount.hidden = !badgeCount;
+      topTasksCount.textContent = String(badgeCount);
+    }
+    if (viewTabTasksCount) {
+      viewTabTasksCount.hidden = !badgeCount;
+      viewTabTasksCount.textContent = String(badgeCount);
+    }
+    if (!jobsListEl) return;
     if (!backgroundJobs.length) {
-      jobsSectionHead.hidden = true;
+      if (jobsSectionHead) jobsSectionHead.hidden = false;
+      if (jobsEmptyHint) jobsEmptyHint.hidden = false;
       jobsListEl.hidden = true;
       jobsListEl.innerHTML = "";
+      if (jobsCountBadge) {
+        jobsCountBadge.className = "gateway-badge direct";
+        jobsCountBadge.textContent = "共 0";
+      }
       syncJobsPolling();
       return;
     }
-    jobsSectionHead.hidden = false;
+    if (jobsSectionHead) jobsSectionHead.hidden = false;
+    if (jobsEmptyHint) jobsEmptyHint.hidden = true;
     jobsListEl.hidden = false;
-    const runningCount = backgroundJobs.filter((j) => j.status === "running").length;
     if (jobsCountBadge) {
       jobsCountBadge.className = `gateway-badge${runningCount ? " connected" : " direct"}`;
       jobsCountBadge.textContent = runningCount ? `运行中 ${runningCount}` : `共 ${backgroundJobs.length}`;
@@ -2336,6 +2437,7 @@
       elapsedEl.textContent = "0s";
       setCrumb("新任务", false);
       messagesEl.innerHTML = "";
+      setActiveView("chat");
       showIntro();
       if (Array.isArray(payload.workspace_groups)) {
         renderSessionGroups(payload.workspace_groups);
@@ -2363,6 +2465,38 @@
     if (refreshModelsBtn) {
       refreshModelsBtn.addEventListener("click", refreshModels);
     }
+    if (sidebarGatewayBtn) {
+      sidebarGatewayBtn.addEventListener("click", refreshModels);
+    }
+    if (collapseSidebarBtn) {
+      collapseSidebarBtn.addEventListener("click", () => setSidebarCollapsed(true));
+    }
+    if (expandSidebarBtn) {
+      expandSidebarBtn.addEventListener("click", () => setSidebarCollapsed(false));
+    }
+    if (topTasksBtn) {
+      topTasksBtn.addEventListener("click", () => {
+        setActiveView(activeView === "tasks" ? "chat" : "tasks");
+      });
+    }
+    document.querySelectorAll(".view-switch-btn[data-view]").forEach((btn) => {
+      btn.addEventListener("click", () => setActiveView(btn.dataset.view));
+    });
+    if (openSettingsBtn) {
+      openSettingsBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        setSettingsOpen(!settingsOpen, false);
+      });
+    }
+    if (openToolsBtn) {
+      openToolsBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        setSettingsOpen(true, true);
+      });
+    }
+    if (closeSettingsBtn) {
+      closeSettingsBtn.addEventListener("click", () => setSettingsOpen(false));
+    }
     if (mainModelSelect) {
       mainModelSelect.addEventListener("change", (event) => {
         handleMainModelChange(event.target.value);
@@ -2382,9 +2516,20 @@
       });
     }
     document.addEventListener("click", (event) => {
-      if (!pickerOpen || !modelPicker) return;
-      if (event.target instanceof Node && modelPicker.contains(event.target)) return;
-      closeModelPicker();
+      if (pickerOpen && modelPicker && (!(event.target instanceof Node) || !modelPicker.contains(event.target))) {
+        closeModelPicker();
+      }
+      if (
+        settingsOpen &&
+        settingsPopover &&
+        !(event.target instanceof Node && (
+          settingsPopover.contains(event.target) ||
+          (openSettingsBtn && openSettingsBtn.contains(event.target)) ||
+          (openToolsBtn && openToolsBtn.contains(event.target))
+        ))
+      ) {
+        setSettingsOpen(false);
+      }
     });
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
@@ -2394,6 +2539,10 @@
         }
         if (jobLogModal && !jobLogModal.hidden) {
           closeJobLogModal();
+          return;
+        }
+        if (settingsOpen) {
+          setSettingsOpen(false);
           return;
         }
         if (pickerOpen) {
@@ -2478,7 +2627,7 @@
       const target = event.target;
       if (
         target instanceof Element &&
-        target.closest(".model-picker, .composer-attachments, textarea, input, button, a, select, [contenteditable='true']")
+        target.closest(".model-picker, .composer-attachments, .view-switch, textarea, input, button, a, select, [contenteditable='true']")
       ) {
         return;
       }

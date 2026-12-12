@@ -4,13 +4,20 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>MyAgent · 本地工作台</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%2320242c'/%3E%3Cpath d='M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z' fill='white'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%234285F4'/%3E%3Cstop offset='50%25' stop-color='%239B72CB'/%3E%3Cstop offset='100%25' stop-color='%23D96570'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M12 2C12.8 7.5 16.5 11.2 22 12C16.5 12.8 12.8 16.5 12 22C11.2 16.5 7.5 12.8 2 12C7.5 11.2 11.2 7.5 12 2Z' fill='url(%23g)'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
 <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
-<svg xmlns="http://www.w3.org/2000/svg" style="display:none">
-  <symbol id="spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z" fill="currentColor"/></symbol>
+<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
+  <defs>
+    <linearGradient id="gemSparkGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4285F4"/>
+      <stop offset="52%" stop-color="#9B72CB"/>
+      <stop offset="100%" stop-color="#D96570"/>
+    </linearGradient>
+  </defs>
+  <symbol id="spark" viewBox="0 0 24 24"><path d="M12 2C12.8 7.5 16.5 11.2 22 12C16.5 12.8 12.8 16.5 12 22C11.2 16.5 7.5 12.8 2 12C7.5 11.2 11.2 7.5 12 2Z" fill="url(#gemSparkGrad)"/></symbol>
   <symbol id="folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 012-2h5l2 3h7a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V6z" fill="none" stroke="currentColor" stroke-width="1.7"/></symbol>
   <symbol id="chat" viewBox="0 0 24 24"><path d="M5 5h14a2 2 0 012 2v9a2 2 0 01-2 2H9l-5 3v-3H5a2 2 0 01-2-2V7a2 2 0 012-2z" fill="none" stroke="currentColor" stroke-width="1.7"/></symbol>
   <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
@@ -21,30 +28,77 @@
   <symbol id="trash" viewBox="0 0 24 24"><path d="M5 7h14M9 7V5a1 1 0 011-1h4a1 1 0 011 1v2M8 7l1 12a1 1 0 001 1h4a1 1 0 001-1l1-12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 10-2.1 5.4M20 4v7h-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="image" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="8.5" cy="10" r="1.5" fill="currentColor"/><path d="M21 15l-4.5-4.5L9 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="sidebarToggle" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M9 4v16" stroke="currentColor" stroke-width="1.7"/></symbol>
+  <symbol id="menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="sliders" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8M14 5v4M8 15v4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+  <symbol id="bolt" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+  <symbol id="iconSend" viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 </svg>
 
-<div class="app">
-  <aside class="sidebar">
-    <div class="brand"><div class="logo"><svg><use href="#spark"/></svg></div>MyAgent</div>
-    <button class="new-task" id="newTask" type="button"><svg width="16" height="16"><use href="#plus"/></svg>新建任务</button>
+<div class="app" id="appRoot">
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-top">
+      <div class="brand">
+        <span class="logo"><svg><use href="#spark"/></svg></span>
+        <span>MyAgent</span>
+      </div>
+      <button class="circle-icon-btn" id="collapseSidebar" type="button" title="收起侧栏" aria-label="收起侧栏">
+        <svg><use href="#sidebarToggle"/></svg>
+      </button>
+    </div>
+
+    <div class="sidebar-primary-nav">
+      <button class="new-task" id="newTask" type="button">
+        <svg width="16" height="16"><use href="#edit"/></svg>
+        <span>发起新对话</span>
+      </button>
+    </div>
+
     <div class="nav-label">按工作目录分类 · 历史会话</div>
     <div class="session-groups" id="sessionGroups">
       <div class="session-empty">暂无历史会话</div>
     </div>
+
     <div class="sidebar-foot">
-      <span class="local-badge"><span class="dot"></span>本地运行 · 数据不会上传</span>
-      <div class="sidebar-note">主模型：<span id="modelLabel">读取中…</span></div>
-      <div class="sidebar-note sub">摘要：<span id="summaryModelLabel">跟随主模型</span></div>
+      <button class="sidebar-foot-btn" id="openSettingsBtn" type="button" aria-expanded="false" aria-controls="settingsPopover">
+        <svg><use href="#sliders"/></svg>
+        <span>模型与摘要设置</span>
+      </button>
+      <button class="sidebar-foot-btn" id="openToolsBtn" type="button">
+        <svg><use href="#terminal"/></svg>
+        <span>内置工具与环境</span>
+      </button>
+      <div class="sidebar-cta-stack">
+        <button class="sidebar-cta-sky" id="sidebarGatewayBtn" type="button" title="点击刷新 Magpie 模型列表">
+          <svg><use href="#refresh"/></svg>
+          <span id="sidebarGatewayText">模型网关 · 检测中</span>
+        </button>
+        <div class="sidebar-local-pill" title="文件读写与命令执行限制在当前工作目录内，服务默认仅监听 127.0.0.1">
+          <span class="dot"></span>
+          <span>本地运行 · 127.0.0.1</span>
+        </div>
+      </div>
+      <div class="sidebar-meta-caption">
+        <div class="sidebar-note">主模型：<span id="modelLabel">读取中…</span></div>
+        <div class="sidebar-note sub">摘要：<span id="summaryModelLabel">跟随主模型</span></div>
+      </div>
     </div>
   </aside>
 
-  <main class="main">
+  <main class="main hero-mode" id="mainStage">
     <header class="topbar">
-      <div class="crumb">
-        <span>工作台 /</span>
-        <strong id="crumbTitle">新任务</strong>
-        <button class="crumb-edit" id="editCrumbTitle" type="button" title="修改会话标题" aria-label="修改会话标题" hidden><svg><use href="#edit"/></svg></button>
+      <div class="topbar-left">
+        <button class="circle-icon-btn" id="expandSidebar" type="button" title="展开侧栏" aria-label="展开侧栏" hidden>
+          <svg><use href="#menu"/></svg>
+        </button>
+        <div class="crumb">
+          <strong id="crumbTitle">新任务</strong>
+          <button class="crumb-edit" id="editCrumbTitle" type="button" title="修改会话标题" aria-label="修改会话标题" hidden>
+            <svg><use href="#edit"/></svg>
+          </button>
+        </div>
       </div>
+
       <div class="topbar-right">
         <span class="run-badge idle" id="runBadge"><span class="dot"></span><span id="runBadgeText">空闲</span></span>
         <div class="path" title="当前工作目录">
@@ -52,22 +106,30 @@
           <input id="workspace" spellcheck="false" autocomplete="off" placeholder="输入工作目录绝对路径">
           <button class="path-button" id="chooseWorkspace" type="button" hidden>选择</button>
         </div>
+        <button class="top-tasks-pill" id="topTasksBtn" type="button" title="切换到后台任务与运行状态">
+          <svg><use href="#bolt"/></svg>
+          <span>任务</span>
+          <span class="top-tasks-count" id="topTasksCount" hidden>0</span>
+        </button>
       </div>
     </header>
 
     <div class="config-banner" id="configBanner" hidden></div>
 
     <div class="workspace">
-      <section class="conversation">
+      <section class="conversation" id="conversationView">
         <div class="messages" id="messages" aria-live="polite"></div>
+
         <div class="composer-wrap">
           <div class="composer" id="composer">
             <div class="composer-attachments" id="composerAttachments" hidden></div>
-            <textarea id="input" placeholder="描述一个任务，例如：检查项目测试状态，或粘贴/拖入图片" rows="2"></textarea>
+            <textarea id="input" placeholder="问问 MyAgent，或粘贴 / 拖入截图" rows="1"></textarea>
             <input type="file" id="imageFileInput" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" multiple hidden>
             <div class="composer-actions">
               <div class="composer-left">
-                <button class="composer-icon-btn" id="attachImageBtn" type="button" title="上传图片（也支持粘贴截图或拖拽）" aria-label="上传图片"><svg><use href="#image"/></svg></button>
+                <button class="composer-icon-btn" id="attachImageBtn" type="button" title="上传图片（也支持粘贴截图或拖拽）" aria-label="上传图片">
+                  <svg><use href="#plus"/></svg>
+                </button>
                 <div class="model-picker" id="modelPicker">
                   <button class="model-picker-trigger" id="modelPickerTrigger" type="button" aria-haspopup="menu" aria-expanded="false" title="切换主对话模型与思考强度">
                     <span class="mp-trigger-name" id="pickerModelName">读取中…</span>
@@ -94,27 +156,77 @@
               </div>
             </div>
           </div>
+
+          <div class="view-switch" role="tablist" aria-label="视图切换">
+            <button class="view-switch-btn active" id="viewTabChat" type="button" role="tab" aria-selected="true" data-view="chat">对话</button>
+            <button class="view-switch-btn" id="viewTabTasks" type="button" role="tab" aria-selected="false" data-view="tasks">任务<span class="view-switch-badge" id="viewTabTasksCount" hidden>0</span></button>
+          </div>
         </div>
       </section>
 
-      <aside class="inspector">
-        <h2>运行状态</h2>
-        <div class="state-card">
-          <div class="state-title">当前任务</div>
-          <div class="state-value" id="stateValue"><span class="dot"></span><span id="stateText">等待任务</span></div>
-          <div class="stats">
-            <div class="stat"><b id="toolCount">0</b><span>工具调用</span></div>
-            <div class="stat"><b id="elapsed">0s</b><span>运行耗时</span></div>
+      <section class="tasks-view" id="tasksView" hidden>
+        <div class="tasks-view-inner">
+          <div class="tasks-view-switch-wrap">
+            <div class="view-switch" role="tablist" aria-label="视图切换">
+              <button class="view-switch-btn" type="button" role="tab" aria-selected="false" data-view="chat">对话</button>
+              <button class="view-switch-btn active" type="button" role="tab" aria-selected="true" data-view="tasks">任务</button>
+            </div>
           </div>
-        </div>
 
-        <div class="section-head">
-          <span class="section-title">模型配置</span>
-          <div class="model-panel-actions">
-            <span class="gateway-badge" id="gatewayBadge"><span class="dot"></span><span id="gatewayBadgeText">检测中</span></span>
-            <button class="icon-btn" id="refreshModels" type="button" title="刷新 Magpie 模型列表" aria-label="刷新 Magpie 模型列表"><svg><use href="#refresh"/></svg></button>
+          <div class="gem-surface-card state-card">
+            <div class="card-head-row">
+              <div>
+                <div class="state-title">当前任务运行状态</div>
+                <div class="state-value" id="stateValue"><span class="dot"></span><span id="stateText">等待任务</span></div>
+              </div>
+              <div class="stats">
+                <div class="stat"><b id="toolCount">0</b><span>工具调用</span></div>
+                <div class="stat"><b id="elapsed">0s</b><span>运行耗时</span></div>
+              </div>
+            </div>
+
+            <div class="env-detail-grid">
+              <div class="detail-row"><span>主模型</span><span id="modelDetail">读取中…</span></div>
+              <div class="detail-row"><span>思考强度</span><span id="effortDetail">—</span></div>
+              <div class="detail-row"><span>摘要模型</span><span id="summaryModelDetail">跟随主模型</span></div>
+              <div class="detail-row"><span>运行模式</span><span>本地工作区</span></div>
+              <div class="detail-row"><span>工作目录</span><span id="dirDetail" class="dir-detail" title="">—</span></div>
+              <div class="detail-row"><span>可用工具</span><span id="toolTotal">6 个</span></div>
+            </div>
+          </div>
+
+          <div class="gem-surface-card jobs-card-wrap">
+            <div class="section-head" id="jobsSectionHead">
+              <span class="section-title">后台长耗时任务</span>
+              <div class="model-panel-actions">
+                <span class="gateway-badge direct" id="jobsCountBadge">共 0</span>
+                <button class="icon-btn" id="refreshJobs" type="button" title="刷新后台任务状态" aria-label="刷新后台任务状态">
+                  <svg><use href="#refresh"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="jobs-empty-hint" id="jobsEmptyHint">当前没有运行中的后台长耗时任务。使用 <code>run_command</code> 的后台模式启动训练或构建后，可在此实时追踪日志或一键终止。</div>
+            <div class="jobs-list" id="jobsList" hidden></div>
           </div>
         </div>
+      </section>
+    </div>
+
+    <aside class="settings-popover" id="settingsPopover" role="dialog" aria-label="模型与工具设置" hidden>
+      <div class="popover-head">
+        <div class="popover-title-group">
+          <strong>模型与工作区配置</strong>
+          <span class="gateway-badge" id="gatewayBadge"><span class="dot"></span><span id="gatewayBadgeText">检测中</span></span>
+        </div>
+        <div class="popover-head-actions">
+          <button class="icon-btn" id="refreshModels" type="button" title="刷新 Magpie 模型列表" aria-label="刷新 Magpie 模型列表">
+            <svg><use href="#refresh"/></svg>
+          </button>
+          <button class="popover-close" id="closeSettingsBtn" type="button" aria-label="关闭设置">×</button>
+        </div>
+      </div>
+
+      <div class="popover-body" id="settingsPopoverBody">
         <div class="model-card">
           <label class="model-field">
             <span>主对话模型</span>
@@ -131,29 +243,16 @@
           <div class="model-hint" id="modelHint" hidden></div>
         </div>
 
-        <div class="section-title">任务环境</div>
-        <div class="detail-row"><span>主模型</span><span id="modelDetail">读取中…</span></div>
-        <div class="detail-row"><span>思考强度</span><span id="effortDetail">—</span></div>
-        <div class="detail-row"><span>摘要模型</span><span id="summaryModelDetail">跟随主模型</span></div>
-        <div class="detail-row"><span>运行模式</span><span>本地工作区</span></div>
-        <div class="detail-row"><span>工作目录</span><span id="dirDetail" class="dir-detail" title="">—</span></div>
-        <div class="detail-row"><span>可用工具</span><span id="toolTotal">4 个</span></div>
-
-        <div class="section-head" id="jobsSectionHead" hidden>
-          <span class="section-title">后台任务</span>
-          <div class="model-panel-actions">
-            <span class="gateway-badge" id="jobsCountBadge">0</span>
-            <button class="icon-btn" id="refreshJobs" type="button" title="刷新后台任务状态" aria-label="刷新后台任务状态"><svg><use href="#refresh"/></svg></button>
-          </div>
+        <div class="popover-tools-sec" id="popoverToolsSection">
+          <div class="section-title">内置工具列表</div>
+          <div id="toolList"></div>
         </div>
-        <div class="jobs-list" id="jobsList" hidden></div>
 
-        <div class="section-title">工具列表</div>
-        <div id="toolList"></div>
-
-        <div class="note" id="securityNote"><svg class="note-icon"><use href="#shield"/></svg>文件读写与命令执行限制在当前工作目录内；服务默认只监听 127.0.0.1。</div>
-      </aside>
-    </div>
+        <div class="note" id="securityNote">
+          <svg class="note-icon"><use href="#shield"/></svg>文件读写与命令执行限制在当前工作目录内；服务默认只监听 127.0.0.1。
+        </div>
+      </div>
+    </aside>
   </main>
 </div>
 

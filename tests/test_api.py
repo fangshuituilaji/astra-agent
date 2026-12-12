@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import re
 import tempfile
 import threading
 import time
@@ -143,6 +144,33 @@ class ApiTestCase(unittest.TestCase):
             self.assertIn('inputEl.addEventListener("focus", clearDocumentSelection)', js)
             self.assertRegex(css, r"\.composer-wrap\s*\{[^}]*user-select:\s*none")
             self.assertRegex(css, r"\.composer textarea\s*\{[^}]*user-select:\s*text")
+
+    def test_gemini_layout_controls_are_present(self):
+        """校验 Gemini 风格极简双栏布局的关键控件、视图切换与设置浮层均存在。"""
+        with self.make_client(ScriptedModel()) as client:
+            html = client.get("/").text
+            css = client.get("/static/styles.css").text
+            js = client.get("/static/app.js").text
+            for element_id in (
+                'id="collapseSidebar"',
+                'id="expandSidebar"',
+                'id="viewTabChat"',
+                'id="viewTabTasks"',
+                'id="tasksView"',
+                'id="settingsPopover"',
+                'id="openSettingsBtn"',
+                'id="openToolsBtn"',
+                'id="sidebarGatewayBtn"',
+                'id="topTasksBtn"',
+            ):
+                self.assertIn(element_id, html)
+            for selector in (".hero-mode", ".view-switch", ".settings-popover", ".tasks-view"):
+                self.assertIn(selector, css)
+            for hook in ("setActiveView", "setSidebarCollapsed", "setSettingsOpen", "syncHeroMode"):
+                self.assertIn(hook, js)
+            # 确认 HTML 中不存在重复 id（如 SVG symbol 与按钮 id 冲突导致点击失效）
+            ids = re.findall(r'\bid="([^"]+)"', html)
+            self.assertEqual(len(ids), len(set(ids)), f"发现重复 HTML id: {[i for i in ids if ids.count(i) > 1]}")
 
     def test_submit_task_completes_with_tool_loop(self):
         model = ScriptedModel(
