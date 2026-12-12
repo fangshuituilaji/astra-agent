@@ -5,12 +5,13 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 PROMPT_MAX_LENGTH = 20_000
 WORKSPACE_MAX_LENGTH = 1_000
 SESSION_TITLE_MAX_LENGTH = 60
+MAX_TASK_ATTACHMENTS = 6
 
 
 class TaskState(str, Enum):
@@ -26,16 +27,14 @@ class TaskState(str, Enum):
 
 
 class TaskCreateRequest(BaseModel):
-    prompt: str = Field(min_length=1, max_length=PROMPT_MAX_LENGTH)
+    prompt: str = Field(default="", max_length=PROMPT_MAX_LENGTH)
     workspace: str = Field(min_length=1, max_length=WORKSPACE_MAX_LENGTH)
+    attachments: list[str] = Field(default_factory=list, max_length=MAX_TASK_ATTACHMENTS)
 
     @field_validator("prompt")
     @classmethod
-    def prompt_must_not_be_blank(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("任务内容不能为空。")
-        return cleaned
+    def strip_prompt(cls, value: str) -> str:
+        return value.strip()
 
     @field_validator("workspace")
     @classmethod
@@ -44,6 +43,22 @@ class TaskCreateRequest(BaseModel):
         if not cleaned:
             raise ValueError("工作目录不能为空。")
         return cleaned
+
+    @field_validator("attachments")
+    @classmethod
+    def clean_attachments(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for item in value:
+            text = str(item or "").strip()
+            if text and text not in cleaned:
+                cleaned.append(text)
+        return cleaned
+
+    @model_validator(mode="after")
+    def require_prompt_or_attachments(self) -> "TaskCreateRequest":
+        if not self.prompt and not self.attachments:
+            raise ValueError("任务内容不能为空。")
+        return self
 
 
 class SessionRenameRequest(BaseModel):

@@ -1,6 +1,6 @@
 # MyAgent 技术文档
 
-> 当前基线版本：`v0.3.1`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
+> 当前基线版本：`v0.4.0`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
 >
 > 写作约定：本文件是 MyAgent 的唯一详尽技术参考，完整记录系统架构、数据格式、协议约定、安全边界与构建机制。已落地实现的内容使用正常字重；后续版本新增或计划变更的技术设计使用**粗体**标注，并与版本控制文档中的对应版本条目相呼应；版本发布后转为正常字重。
 
@@ -48,17 +48,19 @@ pywebview 原生窗口（WebView2） / 本地浏览器
   ▼
 FastAPI（app/main.py）
   ├─ NoCacheStaticFiles + 首页内容哈希注入（/static/*）
-  ├─ REST 路由（/api/state、/api/models、/api/models/selection、/api/tasks、/api/sessions/*）
+  ├─ REST 路由（/api/state、/api/models、/api/models/selection、/api/attachments/*、/api/jobs/*、/api/tasks、/api/sessions/*）
   ├─ ModelManager（app/model_manager.py + app/magpie.py → ~/.config/magpie/gateway.json & ~/.myagent/config.json）
+  ├─ AttachmentStore（app/attachments.py → ~/.myagent/attachments/，魔数校验、宽高解析与按需 Data URI 展开）
+  ├─ BackgroundJobManager（app/background_jobs.py → ~/.myagent/jobs/，跨轮次长耗时进程与落盘日志管理）
   ├─ TaskManager（app/tasks.py）
   │    ├─ SessionStore（app/sessions.py → ~/.myagent/sessions/*.json）
-  │    └─ TaskRecord（事件队列、停止信号、子进程句柄）
+  │    └─ TaskRecord（事件队列、停止信号、子进程句柄、图片附件元数据）
   └─ AgentRunner（app/agent.py）
        ├─ OpenAICompatClient / DeepSeekClient（app/model.py：主模型流式正文与思考 / 独立摘要与标题模型）
        ├─ ThinkingTracker（app/thinking.py：累积、标点分段、并发摘要与降级）
        └─ ToolRegistry（app/tools/registry.py）
-            ├─ 文件工具（app/tools/files.py：read_file / write_file / list_files）
-            └─ 命令工具（app/tools/commands.py：run_command 超时与进程树终止）
+            ├─ 文件工具（app/tools/files.py：read_file（文本+图片）/ write_file / list_files）
+            └─ 命令工具（app/tools/commands.py：run_command 前台+后台 / command_status / stop_command）
 ```
 
 各层职责边界：
@@ -76,9 +78,11 @@ FastAPI（app/main.py）
 ```text
 myagent/
 ├─ app/
-│  ├─ __init__.py             # 版本号 __version__（当前 0.3.1）
-│  ├─ main.py                 # FastAPI 入口、防缓存静态服务、HTTP API 与 SSE
+│  ├─ __init__.py             # 版本号 __version__（当前 0.4.0）
+│  ├─ main.py                 # FastAPI 入口、防缓存静态服务、HTTP API（含附件与后台任务）与 SSE
 │  ├─ config.py               # 环境变量、~/.myagent 路径分层、原子 config.json 读写与旧配置迁移
+│  ├─ attachments.py          # 图片魔数校验、宽高解析、~/.myagent/attachments 持久化与 Data URI 展开
+│  ├─ background_jobs.py      # 后台长耗时命令进程管理、~/.myagent/jobs 落盘日志与进程树终止
 │  ├─ magpie.py               # 本地 Magpie 网关自动发现（gateway.json）与 /v1/models 目录拉取
 │  ├─ model_manager.py        # 多模型目录统一管理、主/摘要模型选择校验与持久化
 │  ├─ desktop.py              # 桌面启动器、后台 Uvicorn 服务与 pywebview 原生窗口
@@ -121,6 +125,7 @@ myagent/
 │  ├─ test_api.py
 │  ├─ test_markdown.py
 │  ├─ test_models.py
+│  ├─ test_multimodal_jobs.py
 │  ├─ test_sessions.py
 │  ├─ test_desktop.py
 │  ├─ test_installer.py
@@ -256,12 +261,20 @@ myagent/
 
 | 工具 | 参数 | 返回核心数据 | 安全与上限约束 |
 |---|---|---|---|
-| `read_file` | `path` | 文本内容、编码、截断标志 | 真实路径校验位于工作目录内；禁止读目录；读取字节上限截断 |
+| `read_file` | `path` | 文本返回内容/编码/截断标志；图片返回 `kind="image"`、宽高、`mime_type`、`attachment_id` 与预览 `url` | 真实路径校验位于工作目录内；禁止读目录；文本 256 KB 截断；图片魔数校验（PNG/JPEG/WEBP/GIF/BMP）且上限 10 MB |
 | `write_file` | `path`、`content` | 写入路径、字节数 | 真实路径及父目录创建不得越出工作目录；单次写入长度上限 |
 | `list_files` | `path` | 条目列表（区分文件/目录/符号链接）、总数、截断标志 | 真实路径校验位于工作目录内；返回条目数上限 |
-| `run_command` | `command`、`timeout_seconds` | 退出码、stdout、stderr、超时与截断标志 | 工作目录固定为当前工作区；`stdin=DEVNULL` 禁交互；独立超时与进程树终止；输出字节上限 |
+| `run_command` | `command`、`timeout_seconds`、`background`、`initial_wait_seconds` | 前台返回退出码/stdout/stderr；`background=true` 立即返回 `job_id`、PID、状态、初始日志与落盘日志路径 | 工作目录固定为当前工作区；`stdin=DEVNULL` 禁交互；Windows 统一 `CREATE_NO_WINDOW`；后台模式不受单轮超时限制（并发上限 16） |
+| `command_status` | `job_id`（可选）、`tail_lines`、`offset`、`wait_seconds` | 单个后台任务状态、耗时、退出码、尾部或按字节偏移增量日志；不传 `job_id` 时返回全部后台任务列表 | 日志落盘于 `~/.myagent/jobs/<job_id>.log`，单次读取上限 64 KB；等待时间上限 30 秒 |
+| `stop_command` | `job_id` | 终止后的任务状态与末尾日志 | Windows 调用 `taskkill /F /T /PID`（带 `CREATE_NO_WINDOW`）终止完整进程树；服务关闭时自动清理所有运行中后台进程 |
 
-### 8.2 任务状态机与停止控制
+### 8.2 多模态图片上下文协议（`app/attachments.py`、`app/agent.py`）
+
+- 图片上传（`POST /api/attachments`）与 `read_file` 读取到的图片均以原始文件落盘至 `%USERPROFILE%\.myagent\attachments\<id>.<ext>`（附 `<id>.meta.json`），会话 JSON 仅记录轻量附件元数据（`id`、`filename`、`mime_type`、`size_bytes`、`width`、`height`、`url`），避免原始 Base64 撑大历史会话文件。
+- `AgentRunner._chat_messages()` 在发往模型前按需将携带 `attachments` 的消息动态展开为标准 OpenAI 多模态 `content: [{"type": "text", ...}, {"type": "image_url", "image_url": {"url": "data:<mime>;base64,..."}}]`。
+- 当 `read_file` 读取到图片时，`role="tool"` 保持纯文本 JSON 结构（兼容所有 OpenAI 兼容厂商），紧随其后由 `AgentRunner` 追加一条轻量多模态 `role="user"` 消息向模型递交图片视觉内容。
+
+### 8.3 任务状态机与停止控制
 
 ```text
 pending → running → completed
@@ -283,7 +296,12 @@ pending → running → completed
 | `GET` | `/api/state` | 获取当前激活会话、任务快照、版本、当前主/摘要模型与 Magpie 状态、工具列表、所有会话摘要与工作目录分组 |
 | `GET` | `/api/models` | 获取可用模型目录（Magpie + 直连回退）、Magpie 连接状态与当前模型选择；传 `?refresh=1` 强制重新探测 Magpie `/v1/models` |
 | `PATCH` | `/api/models/selection` | 热切换主对话模型、思考强度（`reasoning_effort`）与思考摘要模型（支持 `follow` / `custom`）并持久化至 `config.json`（含 `model_efforts`）；任务运行中返回 `409`，模型或 effort 不支持返回 `422` |
-| `POST` | `/api/tasks` | 提交任务并启动执行（`202`），返回 `task_id`、`status`、`session`；任务运行中返回 `409`，配置缺失返回 `503` |
+| `POST` | `/api/attachments` | 上传图片（支持原始二进制 `image/*` 或 JSON Base64，上限 10 MB，魔数校验），返回附件元数据与预览 `url` |
+| `GET` | `/api/attachments/{attachment_id}` | 返回已持久化图片文件（带 `Cache-Control: private, max-age=3600`），供输入区/消息气泡/工具卡片预览与灯箱展示 |
+| `GET` | `/api/jobs` | 列出所有后台长时间命令状态、耗时、PID 与退出码 |
+| `GET` | `/api/jobs/{job_id}/log` | 获取指定后台任务的最新日志尾部或按 `offset` 增量读取 |
+| `POST` | `/api/jobs/{job_id}/stop` | 从工作台一键终止指定后台任务及其子进程树 |
+| `POST` | `/api/tasks` | 提交任务（支持 `prompt` 与 `attachments` 列表，允许纯图或图文混发）并启动执行（`202`）；任务运行中返回 `409`，配置缺失返回 `503` |
 | `GET` | `/api/tasks/{task_id}/events` | 订阅任务 SSE 事件流，支持 `Last-Event-ID` 断点续传与 15 秒心跳 |
 | `POST` | `/api/tasks/{task_id}/stop` | 幂等请求停止当前任务并终止子进程 |
 | `POST` | `/api/session/new` | 进入新的空白草稿会话（已有历史保留在磁盘）；运行中返回 `409` |
@@ -377,6 +395,8 @@ pending → running → completed
 | `%USERPROFILE%\.myagent\.env` | 模型与运行配置 |
 | `%USERPROFILE%\.myagent\config.json` | 桌面端记住的工作目录 |
 | `%USERPROFILE%\.myagent\sessions\<id>.json` | 持久化会话文件 |
+| `%USERPROFILE%\.myagent\attachments\` | 上传与 `read_file` 读取的图片附件及元数据 |
+| `%USERPROFILE%\.myagent\jobs\` | 后台长时间命令落盘日志文件（`<job_id>.log`） |
 | `%USERPROFILE%\.myagent\logs\myagent.log` | 桌面模式运行日志 |
 | `%USERPROFILE%\.myagent\webview\` | WebView2 持久化会话存储 |
 

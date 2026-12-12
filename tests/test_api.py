@@ -97,7 +97,7 @@ class ApiTestCase(unittest.TestCase):
             self.assertEqual(state.status_code, 200)
             payload = state.json()
             self.assertEqual(payload["model"], "deepseek-chat")
-            self.assertEqual(len(payload["tools"]), 4)
+            self.assertEqual(len(payload["tools"]), 6)
             self.assertEqual(payload["session"]["transcript"], [])
             self.assertIsNone(payload["task"])
             self.assertNotIn("test-secret-key-value", state.text)

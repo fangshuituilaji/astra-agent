@@ -117,7 +117,14 @@ class AgentTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIn(self.workspace, model.calls[0]["messages"][0]["content"])
         self.assertEqual(
             [tool["function"]["name"] for tool in model.calls[0]["tools"]],
-            ["read_file", "write_file", "list_files", "run_command"],
+            [
+                "read_file",
+                "write_file",
+                "list_files",
+                "run_command",
+                "command_status",
+                "stop_command",
+            ],
         )
         event_types = [event.type for event in task.events]
         self.assertIn("task.state", event_types)

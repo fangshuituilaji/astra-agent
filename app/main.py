@@ -1,28 +1,38 @@
-"""FastAPI 入口、路由、SSE 与静态页面。"""
+"""FastAPI 入口、路由、SSE、附件上传预览、后台任务管理与静态页面。"""
 
 from __future__ import annotations
 
 import asyncio
+import base64
 from contextlib import asynccontextmanager
 import hashlib
 import logging
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import __version__
 from app.agent import AgentRunner
+from app.attachments import (
+    MAX_IMAGE_BYTES,
+    AttachmentError,
+    AttachmentStore,
+)
+from app.background_jobs import BackgroundJobManager
 from app.config import (
     PROJECT_ROOT,
     RESOURCE_ROOT,
     Settings,
     load_settings,
+    user_attachments_dir,
     user_config_file,
     user_home_dir,
+    user_jobs_dir,
     user_sessions_dir,
 )
 from app.model import ModelClient, ModelError
@@ -50,6 +60,7 @@ logger = logging.getLogger("myagent.api")
 STATIC_DIR = RESOURCE_ROOT / "static"
 VERSIONED_STATIC_ASSETS = ("styles.css", "markdown.js", "app.js")
 MAX_REQUEST_BYTES = 2 * 1024 * 1024
+MAX_ATTACHMENT_REQUEST_BYTES = int(MAX_IMAGE_BYTES * 1.4) + 64 * 1024
 SSE_HEARTBEAT_SECONDS = 15.0
 
 
@@ -93,6 +104,8 @@ def create_app(
     sessions_dir: str | Path | None = None,
     config_file: str | Path | None = None,
     model_manager: ModelManager | None = None,
+    attachments_dir: str | Path | None = None,
+    jobs_dir: str | Path | None = None,
 ) -> FastAPI:
     resolved_settings = settings or load_settings()
     tool_registry = registry or build_default_registry()
@@ -115,6 +128,18 @@ def create_app(
         settings=resolved_settings,
         config_file=resolved_config_file,
     )
+    resolved_attachments_dir = (
+        Path(attachments_dir).resolve()
+        if attachments_dir is not None
+        else user_attachments_dir()
+    )
+    resolved_jobs_dir = (
+        Path(jobs_dir).resolve()
+        if jobs_dir is not None
+        else user_jobs_dir()
+    )
+    attachment_store = AttachmentStore(resolved_attachments_dir)
+    job_manager = BackgroundJobManager(resolved_jobs_dir)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> Any:
@@ -122,7 +147,10 @@ def create_app(
             await resolved_model_manager.refresh()
         if model is None and resolved_model_manager.config_error:
             logger.warning("模型配置缺失或网关未连接，任务提交将被拒绝。")
-        yield
+        try:
+            yield
+        finally:
+            await job_manager.stop_all()
 
     app = FastAPI(
         title="MyAgent",
@@ -137,6 +165,8 @@ def create_app(
     app.state.manager = task_manager
     app.state.model = model
     app.state.model_manager = resolved_model_manager
+    app.state.attachment_store = attachment_store
+    app.state.job_manager = job_manager
     app.state.default_workspace = workspace_default
     thinking_config = ThinkingConfig.from_settings(resolved_settings)
 
@@ -146,13 +176,18 @@ def create_app(
 
     @app.middleware("http")
     async def limit_request_body(request: Request, call_next: Any) -> Any:
+        limit = (
+            MAX_ATTACHMENT_REQUEST_BYTES
+            if request.url.path == "/api/attachments"
+            else MAX_REQUEST_BYTES
+        )
         content_length = request.headers.get("content-length")
         if content_length and content_length.isdigit():
-            if int(content_length) > MAX_REQUEST_BYTES:
+            if int(content_length) > limit:
                 return JSONResponse(
                     status_code=413,
                     content=_error_detail(
-                        f"请求体超过 {MAX_REQUEST_BYTES // 1024} KB 上限。"
+                        f"请求体超过 {limit // 1024} KB 上限。"
                     ),
                 )
         return await call_next(request)
@@ -204,6 +239,7 @@ def create_app(
                 "version": __version__,
                 **models_info,
                 "tools": tool_registry.describe(),
+                "jobs": job_manager.list_jobs(),
                 "default_workspace": str(app.state.default_workspace),
                 "user_home": str(user_home_dir()),
             }
@@ -241,6 +277,86 @@ def create_app(
         except ValueError as exc:
             return JSONResponse(status_code=422, content=_error_detail(str(exc)))
         return resolved_model_manager.models_payload()
+
+    @app.post("/api/attachments", status_code=201)
+    async def upload_attachment(request: Request) -> Any:
+        content_type = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+        raw_filename = unquote(request.headers.get("x-filename") or "")
+        body = await request.body()
+        if len(body) > MAX_ATTACHMENT_REQUEST_BYTES:
+            return JSONResponse(
+                status_code=413,
+                content=_error_detail(
+                    f"单张图片不能超过 {MAX_IMAGE_BYTES // (1024 * 1024)} MB。"
+                ),
+            )
+
+        if content_type == "application/json":
+            try:
+                payload = await request.json()
+            except ValueError:
+                return JSONResponse(status_code=400, content=_error_detail("无效的 JSON 请求体。"))
+            if not isinstance(payload, dict):
+                return JSONResponse(status_code=400, content=_error_detail("无效的图片上传参数。"))
+            raw_filename = str(payload.get("filename") or raw_filename)
+            b64 = str(payload.get("data_base64") or "")
+            if "," in b64 and b64.startswith("data:"):
+                b64 = b64.split(",", 1)[1]
+            try:
+                data = base64.b64decode(b64, validate=True)
+            except (ValueError, TypeError):
+                return JSONResponse(status_code=400, content=_error_detail("图片 Base64 数据无效。"))
+        else:
+            data = body
+
+        try:
+            info = attachment_store.save_bytes(data, filename=raw_filename or None)
+        except AttachmentError as exc:
+            status_code = 413 if exc.code == "image_too_large" else 400
+            return JSONResponse(status_code=status_code, content=_error_detail(exc.message))
+        return info.to_dict()
+
+    @app.get("/api/attachments/{attachment_id}")
+    async def get_attachment(attachment_id: str) -> Any:
+        found = attachment_store.get_file(attachment_id)
+        if found is None:
+            return JSONResponse(status_code=404, content=_error_detail("图片附件不存在。"))
+        blob_path, info = found
+        return FileResponse(
+            path=blob_path,
+            media_type=info.mime_type,
+            headers={"Cache-Control": "private, max-age=3600"},
+        )
+
+    @app.get("/api/jobs")
+    async def list_jobs() -> dict[str, Any]:
+        return {"jobs": job_manager.list_jobs()}
+
+    @app.get("/api/jobs/{job_id}/log")
+    async def get_job_log(
+        job_id: str,
+        tail_lines: int = Query(default=120, ge=1, le=1000),
+        offset: int | None = Query(default=None, ge=0),
+    ) -> Any:
+        job = job_manager.get(job_id)
+        if job is None:
+            return JSONResponse(status_code=404, content=_error_detail(f"后台任务不存在：{job_id}"))
+        log_info = job_manager.read_log(job_id, tail_lines=tail_lines, offset=offset)
+        return {
+            "job": job.snapshot(),
+            **log_info,
+        }
+
+    @app.post("/api/jobs/{job_id}/stop")
+    async def stop_job(job_id: str) -> Any:
+        try:
+            job = await job_manager.stop(job_id)
+        except KeyError as exc:
+            return JSONResponse(status_code=404, content=_error_detail(str(exc)))
+        return {
+            "job": job.snapshot(),
+            "jobs": job_manager.list_jobs(),
+        }
 
     @app.get("/api/sessions")
     async def list_sessions() -> dict[str, Any]:
@@ -298,8 +414,21 @@ def create_app(
                 status_code=400,
                 content=_error_detail(exc.message),
             )
+
+        resolved_attachments: list[dict[str, Any]] = []
+        for att_id in payload.attachments:
+            info = attachment_store.get_meta(att_id)
+            if info is None:
+                return JSONResponse(
+                    status_code=400,
+                    content=_error_detail(f"图片附件不存在或已失效：{att_id}"),
+                )
+            resolved_attachments.append(info.to_dict())
+
         try:
-            task = task_manager.create_task(payload.prompt, workspace)
+            task = task_manager.create_task(
+                payload.prompt, workspace, attachments=resolved_attachments
+            )
         except TaskConflictError as exc:
             return JSONResponse(
                 status_code=409,
@@ -313,12 +442,15 @@ def create_app(
             registry=tool_registry,
             thinking_config=thinking_config,
             on_auto_title=task_manager.apply_auto_title,
+            job_manager=job_manager,
+            attachment_store=attachment_store,
         )
         task_manager.start_runner(task, runner.run())
         return {
             "task_id": task.id,
             "status": task.state.value,
             "session": task_manager.session.summary(),
+            "attachments": resolved_attachments,
         }
 
     @app.get("/api/tasks/{task_id}/events")

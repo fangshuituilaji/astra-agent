@@ -8,7 +8,9 @@
 - 独立主对话模型、按模型思考强度（Thinking effort）与思考摘要模型切换：输入区提供级联 Model / Thinking effort 弹出菜单，右侧面板同步提供思考强度与摘要模型设置（支持 `none` / `low` / `medium` / `high` / `xhigh` / `max` 按模型动态展示），选择与按模型 effort 偏好持久化至 `%USERPROFILE%\.myagent\config.json` 重启自动恢复。
 - AI 正文流式实时输出与离线安全 Markdown 渲染：逐块推送正文增量并按帧渲染排版，中途停止自动保留已输出内容。
 - Agent 主循环：模型回复 → 工具调用 → 本地执行 → 结果回传模型 → 流式最终回复。
-- 四个内置工具：`read_file`、`write_file`、`list_files`、`run_command`。
+- 六个内置工具：`read_file`（支持文本与图片）、`write_file`、`list_files`、`run_command`（支持前台执行与 `background=true` 后台长时间命令）、`command_status`、`stop_command`。
+- 会话框发图与多模态预览：支持上传、粘贴截图（`Ctrl+V`）与拖拽图片，待发队列、用户气泡与 `read_file` 图片卡片均支持缩略图及全屏灯箱预览。
+- 后台长时间任务管理：模型训练等长命令可跨对话后台运行，日志落盘至 `%USERPROFILE%\.myagent\jobs\`，右侧面板支持实时查日志与一键停止。
 - 思考过程展示：流式接收 `reasoning_content`，按 600 字分段调用所选摘要模型生成 40 字内摘要并逐段拼接展示；不足 100 字的短思考直接展示原文，长思考点开可查看完整原文。
 - 本地 Web 工作台：工作目录、按工作目录分类的持久化历史会话、自动/手动会话标题、模型配置与刷新、流式 Markdown 渲染、思考行、工具卡片、状态、耗时、停止与新建任务。
 - 会话持久化与自动标题：所有会话独立保存至 `%USERPROFILE%\.myagent\sessions\`，重启后完整恢复记忆；新会话首条输入并行调用所选摘要模型自动生成简短标题，用户可随时修改标题。
@@ -183,6 +185,8 @@ MYAGENT_PORT=8123 \
 app/
   main.py            FastAPI 入口、HTTP API、SSE、静态页面
   config.py          环境变量、路径分层、config.json 原子读写与运行配置
+  attachments.py     图片附件魔数校验、持久化与多模态 Data URI 展开
+  background_jobs.py 后台长时间命令进程与日志管理
   magpie.py          本地 Magpie 网关自动发现与 /v1/models 目录拉取
   model_manager.py   多模型目录管理、主/摘要模型选择与持久化
   desktop.py         桌面启动器、后台服务与原生窗口

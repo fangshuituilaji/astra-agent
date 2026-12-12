@@ -40,9 +40,55 @@ class RunCommandArgs(BaseModel):
         ge=0.1,
         le=MAX_TIMEOUT_SECONDS,
         description=(
-            f"命令超时时间（秒），默认 {DEFAULT_TIMEOUT_SECONDS:g}，"
-            f"最大 {MAX_TIMEOUT_SECONDS:g}；超时后进程会被终止。"
+            f"前台模式命令超时时间（秒），默认 {DEFAULT_TIMEOUT_SECONDS:g}，"
+            f"最大 {MAX_TIMEOUT_SECONDS:g}；超时后进程会被终止。后台模式下忽略。"
         ),
+    )
+    background: bool = Field(
+        default=False,
+        description=(
+            "是否以后台模式启动长时间运行的命令（例如模型训练、长编译、持续构建等）。"
+            "设为 true 时立即在后台启动并返回 job_id，不受单轮超时限制，随后可用 command_status 查看日志、stop_command 终止。"
+        ),
+    )
+    initial_wait_seconds: float = Field(
+        default=1.0,
+        ge=0.0,
+        le=10.0,
+        description="仅 background=true 时生效：启动后短暂等待秒数（默认 1 秒），用于捕获启动报错或初始输出。",
+    )
+
+
+class CommandStatusArgs(BaseModel):
+    job_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description="后台任务 job_id；不传则返回当前所有后台任务摘要列表。",
+    )
+    tail_lines: int = Field(
+        default=80,
+        ge=1,
+        le=1000,
+        description="读取日志末尾行数（未传 offset 时生效），默认 80 行。",
+    )
+    offset: int | None = Field(
+        default=None,
+        ge=0,
+        description="按字节偏移增量读取日志（传入上次返回的 next_offset 可持续追踪训练日志）。",
+    )
+    wait_seconds: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=30.0,
+        description="可选：若任务仍在运行，最多等待多少秒看其是否结束或产生更多日志（0-30 秒）。",
+    )
+
+
+class StopCommandArgs(BaseModel):
+    job_id: str = Field(
+        min_length=1,
+        max_length=64,
+        description="要终止的后台任务 job_id。",
     )
 
 
@@ -120,6 +166,37 @@ async def run_command(params: RunCommandArgs, ctx: ToolContext) -> dict:
     if not command:
         raise ToolError("invalid_arguments", "命令不能为空。")
     root = resolve_workspace(ctx.workspace)
+
+    if params.background:
+        if ctx.job_manager is None:
+            raise ToolError(
+                "background_unavailable",
+                "当前环境未启用后台任务管理器，无法后台启动命令。",
+                {"command": command},
+            )
+        try:
+            job = await ctx.job_manager.start(
+                command=command,
+                workspace=root,
+                initial_wait=params.initial_wait_seconds,
+            )
+        except RuntimeError as exc:
+            raise ToolError("background_limit", str(exc), {"command": command}) from exc
+        except OSError as exc:
+            raise ToolError(
+                "command_start_failed",
+                f"后台命令启动失败：{exc.strerror or type(exc).__name__}",
+                {"command": command},
+            ) from exc
+        log_info = ctx.job_manager.read_log(job.job_id, tail_lines=60)
+        return {
+            "background": True,
+            **job.snapshot(),
+            "workdir": root,
+            "output": log_info["output"],
+            "next_offset": log_info["next_offset"],
+            "truncated": log_info["truncated"],
+        }
 
     if os.name == "nt":
         program = ["cmd.exe", "/d", "/s", "/c", command]
@@ -205,15 +282,79 @@ async def run_command(params: RunCommandArgs, ctx: ToolContext) -> dict:
     return data
 
 
+async def command_status(params: CommandStatusArgs, ctx: ToolContext) -> dict:
+    if ctx.job_manager is None:
+        raise ToolError("background_unavailable", "当前环境未启用后台任务管理器。")
+    if not params.job_id:
+        jobs = ctx.job_manager.list_jobs()
+        return {"jobs": jobs, "total": len(jobs)}
+
+    job = await ctx.job_manager.wait(params.job_id, wait_seconds=params.wait_seconds)
+    if job is None:
+        raise ToolError(
+            "job_not_found",
+            f"后台任务不存在：{params.job_id}",
+            {"job_id": params.job_id},
+        )
+    log_info = ctx.job_manager.read_log(
+        job.job_id,
+        tail_lines=params.tail_lines,
+        offset=params.offset,
+    )
+    return {
+        **job.snapshot(),
+        "output": log_info["output"],
+        "next_offset": log_info["next_offset"],
+        "truncated": log_info["truncated"],
+    }
+
+
+async def stop_command(params: StopCommandArgs, ctx: ToolContext) -> dict:
+    if ctx.job_manager is None:
+        raise ToolError("background_unavailable", "当前环境未启用后台任务管理器。")
+    try:
+        job = await ctx.job_manager.stop(params.job_id)
+    except KeyError as exc:
+        raise ToolError(
+            "job_not_found",
+            f"后台任务不存在：{params.job_id}",
+            {"job_id": params.job_id},
+        ) from exc
+    log_info = ctx.job_manager.read_log(job.job_id, tail_lines=40)
+    return {
+        **job.snapshot(),
+        "output": log_info["output"],
+        "next_offset": log_info["next_offset"],
+    }
+
+
 RUN_COMMAND_SPEC = ToolSpec(
     name="run_command",
     description=(
         "在当前工作目录内执行非交互式 Shell 命令。Windows 使用 cmd.exe /c，"
-        "其他平台使用 /bin/sh -c。返回退出码、标准输出和标准错误；"
+        "其他平台使用 /bin/sh -c。前台模式返回退出码、标准输出和标准错误，"
         f"每条输出最多保留 {MAX_COMMAND_OUTPUT_BYTES} 字节，"
-        f"超时时间默认 {DEFAULT_TIMEOUT_SECONDS:g} 秒、最大 {MAX_TIMEOUT_SECONDS:g} 秒，"
-        "超时后进程会被终止。不要执行需要交互输入的命令。"
+        f"超时默认 {DEFAULT_TIMEOUT_SECONDS:g} 秒、最大 {MAX_TIMEOUT_SECONDS:g} 秒。"
+        "若需执行模型训练、长编译等长时间运行的指令，请设置 background=true 在后台启动并返回 job_id，"
+        "后续使用 command_status 查看状态与日志，使用 stop_command 终止。"
     ),
     args_model=RunCommandArgs,
     handler=run_command,
+)
+
+COMMAND_STATUS_SPEC = ToolSpec(
+    name="command_status",
+    description=(
+        "查看后台长时间命令的运行状态、耗时、退出码和最新日志输出；"
+        "不传 job_id 时列出全部后台任务，支持传 offset 增量追踪日志或 wait_seconds 短暂等待。"
+    ),
+    args_model=CommandStatusArgs,
+    handler=command_status,
+)
+
+STOP_COMMAND_SPEC = ToolSpec(
+    name="stop_command",
+    description="终止指定 job_id 的后台长时间命令及其子进程树。",
+    args_model=StopCommandArgs,
+    handler=stop_command,
 )

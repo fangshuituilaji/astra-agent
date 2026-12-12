@@ -296,6 +296,8 @@ def main(
         default_workspace=workspace,
         sessions_dir=resolved_paths.resolved_sessions_dir,
         config_file=resolved_paths.config_file,
+        attachments_dir=resolved_paths.data_dir / "attachments",
+        jobs_dir=resolved_paths.data_dir / "jobs",
     )
 
     port = pick_port(resolved_settings.host, resolved_settings.port)

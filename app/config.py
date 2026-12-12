@@ -58,6 +58,14 @@ def user_webview_dir(home: Path | None = None) -> Path:
     return (home or user_home_dir()) / "webview"
 
 
+def user_attachments_dir(home: Path | None = None) -> Path:
+    return (home or user_home_dir()) / "attachments"
+
+
+def user_jobs_dir(home: Path | None = None) -> Path:
+    return (home or user_home_dir()) / "jobs"
+
+
 def load_user_config(config_file: Path | None = None) -> dict[str, Any]:
     """读取 ~/.myagent/config.json；缺失或损坏时返回空字典。"""
     target = config_file or user_config_file()

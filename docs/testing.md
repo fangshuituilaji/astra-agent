@@ -17,15 +17,16 @@
 
 ## 2. 按功能划分的测试域、范围与验收标准
 
-### 2.1 文件与命令工具（安全边界）
+### 2.1 文件与命令工具（安全边界、读图与后台任务）
 
-- 对应代码：`app/tools/files.py`、`app/tools/commands.py`、`app/tools/registry.py`、`app/tools/base.py`
-- 聚焦测试：`tests.test_tools`
-- 浏览器验证：仅当修改工具输出格式或卡片状态时，使用假模型触发普通任务与“错误”/“写入”/“停止”场景
+- 对应代码：`app/tools/files.py`、`app/tools/commands.py`、`app/tools/registry.py`、`app/tools/base.py`、`app/attachments.py`、`app/background_jobs.py`
+- 聚焦测试：`tests.test_tools`、`tests.test_multimodal_jobs`
+- 浏览器验证：涉及工具输出、图片上传/预览或后台命令面板改动时，使用假模型验证“上传图片预览与发送 + 灯箱放大 + 刷新恢复”、“`read_file` 读图与卡片缩略图预览”、“后台训练命令启动 → 右侧面板运行态 → 实时日志弹窗 → 一键停止”闭环
 - 达成目标与通过标准：
-  - `read_file`、`write_file`、`list_files` 对 `..`、绝对路径、目录联接与符号链接逃逸 100% 拒绝并返回 `path_outside_workspace`。
+  - `read_file`、`write_file`、`list_files` 对 `..`、绝对路径、目录联接与符号链接逃逸 100% 拒绝并返回 `path_outside_workspace`；`read_file` 正确识别 PNG/JPEG/WEBP/GIF/BMP 图片（解析宽高、落盘附件并按多模态 `image_url` 回传模型），伪造图片扩展名或超 10 MB 返回结构化错误。
+  - `POST /api/attachments` 校验魔数与 10 MB 上限，会话 JSON 不存膨胀的原始 Base64；支持纯图片或图文混发。
   - 参数非法、文件不存在、目录当文件读、超长写入均返回结构化错误，不抛出未捕获异常。
-  - `run_command` 固定在工作目录非交互运行，Windows 下启动命令与 `taskkill` 均携带 `CREATE_NO_WINDOW` 后台静默不弹控制台窗口，超时必终止子进程树，超长输出标记截断，非零退出码返回失败。
+  - `run_command` 固定在工作目录非交互运行，Windows 下启动命令与 `taskkill` 均携带 `CREATE_NO_WINDOW` 后台静默不弹控制台窗口，前台超时必终止子进程树；`background=true` 后台命令在对话结束后持续存活、日志落盘可经 `command_status` / `/api/jobs/{id}/log` 追踪并可经 `stop_command` / `/api/jobs/{id}/stop` 终止进程树。
 
 ### 2.2 Agent 主循环与思考分段摘要（含 Magpie 多模型与流式输出）
 

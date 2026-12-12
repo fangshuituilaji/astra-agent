@@ -116,15 +116,21 @@ class Session:
         self.created_at = now
         self.updated_at = now
 
-    def record_user(self, task_id: str, content: str) -> None:
-        self.transcript.append(
-            {
-                "kind": "user",
-                "task_id": task_id,
-                "content": content,
-                "timestamp": utc_now_iso(),
-            }
-        )
+    def record_user(
+        self,
+        task_id: str,
+        content: str,
+        attachments: list[dict[str, Any]] | None = None,
+    ) -> None:
+        record: dict[str, Any] = {
+            "kind": "user",
+            "task_id": task_id,
+            "content": content,
+            "timestamp": utc_now_iso(),
+        }
+        if attachments:
+            record["attachments"] = copy.deepcopy(attachments)
+        self.transcript.append(record)
         self.save()
 
     def record_assistant(self, task_id: str, content: str) -> None:
@@ -291,6 +297,7 @@ class TaskRecord:
 
     prompt: str
     workspace: str
+    attachments: list[dict[str, Any]] = field(default_factory=list)
     session_id: str = ""
     is_first_turn: bool = False
     id: str = field(default_factory=lambda: uuid4().hex)
@@ -354,6 +361,7 @@ class TaskRecord:
             "task_id": self.id,
             "session_id": self.session_id,
             "prompt": self.prompt,
+            "attachments": copy.deepcopy(self.attachments),
             "workspace": self.workspace,
             "status": self.state.value,
             "created_at": self.created_at,
@@ -411,23 +419,35 @@ class TaskManager:
         task = self.current_task
         return task is not None and task.state in (TaskState.PENDING, TaskState.RUNNING)
 
-    def create_task(self, prompt: str, workspace: str) -> TaskRecord:
+    def create_task(
+        self,
+        prompt: str,
+        workspace: str,
+        attachments: list[dict[str, Any]] | None = None,
+    ) -> TaskRecord:
         if self.is_running:
             raise TaskConflictError("已有任务正在运行，请先停止或等待任务结束。")
+        att_list = copy.deepcopy(list(attachments or []))
         is_first_turn = not self.session.has_content
         self.session.workspace = workspace
         if is_first_turn and self.session.title_source == "draft":
-            self.session.title = fallback_session_title(prompt)
+            title_seed = prompt or (
+                f"查看图片 {att_list[0].get('filename') or ''}".strip()
+                if att_list
+                else "新会话"
+            )
+            self.session.title = fallback_session_title(title_seed)
             self.session.title_source = "pending"
         task = TaskRecord(
             prompt=prompt,
             workspace=workspace,
+            attachments=att_list,
             session_id=self.session.id,
             is_first_turn=is_first_turn,
         )
         self.current_task = task
         self.workspace = workspace
-        self.session.record_user(task.id, prompt)
+        self.session.record_user(task.id, prompt, attachments=att_list or None)
         return task
 
     def get_task(self, task_id: str) -> TaskRecord:

@@ -244,11 +244,22 @@ class Handler(BaseHTTPRequestHandler):
             self.write_json(title_response(self.last_user_text(messages)))
             return
 
-        prompts = [
-            str(message.get("content") or "")
-            for message in messages
-            if message.get("role") == "user"
-        ]
+        prompts = []
+        image_count = 0
+        for message in messages:
+            if message.get("role") != "user":
+                continue
+            raw_content = message.get("content")
+            if isinstance(raw_content, list):
+                text_parts = []
+                for part in raw_content:
+                    if isinstance(part, dict) and part.get("type") == "text":
+                        text_parts.append(str(part.get("text") or ""))
+                    elif isinstance(part, dict) and part.get("type") == "image_url":
+                        image_count += 1
+                prompts.append("\n".join(text_parts))
+            else:
+                prompts.append(str(raw_content or ""))
         prompt = prompts[-1] if prompts else ""
         last_user_index = max(
             (
@@ -263,8 +274,11 @@ class Handler(BaseHTTPRequestHandler):
             for message in messages[last_user_index + 1:]
             if message.get("role") == "tool"
         )
+        total_tools = sum(1 for message in messages if message.get("role") == "tool")
 
-        reasoning, payload = self.pick_response(prompt, tool_count, prompts, req_model)
+        reasoning, payload = self.pick_response(
+            prompt, tool_count, prompts, req_model, image_count, total_tools
+        )
         if body.get("stream"):
             slow_stream = "流式" in prompt
             self.write_stream(reasoning, payload, slow_stream=slow_stream)
@@ -279,8 +293,41 @@ class Handler(BaseHTTPRequestHandler):
         tool_count: int,
         all_prompts: list[str] | None = None,
         req_model: str = MODEL_NAME,
+        image_count: int = 0,
+        total_tools: int = 0,
     ) -> tuple[str, dict]:
         history_text = "\n".join(all_prompts or [prompt])
+        if "后台" in prompt:
+            if tool_count == 0:
+                py = sys.executable
+                cmd = (
+                    f'"{py}" -u -c "import time; '
+                    "[print(f'Epoch {i}/20 loss={1.0/(i+1):.4f}', flush=True) "
+                    'or time.sleep(1.5) for i in range(1, 21)]"'
+                )
+                return SHORT_REASONING, tool_response(
+                    "run_command",
+                    {"command": cmd, "background": True, "initial_wait_seconds": 1.0},
+                )
+            return SHORT_REASONING, text_response(
+                "已在后台启动训练脚本，你可以在右侧「后台任务」面板实时查看日志或随时停止。"
+            )
+        if "读图" in prompt or "读取图片" in prompt:
+            if total_tools == 0:
+                return SHORT_REASONING, tool_response(
+                    "read_file", {"path": "sample.png"}
+                )
+            return SHORT_REASONING, text_response(
+                f"已通过 `read_file` 读取工作目录图片，并成功收到 {image_count} 张多模态图片输入。"
+            )
+        if "刚通过 read_file 读取的图片" in prompt:
+            return SHORT_REASONING, text_response(
+                f"已通过 `read_file` 读取工作目录图片，并成功收到 {image_count} 张多模态图片输入。"
+            )
+        if image_count > 0 and ("图片" in prompt or "这张图" in prompt or "附带的图片" in prompt):
+            return SHORT_REASONING, text_response(
+                f"已收到你发送的 {image_count} 张图片，可以正常预览与多模态解析。"
+            )
         if "流式" in prompt:
             return (
                 LONG_REASONING_SENTENCE * 10,

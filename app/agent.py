@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import inspect
 import json
 import logging
-from typing import Any, Awaitable, Callable, TypeVar
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, TypeVar
 from uuid import uuid4
 
 from app.model import ModelClient, ModelError
@@ -15,6 +16,10 @@ from app.tasks import Session, TaskRecord
 from app.thinking import ThinkingConfig, ThinkingTracker
 from app.tools.base import ToolContext
 from app.tools.registry import ToolRegistry
+
+if TYPE_CHECKING:
+    from app.attachments import AttachmentStore
+    from app.background_jobs import BackgroundJobManager
 
 
 logger = logging.getLogger("myagent.agent")
@@ -33,9 +38,10 @@ def build_system_prompt(workspace: str) -> str:
         "你是 MyAgent，一个在用户本地工作目录中执行任务的个人 Agent。\n"
         f"当前工作目录：{workspace}\n\n"
         "工作规则：\n"
-        "1. 使用提供的工具读取文件、写入文件、列出目录或执行命令，不要编造工具结果。\n"
+        "1. 使用提供的工具读取文件（支持文本与常见图片）、写入文件、列出目录或执行命令，不要编造工具结果。\n"
         "2. 文件路径优先使用相对工作目录的路径；所有操作都限制在当前工作目录内。\n"
-        "3. 命令必须是能在非交互环境下结束的命令；不要启动需要持续运行或等待输入的程序。\n"
+        "3. 普通短命令直接调用 run_command 执行；对于模型训练、长编译、持续构建等长时间运行的指令，"
+        "使用 run_command(background=true) 在后台启动，并用 command_status 追踪日志进度或用 stop_command 终止；不要执行需要交互输入的命令。\n"
         "4. 每次工具调用后，根据返回结果决定下一步：继续调用工具，或给出最终回复。\n"
         "5. 工具失败时说明可读原因，并根据错误决定重试、调整方案或结束任务。\n"
         "6. 任务完成后，用简洁的中文总结你做了什么、结果如何；不要输出与任务无关的内容。"
@@ -51,6 +57,8 @@ class AgentRunner:
         registry: ToolRegistry,
         thinking_config: ThinkingConfig | None = None,
         on_auto_title: TitleUpdateHandler | None = None,
+        job_manager: "BackgroundJobManager | None" = None,
+        attachment_store: "AttachmentStore | None" = None,
     ) -> None:
         self.task = task
         self.session = session
@@ -58,6 +66,8 @@ class AgentRunner:
         self.registry = registry
         self.thinking_config = thinking_config or ThinkingConfig()
         self._on_auto_title = on_auto_title
+        self.job_manager = job_manager
+        self.attachment_store = attachment_store
         self._thinking: ThinkingTracker | None = None
         self._title_task: asyncio.Task[None] | None = None
         self._active_stream: tuple[str, list[str]] | None = None
@@ -79,7 +89,13 @@ class AgentRunner:
         task = self.task
         logger.info("任务开始 task=%s workspace=%s", task.id, task.workspace)
         await task.set_state(TaskState.RUNNING)
-        self.session.messages.append({"role": "user", "content": task.prompt})
+        user_message: dict[str, Any] = {
+            "role": "user",
+            "content": task.prompt or "请查看附带的图片。",
+        }
+        if task.attachments:
+            user_message["attachments"] = copy.deepcopy(task.attachments)
+        self.session.messages.append(user_message)
         self.session.save()
         self._maybe_start_title_generation()
         try:
@@ -220,10 +236,41 @@ class AgentRunner:
                 task.tool_count,
             )
 
+    def _hydrate_message_for_api(self, raw: dict[str, Any]) -> dict[str, Any]:
+        """将持久化消息中的轻量图片附件元数据按需展开为 OpenAI 多模态 content。"""
+        attachments = raw.get("attachments")
+        if not attachments or not isinstance(attachments, list):
+            return raw
+        cleaned = {k: v for k, v in raw.items() if k != "attachments"}
+        text = str(cleaned.get("content") or "")
+        parts: list[dict[str, Any]] = []
+        if text:
+            parts.append({"type": "text", "text": text})
+        image_count = 0
+        if self.attachment_store is not None:
+            for item in attachments:
+                att_id = str((item or {}).get("id") or "")
+                if not att_id:
+                    continue
+                data_uri = self.attachment_store.to_data_uri(att_id)
+                if data_uri:
+                    parts.append(
+                        {"type": "image_url", "image_url": {"url": data_uri}}
+                    )
+                    image_count += 1
+        if image_count == 0:
+            cleaned["content"] = text or "（附带的图片暂不可用）"
+            return cleaned
+        cleaned["content"] = parts
+        return cleaned
+
     def _chat_messages(self) -> list[dict[str, Any]]:
+        hydrated = [
+            self._hydrate_message_for_api(msg) for msg in self.session.messages
+        ]
         return [
             {"role": "system", "content": build_system_prompt(self.task.workspace)},
-            *self.session.messages,
+            *hydrated,
         ]
 
     async def _finalize_partial_stream(self) -> None:
@@ -283,11 +330,28 @@ class AgentRunner:
         self.session.messages.append(assistant_message)
         self.session.save()
 
+        read_images: list[dict[str, Any]] = []
         for call in tool_calls:
             self._raise_if_stopped()
-            await self._execute_tool(call)
+            image_meta = await self._execute_tool(call)
+            if image_meta is not None:
+                read_images.append(image_meta)
 
-    async def _execute_tool(self, call: ToolCallRequest) -> None:
+        if read_images:
+            paths = "、".join(
+                str(item.get("path") or item.get("filename") or "图片")
+                for item in read_images
+            )
+            self.session.messages.append(
+                {
+                    "role": "user",
+                    "content": f"以下是刚通过 read_file 读取的图片（{paths}），请结合图片视觉内容继续完成任务。",
+                    "attachments": read_images,
+                }
+            )
+            self.session.save()
+
+    async def _execute_tool(self, call: ToolCallRequest) -> dict[str, Any] | None:
         task = self.task
         display_arguments: Any
         try:
@@ -313,7 +377,12 @@ class AgentRunner:
             self.registry.execute(
                 call.name,
                 call.arguments,
-                ToolContext(workspace=task.workspace, task=task),
+                ToolContext(
+                    workspace=task.workspace,
+                    task=task,
+                    job_manager=self.job_manager,
+                    attachment_store=self.attachment_store,
+                ),
             )
         )
         error = result.error.model_dump() if result.error else None
@@ -356,6 +425,23 @@ class AgentRunner:
             }
         )
         self.session.save()
+        if (
+            result.ok
+            and call.name == "read_file"
+            and result.data.get("kind") == "image"
+            and result.data.get("attachment_id")
+        ):
+            return {
+                "id": result.data["attachment_id"],
+                "filename": result.data.get("filename") or result.data.get("path") or "image",
+                "path": result.data.get("path") or "",
+                "mime_type": result.data.get("mime_type") or "image/png",
+                "size_bytes": result.data.get("size_bytes") or 0,
+                "width": result.data.get("width"),
+                "height": result.data.get("height"),
+                "url": result.data.get("url") or f"/api/attachments/{result.data['attachment_id']}",
+            }
+        return None
 
     def _maybe_start_title_generation(self) -> None:
         if not self.task.is_first_turn or self.session.title_source != "pending":
@@ -364,8 +450,14 @@ class AgentRunner:
         if not callable(generator):
             self._apply_title_update("", "fallback")
             return
+        title_input = self.task.prompt
+        if not title_input and self.task.attachments:
+            names = "、".join(
+                str(item.get("filename") or "图片") for item in self.task.attachments
+            )
+            title_input = f"用户发送了图片：{names}"
         self._title_task = asyncio.create_task(
-            self._generate_title_async(generator, self.task.prompt, self.session.id),
+            self._generate_title_async(generator, title_input, self.session.id),
             name=f"myagent-title-{self.session.id}",
         )
 

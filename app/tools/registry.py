@@ -148,7 +148,11 @@ class ToolRegistry:
 
 
 def build_default_registry() -> ToolRegistry:
-    from app.tools.commands import RUN_COMMAND_SPEC
+    from app.tools.commands import (
+        COMMAND_STATUS_SPEC,
+        RUN_COMMAND_SPEC,
+        STOP_COMMAND_SPEC,
+    )
     from app.tools.files import LIST_FILES_SPEC, READ_FILE_SPEC, WRITE_FILE_SPEC
 
     return ToolRegistry(
@@ -157,5 +161,7 @@ def build_default_registry() -> ToolRegistry:
             WRITE_FILE_SPEC,
             LIST_FILES_SPEC,
             RUN_COMMAND_SPEC,
+            COMMAND_STATUS_SPEC,
+            STOP_COMMAND_SPEC,
         ]
     )

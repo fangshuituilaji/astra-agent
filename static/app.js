@@ -41,6 +41,27 @@
   const modelPickerList = $("modelPickerList");
   const modelEffortMenu = $("modelEffortMenu");
   const modelEffortList = $("modelEffortList");
+  const composerEl = $("composer");
+  const composerAttachmentsEl = $("composerAttachments");
+  const attachImageBtn = $("attachImageBtn");
+  const imageFileInput = $("imageFileInput");
+  const imageLightbox = $("imageLightbox");
+  const lightboxBackdrop = $("lightboxBackdrop");
+  const lightboxClose = $("lightboxClose");
+  const lightboxImg = $("lightboxImg");
+  const lightboxCaption = $("lightboxCaption");
+  const jobsSectionHead = $("jobsSectionHead");
+  const jobsCountBadge = $("jobsCountBadge");
+  const refreshJobsBtn = $("refreshJobs");
+  const jobsListEl = $("jobsList");
+  const jobLogModal = $("jobLogModal");
+  const jobLogBackdrop = $("jobLogBackdrop");
+  const jobLogClose = $("jobLogClose");
+  const jobLogRefresh = $("jobLogRefresh");
+  const jobLogStop = $("jobLogStop");
+  const jobLogTitle = $("jobLogTitle");
+  const jobLogMeta = $("jobLogMeta");
+  const jobLogBody = $("jobLogBody");
   const DEFAULT_SECURITY_NOTE_HTML = securityNote ? securityNote.innerHTML : "";
 
   const WS_KEY = "myagent.workspace";
@@ -53,10 +74,12 @@
     stopped: { text: "已停止", cls: "stopped", badge: "已停止" },
   };
   const TOOL_LABELS = {
-    read_file: "读取文件",
+    read_file: "读取文件/图片",
     write_file: "写入文件",
     list_files: "列出目录",
     run_command: "执行命令",
+    command_status: "后台状态",
+    stop_command: "停止后台",
   };
   const INTRO_HTML = `
     <div class="intro">
@@ -94,6 +117,12 @@
   let savingModels = false;
   let pickerOpen = false;
   let hoveredPickerKey = null;
+  let pendingAttachments = [];
+  let uploadingCount = 0;
+  let backgroundJobs = [];
+  let jobsPollTimer = null;
+  let activeLogJobId = null;
+  const MAX_ATTACHMENTS = 6;
 
   const EFFORT_LABELS = {
     none: "None",
@@ -217,8 +246,9 @@
   function setRunning(value) {
     running = value;
     inputEl.disabled = value;
-    sendBtn.disabled = value || submitting;
-    sendBtn.textContent = submitting ? "发送中…" : "发送";
+    sendBtn.disabled = value || submitting || uploadingCount > 0;
+    sendBtn.textContent = submitting ? "发送中…" : uploadingCount > 0 ? "上传中…" : "发送";
+    if (attachImageBtn) attachImageBtn.disabled = value || submitting;
     stopBtn.style.display = value ? "inline-block" : "none";
     stopBtn.disabled = false;
     stopBtn.textContent = "停止";
@@ -593,12 +623,63 @@
     return wrapper;
   }
 
-  function addUserMessage(text, timestamp) {
+  function formatImageMeta(item) {
+    if (!item || typeof item !== "object") return "";
+    const parts = [];
+    if (item.filename || item.path) parts.push(item.filename || item.path);
+    if (item.width && item.height) parts.push(`${item.width}×${item.height}`);
+    if (typeof item.size_bytes === "number" && item.size_bytes > 0) {
+      parts.push(formatBytes(item.size_bytes));
+    }
+    return parts.join(" · ");
+  }
+
+  function openLightbox(url, caption) {
+    if (!imageLightbox || !lightboxImg || !url) return;
+    lightboxImg.src = url;
+    lightboxImg.alt = caption || "图片预览";
+    if (lightboxCaption) {
+      lightboxCaption.textContent = caption || "";
+      lightboxCaption.hidden = !caption;
+    }
+    imageLightbox.hidden = false;
+  }
+
+  function closeLightbox() {
+    if (!imageLightbox) return;
+    imageLightbox.hidden = true;
+    if (lightboxImg) lightboxImg.removeAttribute("src");
+  }
+
+  function addUserMessage(text, timestamp, attachments = null) {
     appendMessage("user", (content) => {
-      const body = document.createElement("div");
-      body.className = "text";
-      body.textContent = text;
-      content.appendChild(body);
+      const items = Array.isArray(attachments) ? attachments : [];
+      if (items.length) {
+        const grid = document.createElement("div");
+        grid.className = "msg-images";
+        items.forEach((att) => {
+          if (!att || !att.url) return;
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "msg-image-thumb";
+          const caption = formatImageMeta(att);
+          btn.title = caption || "点击预览大图";
+          const img = document.createElement("img");
+          img.src = att.url;
+          img.alt = att.filename || "图片";
+          img.loading = "lazy";
+          btn.appendChild(img);
+          btn.addEventListener("click", () => openLightbox(att.url, caption));
+          grid.appendChild(btn);
+        });
+        if (grid.childElementCount) content.appendChild(grid);
+      }
+      if (text) {
+        const body = document.createElement("div");
+        body.className = "text";
+        body.textContent = text;
+        content.appendChild(body);
+      }
     }, "你", timestamp);
   }
 
@@ -708,7 +789,13 @@
 
   function toolSummary(name, args) {
     if (!args || typeof args !== "object") return truncate(String(args || ""), 80);
-    if (name === "run_command") return truncate(args.command || "", 90);
+    if (name === "run_command") {
+      const prefix = args.background ? "[后台] " : "";
+      return truncate(prefix + (args.command || ""), 90);
+    }
+    if (name === "command_status" || name === "stop_command") {
+      return truncate(args.job_id || "全部后台任务", 90);
+    }
     if (args.path) return truncate(args.path, 90);
     return "";
   }
@@ -733,7 +820,10 @@
       lines.push(`错误 [${error.code || "unknown"}] ${error.message || "执行失败"}`);
     }
     const payload = data || {};
-    if (name === "read_file" && typeof payload.content === "string") {
+    if (name === "read_file" && payload.kind === "image") {
+      lines.push(`图片：${formatImageMeta(payload)}`);
+      if (payload.note) lines.push(payload.note);
+    } else if (name === "read_file" && typeof payload.content === "string") {
       lines.push(payload.content);
       if (payload.truncated) lines.push("\n[内容已截断]");
     } else if (name === "write_file" && typeof payload.bytes_written === "number") {
@@ -750,6 +840,20 @@
         }).join("\n"));
       }
       lines.push(`\n共 ${payload.total ?? payload.entries.length} 项${payload.truncated ? "（已截断）" : ""}`);
+    } else if (name === "run_command" && payload.background) {
+      lines.push(`后台任务已启动：${payload.job_id || ""}（PID ${payload.pid ?? "?"} · 状态 ${payload.status || "running"}）`);
+      if (payload.output) lines.push(payload.output);
+      if (payload.log_file) lines.push(`[日志] ${payload.log_file}`);
+    } else if (name === "command_status" || name === "stop_command") {
+      if (Array.isArray(payload.jobs)) {
+        if (!payload.jobs.length) lines.push("(暂无后台任务)");
+        else {
+          lines.push(payload.jobs.map((j) => `${j.job_id} [${j.status}] ${j.elapsed_seconds}s  ${j.command}`).join("\n"));
+        }
+      } else {
+        lines.push(`后台任务 ${payload.job_id || ""} · 状态 ${payload.status || ""} · 耗时 ${payload.elapsed_seconds ?? 0}s${typeof payload.exit_code === "number" ? ` · 退出码 ${payload.exit_code}` : ""}`);
+        if (payload.output) lines.push(payload.output);
+      }
     } else if (name === "run_command") {
       const stdout = (payload.stdout || "").replace(/\s+$/, "");
       const stderr = (payload.stderr || "").replace(/\s+$/, "");
@@ -779,7 +883,11 @@
     const wrapper = document.createElement("div");
     wrapper.className = "tool";
     wrapper.dataset.callId = call.tool_call_id || "";
-    const iconName = call.name === "run_command" ? "terminal" : call.name === "list_files" ? "folder" : "file";
+    const iconName = (call.name === "run_command" || call.name === "command_status" || call.name === "stop_command")
+      ? "terminal"
+      : call.name === "list_files"
+        ? "folder"
+        : "file";
     wrapper.innerHTML = `
       <div class="tool-head">
         <span class="tool-icon">${icon(iconName)}</span>
@@ -843,6 +951,42 @@
     wrapper.classList.remove("open");
     body.className = `tool-body${status === "error" ? " error" : ""}`;
     body.textContent = formatToolOutput(payload.name, payload.data, payload.error);
+    const oldStrip = wrapper.querySelector(".tool-image-strip");
+    if (oldStrip) oldStrip.remove();
+    if (
+      payload.name === "read_file" &&
+      status === "success" &&
+      payload.data &&
+      payload.data.kind === "image" &&
+      payload.data.url
+    ) {
+      const strip = document.createElement("div");
+      strip.className = "tool-image-strip";
+      const thumbBtn = document.createElement("button");
+      thumbBtn.type = "button";
+      thumbBtn.className = "tool-image-thumb";
+      const caption = formatImageMeta(payload.data);
+      thumbBtn.title = "点击查看大图";
+      const img = document.createElement("img");
+      img.src = payload.data.url;
+      img.alt = payload.data.filename || payload.data.path || "图片";
+      img.loading = "lazy";
+      thumbBtn.appendChild(img);
+      thumbBtn.addEventListener("click", () => openLightbox(payload.data.url, caption));
+      const info = document.createElement("div");
+      info.className = "tool-image-info";
+      const strong = document.createElement("strong");
+      strong.textContent = payload.data.path || payload.data.filename || "图片";
+      const sub = document.createElement("span");
+      const metaParts = [];
+      if (payload.data.width && payload.data.height) metaParts.push(`${payload.data.width}×${payload.data.height}`);
+      if (typeof payload.data.size_bytes === "number") metaParts.push(formatBytes(payload.data.size_bytes));
+      if (payload.data.mime_type) metaParts.push(payload.data.mime_type);
+      sub.textContent = `${metaParts.join(" · ")} · 点击缩略图可放大预览`;
+      info.append(strong, sub);
+      strip.append(thumbBtn, info);
+      wrapper.insertBefore(strip, body);
+    }
     scrollBottom(wasNearBottom);
     toolCards.delete(key);
   }
@@ -997,7 +1141,7 @@
 
   function renderTranscriptItem(item) {
     if (item.kind === "user") {
-      addUserMessage(item.content, item.timestamp);
+      addUserMessage(item.content, item.timestamp, item.attachments);
     } else if (item.kind === "assistant") {
       addAssistantMessage(item.content, item.timestamp);
     } else if (item.kind === "thinking") {
@@ -1122,6 +1266,9 @@
       case "tool.finished": {
         turnHasOutput = false;
         finishToolCard(data.tool_call_id, data, event.task_id);
+        if (["run_command", "command_status", "stop_command"].includes(data.name)) {
+          refreshJobs();
+        }
         showTyping();
         break;
       }
@@ -1648,6 +1795,9 @@
 
   function applyConfig(state) {
     applyModelState(state);
+    if (Array.isArray(state.jobs)) {
+      renderBackgroundJobs(state.jobs);
+    }
     const tools = Array.isArray(state.tools) ? state.tools : [];
     $("toolTotal").textContent = `${tools.length} 个`;
     const list = $("toolList");
@@ -1706,14 +1856,14 @@
       transcript.forEach((item) => {
         if (item.task_id === task.task_id) {
           if (item.kind === "user" && !userRendered) {
-            addUserMessage(item.content, item.timestamp);
+            addUserMessage(item.content, item.timestamp, item.attachments);
             userRendered = true;
           }
           return;
         }
         renderTranscriptItem(item);
       });
-      if (!userRendered) addUserMessage(task.prompt, task.created_at);
+      if (!userRendered) addUserMessage(task.prompt, task.created_at, task.attachments);
       updateToolCount(messagesEl.querySelectorAll(".tool").length);
       taskId = task.task_id;
       setStatus(task.status);
@@ -1806,11 +1956,280 @@
     }
   }
 
+  function renderPendingAttachments() {
+    if (!composerAttachmentsEl) return;
+    composerAttachmentsEl.innerHTML = "";
+    if (!pendingAttachments.length) {
+      composerAttachmentsEl.hidden = true;
+      return;
+    }
+    composerAttachmentsEl.hidden = false;
+    pendingAttachments.forEach((att, index) => {
+      const chip = document.createElement("div");
+      chip.className = `att-chip${att.uploading ? " uploading" : ""}`;
+      chip.title = formatImageMeta(att) || att.filename || "图片";
+
+      const previewBtn = document.createElement("button");
+      previewBtn.type = "button";
+      previewBtn.className = "att-chip-preview";
+      previewBtn.setAttribute("aria-label", `预览 ${att.filename || "图片"}`);
+      const img = document.createElement("img");
+      img.src = att.previewUrl || att.url || "";
+      img.alt = att.filename || "待发送图片";
+      previewBtn.appendChild(img);
+      previewBtn.addEventListener("click", () => {
+        const src = att.url || att.previewUrl;
+        if (src) openLightbox(src, formatImageMeta(att));
+      });
+
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "att-chip-remove";
+      removeBtn.title = "移除图片";
+      removeBtn.setAttribute("aria-label", "移除图片");
+      removeBtn.textContent = "×";
+      removeBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        if (att.previewUrl && att.previewUrl.startsWith("blob:")) {
+          URL.revokeObjectURL(att.previewUrl);
+        }
+        pendingAttachments.splice(index, 1);
+        renderPendingAttachments();
+      });
+
+      chip.append(previewBtn, removeBtn);
+      composerAttachmentsEl.appendChild(chip);
+    });
+  }
+
+  async function uploadImageFiles(fileList) {
+    const files = Array.from(fileList || []).filter((file) => {
+      if (!file) return false;
+      if (file.type && file.type.startsWith("image/")) return true;
+      return /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name || "");
+    });
+    if (!files.length) return;
+    const room = MAX_ATTACHMENTS - pendingAttachments.length;
+    if (room <= 0) {
+      addNotice("info", `单次最多可附带 ${MAX_ATTACHMENTS} 张图片。`);
+      return;
+    }
+    const batch = files.slice(0, room);
+    if (files.length > room) {
+      addNotice("info", `已选取前 ${room} 张图片（单次上限 ${MAX_ATTACHMENTS} 张）。`);
+    }
+
+    for (const file of batch) {
+      const tempItem = {
+        id: null,
+        filename: file.name || "image.png",
+        size_bytes: file.size || 0,
+        previewUrl: URL.createObjectURL(file),
+        uploading: true,
+      };
+      pendingAttachments.push(tempItem);
+      uploadingCount += 1;
+      setRunning(running);
+      renderPendingAttachments();
+
+      try {
+        const response = await fetch("/api/attachments", {
+          method: "POST",
+          headers: {
+            "Content-Type": file.type || "application/octet-stream",
+            "X-Filename": encodeURIComponent(file.name || "image.png"),
+          },
+          body: file,
+        });
+        const payload = await readJson(response);
+        if (!response.ok) {
+          throw new Error(payload.detail || `上传图片失败（HTTP ${response.status}）`);
+        }
+        Object.assign(tempItem, payload, { uploading: false });
+      } catch (err) {
+        const idx = pendingAttachments.indexOf(tempItem);
+        if (idx >= 0) pendingAttachments.splice(idx, 1);
+        if (tempItem.previewUrl && tempItem.previewUrl.startsWith("blob:")) {
+          URL.revokeObjectURL(tempItem.previewUrl);
+        }
+        addNotice("failed", err.message);
+      } finally {
+        uploadingCount = Math.max(0, uploadingCount - 1);
+        setRunning(running);
+        renderPendingAttachments();
+      }
+    }
+  }
+
+  function clearPendingAttachments() {
+    pendingAttachments.forEach((att) => {
+      if (att.previewUrl && att.previewUrl.startsWith("blob:")) {
+        URL.revokeObjectURL(att.previewUrl);
+      }
+    });
+    pendingAttachments = [];
+    renderPendingAttachments();
+  }
+
+  const JOB_STATUS_TEXT = {
+    running: "运行中",
+    completed: "已完成",
+    failed: "失败",
+    stopped: "已停止",
+  };
+
+  function syncJobsPolling() {
+    const hasRunning = backgroundJobs.some((j) => j.status === "running");
+    if (hasRunning && !jobsPollTimer) {
+      jobsPollTimer = setInterval(refreshJobs, 3000);
+    } else if (!hasRunning && jobsPollTimer) {
+      clearInterval(jobsPollTimer);
+      jobsPollTimer = null;
+    }
+  }
+
+  function renderBackgroundJobs(jobs) {
+    backgroundJobs = Array.isArray(jobs) ? jobs : [];
+    if (!jobsSectionHead || !jobsListEl) return;
+    if (!backgroundJobs.length) {
+      jobsSectionHead.hidden = true;
+      jobsListEl.hidden = true;
+      jobsListEl.innerHTML = "";
+      syncJobsPolling();
+      return;
+    }
+    jobsSectionHead.hidden = false;
+    jobsListEl.hidden = false;
+    const runningCount = backgroundJobs.filter((j) => j.status === "running").length;
+    if (jobsCountBadge) {
+      jobsCountBadge.className = `gateway-badge${runningCount ? " connected" : " direct"}`;
+      jobsCountBadge.textContent = runningCount ? `运行中 ${runningCount}` : `共 ${backgroundJobs.length}`;
+    }
+    jobsListEl.innerHTML = "";
+    backgroundJobs.slice(0, 8).forEach((job) => {
+      const card = document.createElement("div");
+      card.className = `job-card ${job.status || "running"}`;
+      card.dataset.jobId = job.job_id;
+
+      const head = document.createElement("div");
+      head.className = "job-card-head";
+      const dot = document.createElement("span");
+      dot.className = "job-dot";
+      const cmd = document.createElement("span");
+      cmd.className = "job-cmd";
+      cmd.textContent = job.command || job.job_id;
+      cmd.title = job.command || job.job_id;
+      head.append(dot, cmd);
+
+      const meta = document.createElement("div");
+      meta.className = "job-meta";
+      const statusSpan = document.createElement("span");
+      const statusLabel = JOB_STATUS_TEXT[job.status] || job.status;
+      statusSpan.textContent = `${statusLabel} · ${job.elapsed_seconds ?? 0}s`;
+
+      const actions = document.createElement("div");
+      actions.className = "job-actions";
+      const logBtn = document.createElement("button");
+      logBtn.type = "button";
+      logBtn.className = "job-btn";
+      logBtn.textContent = "日志";
+      logBtn.addEventListener("click", () => openJobLogModal(job.job_id));
+      actions.appendChild(logBtn);
+
+      if (job.status === "running") {
+        const stopJobBtn = document.createElement("button");
+        stopJobBtn.type = "button";
+        stopJobBtn.className = "job-btn stop";
+        stopJobBtn.textContent = "停止";
+        stopJobBtn.addEventListener("click", () => stopBackgroundJob(job.job_id));
+        actions.appendChild(stopJobBtn);
+      }
+
+      meta.append(statusSpan, actions);
+      card.append(head, meta);
+      jobsListEl.appendChild(card);
+    });
+    syncJobsPolling();
+  }
+
+  async function refreshJobs() {
+    try {
+      const response = await fetch("/api/jobs");
+      const payload = await readJson(response);
+      if (!response.ok) return;
+      renderBackgroundJobs(payload.jobs || []);
+      if (activeLogJobId && jobLogModal && !jobLogModal.hidden) {
+        loadJobLog(activeLogJobId);
+      }
+    } catch (err) {
+      // 忽略静默轮询失败
+    }
+  }
+
+  async function loadJobLog(jobId) {
+    if (!jobId || !jobLogBody) return;
+    try {
+      const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/log?tail_lines=200`);
+      const payload = await readJson(response);
+      if (!response.ok) {
+        throw new Error(payload.detail || `读取日志失败（HTTP ${response.status}）`);
+      }
+      const job = payload.job || {};
+      if (jobLogTitle) jobLogTitle.textContent = job.command || jobId;
+      if (jobLogMeta) {
+        const st = JOB_STATUS_TEXT[job.status] || job.status || "";
+        const exitPart = typeof job.exit_code === "number" ? ` · 退出码 ${job.exit_code}` : "";
+        jobLogMeta.textContent = `${jobId} · ${st} · 耗时 ${job.elapsed_seconds ?? 0}s${exitPart} · ${formatBytes(payload.total_bytes || 0)}`;
+      }
+      if (jobLogStop) {
+        jobLogStop.hidden = job.status !== "running";
+      }
+      jobLogBody.textContent = payload.output || "（暂无输出）";
+      jobLogBody.scrollTop = jobLogBody.scrollHeight;
+    } catch (err) {
+      jobLogBody.textContent = `读取日志失败：${err.message}`;
+    }
+  }
+
+  function openJobLogModal(jobId) {
+    if (!jobLogModal || !jobId) return;
+    activeLogJobId = jobId;
+    jobLogModal.hidden = false;
+    if (jobLogBody) jobLogBody.textContent = "加载中…";
+    loadJobLog(jobId);
+  }
+
+  function closeJobLogModal() {
+    if (!jobLogModal) return;
+    jobLogModal.hidden = true;
+    activeLogJobId = null;
+  }
+
+  async function stopBackgroundJob(jobId) {
+    if (!jobId) return;
+    try {
+      const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/stop`, {
+        method: "POST",
+      });
+      const payload = await readJson(response);
+      if (!response.ok) {
+        throw new Error(payload.detail || `停止后台任务失败（HTTP ${response.status}）`);
+      }
+      renderBackgroundJobs(payload.jobs || []);
+      if (activeLogJobId === jobId) {
+        loadJobLog(jobId);
+      }
+    } catch (err) {
+      addNotice("failed", err.message);
+    }
+  }
+
   async function submitTask() {
-    if (running || submitting) return;
+    if (running || submitting || uploadingCount > 0) return;
     const prompt = inputEl.value.trim();
     const workspace = workspaceInput.value.trim();
-    if (!prompt) {
+    const readyAttachments = pendingAttachments.filter((att) => att && att.id && !att.uploading);
+    if (!prompt && !readyAttachments.length) {
       inputEl.focus();
       return;
     }
@@ -1827,7 +2246,11 @@
       const response = await fetch("/api/tasks", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt, workspace }),
+        body: JSON.stringify({
+          prompt,
+          workspace,
+          attachments: readyAttachments.map((att) => att.id),
+        }),
       });
       const payload = await readJson(response);
       if (!response.ok) {
@@ -1835,15 +2258,19 @@
       }
       localStorage.setItem(WS_KEY, workspace);
       removeIntro();
-      addUserMessage(prompt);
+      const sentAttachments = Array.isArray(payload.attachments) && payload.attachments.length
+        ? payload.attachments
+        : readyAttachments;
+      addUserMessage(prompt, null, sentAttachments);
       inputEl.value = "";
+      clearPendingAttachments();
       autoSize();
       taskId = payload.task_id;
       if (payload.session && payload.session.id) {
         activeSessionId = payload.session.id;
-        setCrumb(payload.session.title || truncate(prompt, 28), true);
+        setCrumb(payload.session.title || truncate(prompt || "查看图片", 28), true);
       } else {
-        setCrumb(truncate(prompt, 28), true);
+        setCrumb(truncate(prompt || "查看图片", 28), true);
       }
       updateToolCount(messagesEl.querySelectorAll(".tool").length);
       startedAt = null;
@@ -1861,7 +2288,7 @@
     } finally {
       submitting = false;
       sendBtn.textContent = "发送";
-      sendBtn.disabled = running;
+      sendBtn.disabled = running || uploadingCount > 0;
     }
   }
 
@@ -1960,10 +2387,80 @@
       closeModelPicker();
     });
     document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && pickerOpen) {
-        closeModelPicker();
+      if (event.key === "Escape") {
+        if (imageLightbox && !imageLightbox.hidden) {
+          closeLightbox();
+          return;
+        }
+        if (jobLogModal && !jobLogModal.hidden) {
+          closeJobLogModal();
+          return;
+        }
+        if (pickerOpen) {
+          closeModelPicker();
+        }
       }
     });
+    if (attachImageBtn && imageFileInput) {
+      attachImageBtn.addEventListener("click", () => {
+        if (running || submitting) return;
+        imageFileInput.click();
+      });
+      imageFileInput.addEventListener("change", () => {
+        if (imageFileInput.files && imageFileInput.files.length) {
+          uploadImageFiles(imageFileInput.files);
+          imageFileInput.value = "";
+        }
+      });
+    }
+    if (composerEl) {
+      composerEl.addEventListener("dragover", (event) => {
+        if (event.dataTransfer && Array.from(event.dataTransfer.types || []).includes("Files")) {
+          event.preventDefault();
+          composerEl.classList.add("dragover");
+        }
+      });
+      composerEl.addEventListener("dragleave", (event) => {
+        if (!composerEl.contains(event.relatedTarget)) {
+          composerEl.classList.remove("dragover");
+        }
+      });
+      composerEl.addEventListener("drop", (event) => {
+        composerEl.classList.remove("dragover");
+        if (event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files.length) {
+          event.preventDefault();
+          uploadImageFiles(event.dataTransfer.files);
+        }
+      });
+    }
+    inputEl.addEventListener("paste", (event) => {
+      const items = event.clipboardData && event.clipboardData.items
+        ? Array.from(event.clipboardData.items)
+        : [];
+      const imageFiles = items
+        .filter((item) => item.kind === "file" && item.type && item.type.startsWith("image/"))
+        .map((item) => item.getAsFile())
+        .filter(Boolean);
+      if (imageFiles.length) {
+        event.preventDefault();
+        uploadImageFiles(imageFiles);
+      }
+    });
+    if (lightboxBackdrop) lightboxBackdrop.addEventListener("click", closeLightbox);
+    if (lightboxClose) lightboxClose.addEventListener("click", closeLightbox);
+    if (refreshJobsBtn) refreshJobsBtn.addEventListener("click", refreshJobs);
+    if (jobLogBackdrop) jobLogBackdrop.addEventListener("click", closeJobLogModal);
+    if (jobLogClose) jobLogClose.addEventListener("click", closeJobLogModal);
+    if (jobLogRefresh) {
+      jobLogRefresh.addEventListener("click", () => {
+        if (activeLogJobId) loadJobLog(activeLogJobId);
+      });
+    }
+    if (jobLogStop) {
+      jobLogStop.addEventListener("click", () => {
+        if (activeLogJobId) stopBackgroundJob(activeLogJobId);
+      });
+    }
     if (summaryModelSelect) {
       summaryModelSelect.addEventListener("change", (event) => {
         handleSummaryModelChange(event.target.value);
@@ -1981,7 +2478,7 @@
       const target = event.target;
       if (
         target instanceof Element &&
-        target.closest(".model-picker, textarea, input, button, a, select, [contenteditable='true']")
+        target.closest(".model-picker, .composer-attachments, textarea, input, button, a, select, [contenteditable='true']")
       ) {
         return;
       }

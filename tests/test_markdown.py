@@ -89,8 +89,7 @@ class MarkdownStaticIntegrationTests(unittest.TestCase):
             # 用户消息仍使用 textContent 纯文本展示
             self.assertRegex(
                 app_js,
-                r'function addUserMessage\(text, timestamp\)\s*\{\s*'
-                r'appendMessage\("user", \(content\) => \{\s*'
+                r'function addUserMessage\(text, timestamp(?:,\s*attachments\s*=\s*null)?\)\s*\{[\s\S]*?'
                 r'const body = document\.createElement\("div"\);\s*'
                 r'body\.className = "text";\s*'
                 r'body\.textContent = text;',

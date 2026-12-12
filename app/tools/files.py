@@ -6,6 +6,12 @@ import os
 
 from pydantic import BaseModel, Field
 
+from app.attachments import (
+    MAX_IMAGE_BYTES,
+    AttachmentError,
+    detect_image_info,
+    is_image_filename,
+)
 from app.tools.base import ToolContext, ToolError
 from app.tools.registry import ToolSpec
 
@@ -128,6 +134,60 @@ async def read_file(params: ReadFileArgs, ctx: ToolContext) -> dict:
     try:
         stat = os.stat(target)
         with open(target, "rb") as handle:
+            head = handle.read(64)
+    except OSError as exc:
+        raise _map_os_error(exc, display) from exc
+
+    detected_head = detect_image_info(head)
+    if detected_head is not None or is_image_filename(target):
+        if stat.st_size > MAX_IMAGE_BYTES:
+            raise ToolError(
+                "image_too_large",
+                f"图片文件超过 {MAX_IMAGE_BYTES // (1024 * 1024)} MB 上限，无法读取。",
+                {"path": display, "size_bytes": stat.st_size},
+            )
+        try:
+            with open(target, "rb") as handle:
+                img_bytes = handle.read(MAX_IMAGE_BYTES + 1)
+        except OSError as exc:
+            raise _map_os_error(exc, display) from exc
+        detected = detect_image_info(img_bytes)
+        if detected is not None:
+            mime_type, _ext, width, height = detected
+            attachment_id: str | None = None
+            url: str | None = None
+            if ctx.attachment_store is not None:
+                try:
+                    stored = ctx.attachment_store.save_bytes(
+                        img_bytes, filename=os.path.basename(target)
+                    )
+                    attachment_id = stored.id
+                    url = stored.url
+                    width = stored.width
+                    height = stored.height
+                except AttachmentError as exc:
+                    raise ToolError(exc.code, exc.message, {"path": display}) from exc
+            return {
+                "kind": "image",
+                "path": display,
+                "filename": os.path.basename(target),
+                "mime_type": mime_type,
+                "size_bytes": stat.st_size,
+                "width": width,
+                "height": height,
+                "attachment_id": attachment_id,
+                "url": url,
+                "note": "图片已读取并将通过多模态消息提供查看。",
+            }
+        if is_image_filename(target):
+            raise ToolError(
+                "invalid_image",
+                "文件扩展名为图片格式，但内容不是有效的 PNG/JPEG/WEBP/GIF/BMP 图片。",
+                {"path": display},
+            )
+
+    try:
+        with open(target, "rb") as handle:
             raw = handle.read(MAX_READ_BYTES + 1)
     except OSError as exc:
         raise _map_os_error(exc, display) from exc
@@ -220,8 +280,9 @@ async def list_files(params: ListFilesArgs, ctx: ToolContext) -> dict:
 READ_FILE_SPEC = ToolSpec(
     name="read_file",
     description=(
-        "读取当前工作目录内的文本文件内容。path 使用相对工作目录的路径；"
-        f"单个文件最多读取 {MAX_READ_BYTES} 字节，超出会截断并标记 truncated。"
+        "读取当前工作目录内的文本文件或图片文件（支持 PNG/JPEG/WEBP/GIF/BMP，单图上限 10 MB）。"
+        "path 使用相对工作目录的路径；文本文件最多读取 "
+        f"{MAX_READ_BYTES} 字节，超出会截断并标记 truncated；图片文件会自动附带视觉内容供你直接查看。"
     ),
     args_model=ReadFileArgs,
     handler=read_file,

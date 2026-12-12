@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from app.attachments import AttachmentStore
+    from app.background_jobs import BackgroundJobManager
     from app.tasks import TaskRecord
 
 
@@ -15,6 +17,8 @@ class ToolContext:
 
     workspace: str
     task: "TaskRecord | None" = None
+    job_manager: "BackgroundJobManager | None" = None
+    attachment_store: "AttachmentStore | None" = None
 
 
 class ToolError(Exception):
