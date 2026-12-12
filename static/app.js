@@ -251,11 +251,21 @@
     }, "你", timestamp);
   }
 
+  function renderAssistantMarkdown(target, text) {
+    const renderer = window.MyAgentMarkdown;
+    if (renderer && typeof renderer.renderMarkdown === "function") {
+      target.className = "text markdown";
+      target.innerHTML = renderer.renderMarkdown(text);
+      return;
+    }
+    target.className = "text";
+    target.textContent = text;
+  }
+
   function addAssistantMessage(text, timestamp) {
     appendMessage("agent", (content) => {
       const body = document.createElement("div");
-      body.className = "text";
-      body.textContent = text;
+      renderAssistantMarkdown(body, text);
       content.appendChild(body);
     }, "MyAgent", timestamp);
   }

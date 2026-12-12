@@ -107,5 +107,19 @@ class DesktopDocsTests(unittest.TestCase):
             self.assertIn(snippet, technical)
 
 
+class MarkdownDocsTests(unittest.TestCase):
+    def test_docs_describe_markdown_rendering(self):
+        readme = README.read_text(encoding="utf-8")
+        product = PRODUCT.read_text(encoding="utf-8")
+        technical = TECHNICAL.read_text(encoding="utf-8")
+
+        self.assertIn("markdown.js", readme)
+        self.assertIn("Markdown", readme)
+        self.assertIn("Markdown", product)
+        self.assertIn("XSS", product)
+        self.assertIn("markdown.js", technical)
+        self.assertIn("Markdown", technical)
+
+
 if __name__ == "__main__":
     unittest.main()

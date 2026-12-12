@@ -27,6 +27,38 @@ MEDIUM_REASONING = (
     "我已经读完项目说明，确认了提交和测试的约定。"
     "现在需要把关键结论整理成简洁的回复告诉用户。"
 )
+MARKDOWN_DEMO_REPLY = """### 目录巡检结果
+
+工作目录 `C:\\Users\\21526\\Desktop\\本地任务` 下的内容如下（共 3 项）：
+
+**根目录文件**
+
+| 文件 | 大小 | 说明 |
+|:---|---:|:---:|
+| `科研Agent全景清单.md` | 37 KB | Markdown 文档 |
+| `~$五-绩效自评价报告-v2.docx` | 162 B | Word 临时锁文件 |
+| `draw_framework.py` | 4 KB | 支持 `a | b` 与转义 \\| 测试 |
+
+> 注意：两个 `~$` 开头的是 Office 残留锁文件，如果 Word 打不开，可以先删掉锁文件。
+
+**目录**
+
+- `.agents/skills/`: 包含 `design-system`、`ui-ux-pro-max`
+- `_ppt_work/`: PPT 生成工作区，包含：
+  - 脚本：`deck.py`、`draw_framework.py`、`__pycache__`
+  - 产物：`proto.pptx`、*预览图* 与 ~~旧草稿~~
+
+1. 查看 [项目说明](https://example.com/myagent) 了解更多。
+2. 执行下列检查命令：
+
+```python
+def check(path: str) -> bool:
+    return path.endswith(".md") and "<script>" not in path
+```
+
+---
+
+安全转义检查：<script>window.__xss=1</script> <img src=x onerror="window.__xss=2"> [危险链接](javascript:alert(1))"""
 
 
 def summary_response(text: str) -> dict:
@@ -185,6 +217,10 @@ class Handler(BaseHTTPRequestHandler):
                     },
                 )
             return SHORT_REASONING, text_response("文件已创建。")
+        if "markdown" in prompt.lower() or "排版" in prompt:
+            if tool_count == 0:
+                return SHORT_REASONING, tool_response("list_files", {"path": "."})
+            return SHORT_REASONING, text_response(MARKDOWN_DEMO_REPLY)
         if "短思考" in prompt:
             return SHORT_REASONING, text_response("短思考场景完成。")
         if tool_count == 0:
