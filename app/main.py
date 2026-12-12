@@ -13,11 +13,21 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from app import __version__
 from app.agent import AgentRunner
-from app.config import PROJECT_ROOT, RESOURCE_ROOT, Settings, load_settings
+from app.config import (
+    PROJECT_ROOT,
+    RESOURCE_ROOT,
+    Settings,
+    load_settings,
+    user_home_dir,
+    user_sessions_dir,
+)
 from app.model import DeepSeekClient, ModelClient
-from app.schemas import TaskCreateRequest
+from app.schemas import SessionRenameRequest, TaskCreateRequest
+from app.sessions import SessionStore
 from app.tasks import (
+    SessionNotFoundError,
     TaskConflictError,
     TaskManager,
     TaskNotFoundError,
@@ -77,11 +87,20 @@ def create_app(
     registry: ToolRegistry | None = None,
     manager: TaskManager | None = None,
     default_workspace: str | Path | None = None,
+    sessions_dir: str | Path | None = None,
 ) -> FastAPI:
-    app = FastAPI(title="MyAgent", version="0.1.0", docs_url=None, redoc_url=None)
+    app = FastAPI(title="MyAgent", version=__version__, docs_url=None, redoc_url=None)
     resolved_settings = settings or load_settings()
     tool_registry = registry or build_default_registry()
-    task_manager = manager or TaskManager()
+    if manager is not None:
+        task_manager = manager
+    else:
+        store_dir = (
+            Path(sessions_dir).resolve()
+            if sessions_dir is not None
+            else user_sessions_dir()
+        )
+        task_manager = TaskManager(store=SessionStore(store_dir))
     workspace_default = (
         Path(default_workspace).resolve() if default_workspace else PROJECT_ROOT
     )
@@ -149,18 +168,60 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
-    @app.get("/api/state")
-    async def get_state() -> dict[str, Any]:
+    def _build_state_payload() -> dict[str, Any]:
         payload = task_manager.state_payload()
         payload.update(
             {
+                "version": __version__,
                 "model": resolved_settings.model_label,
                 "tools": tool_registry.describe(),
                 "default_workspace": str(app.state.default_workspace),
+                "user_home": str(user_home_dir()),
                 "config_error": resolved_settings.config_error,
             }
         )
         return payload
+
+    @app.get("/api/state")
+    async def get_state() -> dict[str, Any]:
+        return _build_state_payload()
+
+    @app.get("/api/sessions")
+    async def list_sessions() -> dict[str, Any]:
+        return task_manager.list_sessions_payload()
+
+    @app.post("/api/sessions/{session_id}/select")
+    async def select_session(session_id: str) -> Any:
+        try:
+            task_manager.select_session(session_id)
+        except TaskConflictError as exc:
+            return JSONResponse(status_code=409, content=_error_detail(str(exc)))
+        except SessionNotFoundError as exc:
+            return JSONResponse(status_code=404, content=_error_detail(str(exc)))
+        return _build_state_payload()
+
+    @app.patch("/api/sessions/{session_id}")
+    async def rename_session(session_id: str, payload: SessionRenameRequest) -> Any:
+        try:
+            summary = task_manager.rename_session(session_id, payload.title)
+        except SessionNotFoundError as exc:
+            return JSONResponse(status_code=404, content=_error_detail(str(exc)))
+        except ValueError as exc:
+            return JSONResponse(status_code=422, content=_error_detail(str(exc)))
+        return {
+            "session": summary,
+            **task_manager.list_sessions_payload(),
+        }
+
+    @app.delete("/api/sessions/{session_id}")
+    async def delete_session(session_id: str) -> Any:
+        try:
+            task_manager.delete_session(session_id)
+        except TaskConflictError as exc:
+            return JSONResponse(status_code=409, content=_error_detail(str(exc)))
+        except SessionNotFoundError as exc:
+            return JSONResponse(status_code=404, content=_error_detail(str(exc)))
+        return _build_state_payload()
 
     @app.post("/api/tasks", status_code=202)
     async def create_task(payload: TaskCreateRequest) -> dict[str, Any]:
@@ -192,9 +253,14 @@ def create_app(
             model=app.state.model,
             registry=tool_registry,
             thinking_config=thinking_config,
+            on_auto_title=task_manager.apply_auto_title,
         )
         task_manager.start_runner(task, runner.run())
-        return {"task_id": task.id, "status": task.state.value}
+        return {
+            "task_id": task.id,
+            "status": task.state.value,
+            "session": task_manager.session.summary(),
+        }
 
     @app.get("/api/tasks/{task_id}/events")
     async def stream_task_events(task_id: str, request: Request) -> StreamingResponse:
@@ -262,7 +328,7 @@ def create_app(
             task_manager.reset_session()
         except TaskConflictError as exc:
             return JSONResponse(status_code=409, content=_error_detail(str(exc)))
-        return {"ok": True}
+        return {"ok": True, **_build_state_payload()}
 
     return app
 

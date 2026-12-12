@@ -1,0 +1,69 @@
+"""构建单文件 Windows 图形安装包 dist/MyAgent-Setup.exe。
+
+流程：
+1. 先调用 tools/build_desktop.py 生成绿色版 dist/MyAgent/MyAgent.exe；
+2. 将 dist/MyAgent/ 压缩为不含 .env（绝不泄露真实密钥）的 payload zip；
+3. 调用 PyInstaller 打包 MyAgent-Setup.spec 生成单文件 dist/MyAgent-Setup.exe。
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools import build_desktop  # noqa: E402
+
+
+PAYLOAD_DIR = ROOT / "build" / "installer_payload"
+PAYLOAD_ZIP = PAYLOAD_DIR / "MyAgent-payload.zip"
+INSTALLER_EXE = ROOT / "dist" / "MyAgent-Setup.exe"
+EXCLUDED_ROOT_FILES = {".env"}
+
+
+def create_payload_zip(dist_dir: Path = build_desktop.DIST_DIR, output_zip: Path = PAYLOAD_ZIP) -> Path:
+    """将 dist/MyAgent 目录打包为安装包载荷，显式排除真实密钥文件 .env。"""
+    if not (dist_dir / "MyAgent.exe").is_file():
+        raise FileNotFoundError(f"未找到桌面版程序：{dist_dir / 'MyAgent.exe'}")
+    output_zip.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(output_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+        for item in sorted(dist_dir.rglob("*")):
+            if not item.is_file():
+                continue
+            rel = item.relative_to(dist_dir)
+            if len(rel.parts) == 1 and rel.name.lower() in EXCLUDED_ROOT_FILES:
+                continue
+            archive.write(item, rel.as_posix())
+    return output_zip
+
+
+def build(rebuild_desktop: bool = True) -> Path:
+    if rebuild_desktop or not build_desktop.EXE_PATH.is_file():
+        build_desktop.build()
+    build_desktop.ensure_icon()
+    create_payload_zip()
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "PyInstaller",
+            "--noconfirm",
+            "--clean",
+            str(ROOT / "MyAgent-Setup.spec"),
+        ],
+        cwd=ROOT,
+        check=True,
+    )
+    if not INSTALLER_EXE.is_file():
+        raise SystemExit(f"未找到安装包产物：{INSTALLER_EXE}")
+    return INSTALLER_EXE
+
+
+if __name__ == "__main__":
+    skip_desktop = "--skip-desktop" in sys.argv[1:]
+    print(f"安装包构建完成：{build(rebuild_desktop=not skip_desktop)}")

@@ -16,7 +16,13 @@ from typing import Any, Callable
 
 import uvicorn
 
-from app.config import Settings, data_root, load_settings
+from app.config import (
+    Settings,
+    data_root,
+    load_settings,
+    migrate_legacy_user_files,
+    user_home_dir,
+)
 
 
 WINDOW_TITLE = "MyAgent"
@@ -34,11 +40,8 @@ logger = logging.getLogger("myagent.desktop")
 
 
 def user_data_root() -> Path:
-    """返回桌面模式的数据目录，默认为 %LOCALAPPDATA%/MyAgent。"""
-    base = os.environ.get("LOCALAPPDATA")
-    if base:
-        return Path(base) / "MyAgent"
-    return Path.home() / ".myagent"
+    """返回用户数据根目录，默认 %USERPROFILE%\\.myagent。"""
+    return user_home_dir()
 
 
 @dataclass(frozen=True)
@@ -47,6 +50,16 @@ class DesktopPaths:
     config_file: Path
     log_file: Path
     webview_storage: Path
+    env_file: Path | None = None
+    sessions_dir: Path | None = None
+
+    @property
+    def resolved_env_file(self) -> Path:
+        return self.env_file or (self.data_dir / ".env")
+
+    @property
+    def resolved_sessions_dir(self) -> Path:
+        return self.sessions_dir or (self.data_dir / "sessions")
 
 
 def desktop_paths(root: Path | None = None) -> DesktopPaths:
@@ -56,6 +69,8 @@ def desktop_paths(root: Path | None = None) -> DesktopPaths:
         config_file=base / "config.json",
         log_file=base / "logs" / "myagent.log",
         webview_storage=base / "webview",
+        env_file=base / ".env",
+        sessions_dir=base / "sessions",
     )
 
 
@@ -270,6 +285,8 @@ def main(
 ) -> None:
     """启动后台服务并打开原生桌面窗口，窗口关闭后退出。"""
     resolved_paths = paths or desktop_paths()
+    if paths is None:
+        migrate_legacy_user_files(resolved_paths.data_dir)
     configure_desktop_logging(resolved_paths.log_file)
     resolved_settings = settings or load_settings()
 
@@ -281,7 +298,11 @@ def main(
 
     saved_workspace = load_saved_workspace(resolved_paths.config_file)
     workspace = saved_workspace or str(data_root().resolve())
-    app = create_app(settings=resolved_settings, default_workspace=workspace)
+    app = create_app(
+        settings=resolved_settings,
+        default_workspace=workspace,
+        sessions_dir=resolved_paths.resolved_sessions_dir,
+    )
 
     port = pick_port(resolved_settings.host, resolved_settings.port)
     server = DesktopServer(app, resolved_settings.host, port)

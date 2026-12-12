@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import Any, Awaitable, TypeVar
+from typing import Any, Awaitable, Callable, TypeVar
 
 from app.model import ModelClient, ModelError
 from app.schemas import TaskState, ToolCallRequest
@@ -18,6 +18,8 @@ from app.tools.registry import ToolRegistry
 logger = logging.getLogger("myagent.agent")
 
 T = TypeVar("T")
+TITLE_WAIT_GRACE_SECONDS = 2.5
+TitleUpdateHandler = Callable[[str, str, str], dict[str, Any] | None]
 
 
 class TaskStopped(Exception):
@@ -46,13 +48,16 @@ class AgentRunner:
         model: ModelClient,
         registry: ToolRegistry,
         thinking_config: ThinkingConfig | None = None,
+        on_auto_title: TitleUpdateHandler | None = None,
     ) -> None:
         self.task = task
         self.session = session
         self.model = model
         self.registry = registry
         self.thinking_config = thinking_config or ThinkingConfig()
+        self._on_auto_title = on_auto_title
         self._thinking: ThinkingTracker | None = None
+        self._title_task: asyncio.Task[None] | None = None
         self._finished = False
 
     async def run(self) -> None:
@@ -60,6 +65,8 @@ class AgentRunner:
         logger.info("任务开始 task=%s workspace=%s", task.id, task.workspace)
         await task.set_state(TaskState.RUNNING)
         self.session.messages.append({"role": "user", "content": task.prompt})
+        self.session.save()
+        self._maybe_start_title_generation()
         try:
             while True:
                 self._raise_if_stopped()
@@ -95,6 +102,7 @@ class AgentRunner:
                 self.session.messages.append(assistant_message)
                 self.session.record_assistant(task.id, content)
                 await task.publish("model.message", {"content": content, "final": True})
+                await self._await_title_gracefully()
                 await self._finish(
                     TaskState.COMPLETED,
                     "task.completed",
@@ -103,6 +111,7 @@ class AgentRunner:
                 return
         except TaskStopped:
             await self._safe_cancel_thinking()
+            await self._safe_cancel_title()
             self.session.close_running_tools()
             self.session.record_notice(task.id, "stopped", "任务已停止。")
             await self._finish(
@@ -112,6 +121,7 @@ class AgentRunner:
             )
         except ModelError as exc:
             await self._safe_cancel_thinking()
+            await self._safe_cancel_title()
             task.error = exc.message
             self.session.close_running_tools()
             self.session.record_notice(task.id, "failed", exc.message)
@@ -122,6 +132,7 @@ class AgentRunner:
             )
         except asyncio.CancelledError:
             await self._safe_cancel_thinking()
+            await self._safe_cancel_title()
             self.session.close_running_tools()
             task.error = "任务已停止。"
             self.session.record_notice(task.id, "stopped", "任务已停止。")
@@ -134,6 +145,7 @@ class AgentRunner:
         except Exception as exc:  # noqa: BLE001 - 任务边界必须兜底，服务不能退出
             logger.warning("任务异常 task=%s type=%s", task.id, type(exc).__name__)
             await self._safe_cancel_thinking()
+            await self._safe_cancel_title()
             message = f"任务执行异常：{type(exc).__name__}"
             task.error = message
             self.session.close_running_tools()
@@ -185,6 +197,7 @@ class AgentRunner:
         if reasoning_content is not None:
             assistant_message["reasoning_content"] = reasoning_content
         self.session.messages.append(assistant_message)
+        self.session.save()
 
         for call in tool_calls:
             self._raise_if_stopped()
@@ -258,6 +271,74 @@ class AgentRunner:
                 ),
             }
         )
+        self.session.save()
+
+    def _maybe_start_title_generation(self) -> None:
+        if not self.task.is_first_turn or self.session.title_source != "pending":
+            return
+        generator = getattr(self.model, "generate_title", None)
+        if not callable(generator):
+            self._apply_title_update("", "fallback")
+            return
+        self._title_task = asyncio.create_task(
+            self._generate_title_async(generator, self.task.prompt, self.session.id),
+            name=f"myagent-title-{self.session.id}",
+        )
+
+    def _apply_title_update(self, title: str, source: str) -> dict[str, Any] | None:
+        if self._on_auto_title is not None:
+            return self._on_auto_title(self.session.id, title, source)
+        if self.session.title_source == "user":
+            return None
+        if source == "auto" and title.strip():
+            self.session.title = title.strip()
+        self.session.title_source = source
+        self.session.save()
+        return self.session.summary()
+
+    async def _generate_title_async(
+        self,
+        generator: Callable[[str], Awaitable[str]],
+        prompt: str,
+        session_id: str,
+    ) -> None:
+        try:
+            title = await generator(prompt)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 标题生成失败不影响主任务
+            logger.warning(
+                "自动生成会话标题失败 session=%s type=%s",
+                session_id,
+                type(exc).__name__,
+            )
+            self._apply_title_update("", "fallback")
+            return
+
+        updated = self._apply_title_update(title, "auto")
+        if updated is not None:
+            await self.task.publish(
+                "session.title_updated",
+                {
+                    "session_id": updated["id"],
+                    "title": updated["title"],
+                    "title_source": updated["title_source"],
+                    "workspace": updated["workspace"],
+                },
+            )
+
+    async def _await_title_gracefully(self) -> None:
+        title_task = self._title_task
+        if title_task is None or title_task.done():
+            return
+        try:
+            await asyncio.wait_for(
+                asyncio.shield(title_task), timeout=TITLE_WAIT_GRACE_SECONDS
+            )
+        except asyncio.TimeoutError:
+            logger.debug("会话标题仍在后台生成，先结束主任务。")
+        except Exception:  # noqa: BLE001 - 标题异常不影响主任务终态
+            pass
 
     async def _await_or_stop(self, awaitable: Awaitable[T]) -> T:
         """等待模型或工具完成，同时响应用户停止。"""
@@ -297,6 +378,17 @@ class AgentRunner:
             await tracker.cancel()
         except asyncio.CancelledError:
             pass
+
+    async def _safe_cancel_title(self) -> None:
+        title_task = self._title_task
+        if title_task is None or title_task.done():
+            return
+        title_task.cancel()
+        try:
+            await title_task
+        except (asyncio.CancelledError, Exception):  # noqa: BLE001
+            pass
+        self._apply_title_update("", "fallback")
 
     async def _finish(
         self,

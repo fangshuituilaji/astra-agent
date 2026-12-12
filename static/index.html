@@ -16,16 +16,17 @@
   <symbol id="terminal" viewBox="0 0 24 24"><path d="M5 7l5 5-5 5M13 17h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6V3zM14 3v5h5" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
   <symbol id="shield" viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4.4-3 7.4-7 9-4-1.6-7-4.6-7-9V6l7-3z" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+  <symbol id="edit" viewBox="0 0 24 24"><path d="M4 20h4l10.5-10.5a1.5 1.5 0 000-2.1L16.6 5.5a1.5 1.5 0 00-2.1 0L4 16v4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+  <symbol id="trash" viewBox="0 0 24 24"><path d="M5 7h14M9 7V5a1 1 0 011-1h4a1 1 0 011 1v2M8 7l1 12a1 1 0 001 1h4a1 1 0 001-1l1-12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 </svg>
 
 <div class="app">
   <aside class="sidebar">
     <div class="brand"><div class="logo"><svg><use href="#spark"/></svg></div>MyAgent</div>
     <button class="new-task" id="newTask" type="button"><svg width="16" height="16"><use href="#plus"/></svg>新建任务</button>
-    <div class="nav-label">当前会话</div>
-    <div class="session active">
-      <svg><use href="#chat"/></svg>
-      <span id="sessionLabel">本地会话</span>
+    <div class="nav-label">按工作目录分类 · 历史会话</div>
+    <div class="session-groups" id="sessionGroups">
+      <div class="session-empty">暂无历史会话</div>
     </div>
     <div class="sidebar-foot">
       <span class="local-badge"><span class="dot"></span>本地运行 · 数据不会上传</span>
@@ -35,7 +36,11 @@
 
   <main class="main">
     <header class="topbar">
-      <div class="crumb">工作台 / <strong id="crumbTitle">新任务</strong></div>
+      <div class="crumb">
+        <span>工作台 /</span>
+        <strong id="crumbTitle">新任务</strong>
+        <button class="crumb-edit" id="editCrumbTitle" type="button" title="修改会话标题" aria-label="修改会话标题" hidden><svg><use href="#edit"/></svg></button>
+      </div>
       <div class="topbar-right">
         <span class="run-badge idle" id="runBadge"><span class="dot"></span><span id="runBadgeText">空闲</span></span>
         <div class="path" title="当前工作目录">

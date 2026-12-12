@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, field_validator
 
 PROMPT_MAX_LENGTH = 20_000
 WORKSPACE_MAX_LENGTH = 1_000
+SESSION_TITLE_MAX_LENGTH = 60
 
 
 class TaskState(str, Enum):
@@ -42,6 +43,18 @@ class TaskCreateRequest(BaseModel):
         cleaned = value.strip()
         if not cleaned:
             raise ValueError("工作目录不能为空。")
+        return cleaned
+
+
+class SessionRenameRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=SESSION_TITLE_MAX_LENGTH)
+
+    @field_validator("title")
+    @classmethod
+    def title_must_not_be_blank(cls, value: str) -> str:
+        cleaned = " ".join(value.split())
+        if not cleaned:
+            raise ValueError("会话标题不能为空。")
         return cleaned
 
 

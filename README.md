@@ -8,11 +8,12 @@
 - Agent 主循环：模型回复 → 工具调用 → 本地执行 → 结果回传模型 → 最终回复。
 - 四个内置工具：`read_file`、`write_file`、`list_files`、`run_command`。
 - 思考过程展示：流式接收 `reasoning_content`，按 600 字分段生成 40 字内摘要并逐段拼接展示；不足 100 字的短思考直接展示原文，长思考点开可查看完整原文。
-- 本地 Web 工作台：工作目录、对话记录、模型回复 Markdown 渲染、思考行、工具卡片、状态、耗时、停止与新建任务。
-- SSE 实时推送任务状态、思考摘要、模型消息和工具执行事件。
+- 本地 Web 工作台：工作目录、按工作目录分类的持久化历史会话、自动/手动会话标题、模型回复 Markdown 渲染、思考行、工具卡片、状态、耗时、停止与新建任务。
+- 会话持久化与自动标题：所有会话独立保存至 `%USERPROFILE%\.myagent\sessions\`，重启后完整恢复记忆；新会话首条输入并行调用关闭思考模式的 `deepseek-flash` 自动生成简短标题，用户可随时修改标题。
+- SSE 实时推送任务状态、思考摘要、会话标题更新、模型消息和工具执行事件。
 - 执行控制：命令超时、输出截断、工作目录边界、手动停止。
 - 页面刷新后恢复当前会话与正在运行的任务状态。
-- 桌面启动器：双击 `MyAgent.exe` 打开原生桌面窗口，首次启动通过文件夹选择框选择工作目录并记忆，关闭窗口即退出。
+- 桌面启动器与 Windows 安装包：提供单文件图形安装包 `MyAgent-Setup.exe`（支持选目录、自动覆盖更新、快捷方式与卸载）；配置文件与会话统一存放在 `%USERPROFILE%\.myagent\`，关闭窗口即退出。
 
 ## 环境要求
 
@@ -32,7 +33,7 @@ python -m venv .venv
 
 ## 配置
 
-密钥通过环境变量或项目根目录的 `.env` 读取，优先使用真实环境变量。`.env` 已被 `.gitignore` 忽略，不会提交到仓库，也不会进入前端。
+密钥通过环境变量或用户目录的 `%USERPROFILE%\.myagent\.env` 读取（优先使用真实环境变量，缺失时再回退读取项目或程序目录 `.env`）。`.env` 已被 `.gitignore` 忽略，不会提交到仓库，也不会进入前端或安装包。
 
 | 配置项 | 说明 | 必需 |
 |---|---|---|
@@ -85,27 +86,31 @@ export DEEPSEEK_MODEL="deepseek-flash"
 
 `.env` 加载逻辑是项目内置的，不需要额外安装 `python-dotenv`。未配置模型时服务仍可启动，但任务提交会返回可读的配置缺失提示。思考相关配置都有默认值，不写也能正常使用。
 
-## 桌面版
+## 桌面版与安装包
 
-双击 `MyAgent.exe` 即可打开原生桌面窗口，不经过浏览器。首次启动会弹出系统文件夹选择框（类似安装程序选择安装位置），选择的工作目录保存在 `%LOCALAPPDATA%\MyAgent\config.json`，下次启动自动沿用；界面顶部的文件夹按钮可随时重新选择。
+提供单文件图形化 Windows 安装包 `dist/MyAgent-Setup.exe`：双击即可安装（默认安装到 `%LOCALAPPDATA%\Programs\MyAgent`，无需管理员权限），再次运行新版本安装包会自动识别原安装目录一键覆盖更新，并完整保留 `%USERPROFILE%\.myagent\` 下的配置文件与历史会话；同时创建桌面/开始菜单快捷方式并注册 Windows 应用卸载入口（`Uninstall.exe`）。
 
-开发调试（源码运行，使用项目根目录 `.env`）：
+首次启动 `MyAgent.exe` 会弹出系统文件夹选择框，选择的工作目录保存在 `%USERPROFILE%\.myagent\config.json`（若存在旧版 `%LOCALAPPDATA%\MyAgent\config.json` 会自动迁移），下次启动自动沿用；界面顶部的“选择”按钮可随时重新选择。
+
+开发调试（源码运行）：
 
 ```bash
 .venv/Scripts/python -m app.desktop
 ```
 
-构建 exe：
+构建绿色版 exe 与单文件安装包：
 
 ```bash
 .venv/Scripts/pip install -r requirements-build.txt
+# 仅构建绿色目录版：dist/MyAgent/MyAgent.exe
 .venv/Scripts/python tools/build_desktop.py
-# 产物：dist/MyAgent/MyAgent.exe
+# 一键构建绿色版 + 单文件安装包：dist/MyAgent-Setup.exe（不含真实 .env 密钥）
+.venv/Scripts/python tools/build_installer.py
 ```
 
-打包后的程序从 **exe 同目录的 `.env`** 读取配置；构建脚本会把 `.env`（存在时）和 `.env.example` 复制到产物目录，分发前请移除其中的真实密钥。
+安装版与桌面版统一从 **`%USERPROFILE%\.myagent\.env`** 读取配置（缺失时回退程序同目录 `.env`），历史会话保存在 `%USERPROFILE%\.myagent\sessions\`，日志写入 `%USERPROFILE%\.myagent\logs\myagent.log`，WebView2 数据位于 `%USERPROFILE%\.myagent\webview\`。安装包内只含 `.env.example` 模板，绝不内嵌构建机的真实密钥。
 
-桌面窗口默认尺寸取屏幕可用区域约 80%，最小 1024×640；`MYAGENT_PORT` 被占用时自动改用空闲端口。日志写入 `%LOCALAPPDATA%\MyAgent\logs\myagent.log`，关闭窗口即退出并停止后台服务。
+桌面窗口默认尺寸取屏幕可用区域约 80%，最小 1024×640；`MYAGENT_PORT` 被占用时自动改用空闲端口，关闭窗口即退出并停止后台服务。
 
 ## 使用说明
 
@@ -115,7 +120,9 @@ export DEEPSEEK_MODEL="deepseek-flash"
 - **思考行**：与工具行样式一致，行内显示“思考”和按段拼接的摘要；不足 100 字的短思考直接显示原文，长思考点击行可展开完整原文。
 - **工具卡片**：展示工具名、关键参数、运行状态、耗时和输出；命令输出与文件内容有长度上限，超出会标记截断。
 - **停止**：停止会终止当前子进程、中断模型等待并取消未完成的摘要请求，任务进入“已停止”状态。
-- **新建任务**：清空当前会话（进程内存）并回到欢迎页；任务运行中不能新建。
+- **会话持久化与目录分类**：每次对话自动落盘到 `%USERPROFILE%\.myagent\sessions\`；左侧栏按工作目录自动归类展示历史会话，点击可切换并恢复完整对话记忆与工作目录，悬停或双击标题可手动修改名称（也可删除会话）。
+- **自动生成标题**：每个新会话收到首条用户输入时，并行调用关闭思考模式的 `deepseek-flash` 生成简短标题；用户手动改名后会被锁定，不再被自动覆盖。
+- **新建任务**：开启新的空白草稿会话并回到欢迎页（历史会话保留在左侧列表中）；任务运行中不能新建或切换会话。
 - **刷新恢复**：页面重新加载后会从 `/api/state` 恢复会话（含思考原文与摘要），并重新订阅正在运行任务的 SSE 事件。
 
 ## 测试
@@ -131,7 +138,8 @@ export DEEPSEEK_MODEL="deepseek-flash"
 - 思考分段（600 字上限、标点回看、硬切兜底）、100 字阈值、摘要并发与超时、单段摘要失败降级、停止时取消未完成摘要、`reasoning_content` 回传。
 - API 校验、任务冲突、停止幂等、SSE 事件与断点续传、请求体上限、密钥不出现在响应中。
 - Markdown 渲染：标题、表格、引用、多级嵌套列表、行内/块级代码、安全链接及 XSS 转义拦截。
-- 桌面启动器：端口选择、服务就绪与关闭、窗口参数装配、工作目录记忆、路径分层。
+- 会话持久化与标题：多工作目录分组、独立 JSON 原子落盘、重启恢复记忆、无思考自动标题生成、手动改名锁保护与删除。
+- 桌面启动器与安装包：端口选择、服务就绪与关闭、窗口参数装配、工作目录记忆、路径分层、静默安装/覆盖升级数据保留与卸载。
 - 技术文档与文档一致性约束。
 
 ### 浏览器端到端验证（不消耗真实 API）
@@ -175,7 +183,8 @@ app/
   thinking.py        思考累积、分段、摘要任务与降级
   model.py           DeepSeek 调用与响应解析
   events.py          SSE 事件定义与序列化
-  tasks.py           当前任务、停止状态和会话记录
+  sessions.py        ~/.myagent/sessions 持久化存储与工作目录分组
+  tasks.py           当前任务、停止状态与多会话管理
   tools/
     registry.py      工具注册、参数校验与调用分发
     files.py         文件读取、写入和目录列表
@@ -188,8 +197,11 @@ static/
 assets/
   icon.ico           桌面版应用图标
 tools/
-  build_desktop.py   PyInstaller 构建脚本
-MyAgent.spec         PyInstaller 打包配置
+  build_desktop.py   PyInstaller 桌面版构建脚本
+  build_installer.py 单文件 Windows 安装包构建脚本
+  installer_app.py   图形化安装 / 更新 / 卸载向导
+MyAgent.spec         桌面版 PyInstaller 打包配置
+MyAgent-Setup.spec   单文件安装包 PyInstaller 配置
 tests/               自动化测试与假模型服务
 docs/                产品设计文档与技术文档
 ```
@@ -205,4 +217,4 @@ docs/                产品设计文档与技术文档
 
 ## MVP 范围
 
-当前不包含多 Agent 协作、其他模型提供商、插件机制、命令审批 UI、Token 预算、长期记忆、上下文压缩、会话持久化与历史恢复。会话和任务状态只保存在当前服务进程内存中，服务重启后清空。
+当前不包含多 Agent 协作、其他模型提供商、插件机制、命令审批 UI、Token 预算、跨会话长期记忆、上下文压缩与中断任务断点续跑。单会话的完整上下文与对话记录持久化保存在 `%USERPROFILE%\.myagent\sessions\` 目录中，重启软件后可随时切回继续对话。

@@ -52,8 +52,10 @@ class TechnicalDesignTests(unittest.TestCase):
         self.assertIn("密钥不出现在前端、响应或日志中", self.content)
 
     def test_document_keeps_mvp_scope_limited(self):
-        for deferred_feature in ("长期记忆", "上下文压缩", "任务恢复", "持久化历史"):
+        for deferred_feature in ("跨会话长期记忆", "上下文压缩", "中断任务恢复"):
             self.assertIn(deferred_feature, self.content)
+        self.assertIn(".myagent", self.content)
+        self.assertIn("MyAgent-Setup.exe", self.content)
 
 
 if __name__ == "__main__":

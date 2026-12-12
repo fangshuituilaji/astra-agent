@@ -1,0 +1,880 @@
+"""MyAgent Windows 图形化安装 / 更新 / 卸载向导（零外部依赖）。
+
+支持：
+- 双击运行进入原生 tkinter 图形安装向导，自动检测已有安装目录实现一键覆盖更新；
+- 安装完成后在目标目录写入 Uninstall.exe，并注册 Windows 当前用户卸载入口（无需管理员权限）；
+- 配置文件与历史会话统一存放在 %USERPROFILE%\\.myagent，覆盖更新与默认卸载均完整保留用户数据；
+- 命令行静默模式：
+    MyAgent-Setup.exe --silent [--dir <路径>] [--no-shortcuts] [--no-launch]
+    Uninstall.exe --silent [--dir <路径>] [--remove-data]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import zipfile
+from pathlib import Path
+from typing import Any, Callable
+
+try:
+    import winreg
+except ImportError:  # pragma: no cover - 仅非 Windows 环境
+    winreg = None  # type: ignore[assignment]
+
+
+APP_NAME = "MyAgent"
+PUBLISHER = "MyAgent"
+UNINSTALL_REG_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MyAgent"
+PAYLOAD_ZIP_NAME = "MyAgent-payload.zip"
+UNINSTALLER_EXE_NAME = "Uninstall.exe"
+META_FILE_NAME = "install_meta.json"
+
+
+def _load_app_version() -> str:
+    try:
+        from app import __version__  # noqa: PLC0415
+
+        return str(__version__)
+    except Exception:  # noqa: BLE001
+        return "0.2.0"
+
+
+APP_VERSION = _load_app_version()
+
+
+def bundle_resource_dir() -> Path:
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS).resolve()
+    return Path(__file__).resolve().parents[1]
+
+
+def default_payload_zip() -> Path:
+    base = bundle_resource_dir()
+    candidate = base / PAYLOAD_ZIP_NAME
+    if candidate.is_file():
+        return candidate
+    return base / "build" / "installer_payload" / PAYLOAD_ZIP_NAME
+
+
+def default_icon_path() -> Path | None:
+    base = bundle_resource_dir()
+    for candidate in (base / "icon.ico", base / "assets" / "icon.ico"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def default_user_home() -> Path:
+    override = os.environ.get("MYAGENT_HOME", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    return (Path.home() / ".myagent").resolve()
+
+
+def default_install_dir() -> Path:
+    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app_data:
+        return (Path(local_app_data) / "Programs" / APP_NAME).resolve()
+    return (Path.home() / "MyAgent").resolve()
+
+
+def desktop_shortcut_path() -> Path:
+    return Path.home() / "Desktop" / f"{APP_NAME}.lnk"
+
+
+def start_menu_dir() -> Path:
+    appdata = os.environ.get("APPDATA", "").strip()
+    if appdata:
+        return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / APP_NAME
+    return Path.home() / "Start Menu" / APP_NAME
+
+
+def read_install_registry(subkey: str = UNINSTALL_REG_SUBKEY) -> dict[str, str] | None:
+    if winreg is None:
+        return None
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey) as key:
+            result: dict[str, str] = {}
+            for name in ("InstallLocation", "DisplayVersion", "UninstallString"):
+                try:
+                    value, _ = winreg.QueryValueEx(key, name)
+                    if isinstance(value, str):
+                        result[name] = value
+                except OSError:
+                    pass
+            return result or None
+    except OSError:
+        return None
+
+
+def write_install_registry(
+    target_dir: Path,
+    version: str,
+    uninstaller_path: Path,
+    subkey: str = UNINSTALL_REG_SUBKEY,
+) -> None:
+    if winreg is None:
+        return
+    exe_path = target_dir / "MyAgent.exe"
+    estimated_kb = max(1, _directory_size_bytes(target_dir) // 1024)
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, subkey) as key:
+        winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, APP_NAME)
+        winreg.SetValueEx(key, "DisplayVersion", 0, winreg.REG_SZ, version)
+        winreg.SetValueEx(key, "Publisher", 0, winreg.REG_SZ, PUBLISHER)
+        winreg.SetValueEx(key, "InstallLocation", 0, winreg.REG_SZ, str(target_dir))
+        winreg.SetValueEx(key, "DisplayIcon", 0, winreg.REG_SZ, str(exe_path))
+        winreg.SetValueEx(
+            key,
+            "UninstallString",
+            0,
+            winreg.REG_SZ,
+            f'"{uninstaller_path}" --uninstall --dir "{target_dir}"',
+        )
+        winreg.SetValueEx(
+            key,
+            "QuietUninstallString",
+            0,
+            winreg.REG_SZ,
+            f'"{uninstaller_path}" --uninstall --silent --dir "{target_dir}"',
+        )
+        winreg.SetValueEx(key, "NoModify", 0, winreg.REG_DWORD, 1)
+        winreg.SetValueEx(key, "NoRepair", 0, winreg.REG_DWORD, 1)
+        winreg.SetValueEx(key, "EstimatedSize", 0, winreg.REG_DWORD, estimated_kb)
+
+
+def delete_install_registry(subkey: str = UNINSTALL_REG_SUBKEY) -> None:
+    if winreg is None:
+        return
+    try:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, subkey)
+    except OSError:
+        pass
+
+
+def _directory_size_bytes(path: Path) -> int:
+    total = 0
+    if not path.is_dir():
+        return 0
+    for item in path.rglob("*"):
+        if item.is_file():
+            try:
+                total += item.stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def _run_hidden(command: list[str], timeout: float = 15.0) -> subprocess.CompletedProcess[str]:
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        creationflags=creationflags,
+    )
+
+
+def stop_running_myagent() -> None:
+    """尝试停止正在运行的 MyAgent.exe，避免覆盖安装或卸载时文件被锁。"""
+    if os.name != "nt":
+        return
+    try:
+        _run_hidden(["taskkill", "/IM", "MyAgent.exe", "/T"], timeout=5.0)
+        time.sleep(0.5)
+        _run_hidden(["taskkill", "/F", "/IM", "MyAgent.exe", "/T"], timeout=5.0)
+        time.sleep(0.3)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def create_windows_shortcut(
+    shortcut_path: Path,
+    target_path: Path,
+    *,
+    arguments: str = "",
+    working_dir: Path | None = None,
+    icon_path: Path | None = None,
+    description: str = "",
+) -> Path:
+    """使用 Windows 内置 WScript.Shell 创建 .lnk 快捷方式。"""
+    shortcut_path.parent.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        shortcut_path.write_text(str(target_path), encoding="utf-8")
+        return shortcut_path
+
+    def ps_quote(text: str) -> str:
+        return "'" + text.replace("'", "''") + "'"
+
+    lines = [
+        "$sh = New-Object -ComObject WScript.Shell",
+        f"$sc = $sh.CreateShortcut({ps_quote(str(shortcut_path))})",
+        f"$sc.TargetPath = {ps_quote(str(target_path))}",
+    ]
+    if arguments:
+        lines.append(f"$sc.Arguments = {ps_quote(arguments)}")
+    if working_dir is not None:
+        lines.append(f"$sc.WorkingDirectory = {ps_quote(str(working_dir))}")
+    if icon_path is not None:
+        lines.append(f"$sc.IconLocation = {ps_quote(str(icon_path))}")
+    if description:
+        lines.append(f"$sc.Description = {ps_quote(description)}")
+    lines.append("$sc.Save()")
+
+    proc = _run_hidden(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "; ".join(lines)],
+        timeout=15.0,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"创建快捷方式失败：{proc.stderr.strip() or proc.stdout.strip()}")
+    return shortcut_path
+
+
+def ensure_user_home_initialized(
+    user_home: Path,
+    env_example: Path | None = None,
+    *,
+    migrate_legacy: bool = True,
+    legacy_dir: Path | None = None,
+) -> Path:
+    """初始化 ~/.myagent 目录；绝不覆盖已存在的用户配置或会话文件。"""
+    home = user_home.resolve()
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "sessions").mkdir(parents=True, exist_ok=True)
+    (home / "logs").mkdir(parents=True, exist_ok=True)
+
+    if env_example and env_example.is_file():
+        shutil.copy2(env_example, home / ".env.example")
+        env_target = home / ".env"
+        if not env_target.is_file():
+            shutil.copy2(env_example, env_target)
+
+    # 首次安装升级时，若旧版 %LOCALAPPDATA%\MyAgent\config.json 存在则平滑迁移。
+    config_target = home / "config.json"
+    if migrate_legacy and not config_target.is_file():
+        if legacy_dir is None:
+            local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+            legacy_dir = Path(local_app_data) / "MyAgent" if local_app_data else None
+        legacy_config = legacy_dir / "config.json" if legacy_dir else None
+        if legacy_config and legacy_config.is_file():
+            try:
+                shutil.copy2(legacy_config, config_target)
+            except OSError:
+                pass
+    return home
+
+
+def _safe_extract_zip(payload_zip: Path, destination: Path) -> None:
+    """安全解压 ZIP，拒绝任何目录穿越条目。"""
+    dest_root = destination.resolve()
+    with zipfile.ZipFile(payload_zip, "r") as archive:
+        for member in archive.infolist():
+            member_path = (dest_root / member.filename).resolve()
+            if member_path != dest_root and dest_root not in member_path.parents:
+                raise ValueError(f"压缩包包含非法路径：{member.filename}")
+        archive.extractall(dest_root)
+
+
+def install_application(
+    payload_zip: Path,
+    target_dir: Path,
+    *,
+    version: str = APP_VERSION,
+    create_desktop_shortcut: bool = True,
+    create_start_menu_shortcut: bool = True,
+    user_home: Path | None = None,
+    registry_subkey: str | None = UNINSTALL_REG_SUBKEY,
+    desktop_lnk: Path | None = None,
+    start_menu_folder: Path | None = None,
+    installer_exe: Path | None = None,
+    stop_running: bool = True,
+    migrate_legacy: bool = True,
+    progress_cb: Callable[[int, str], None] | None = None,
+) -> dict[str, Any]:
+    """执行安装或覆盖更新，返回安装摘要。"""
+    if not payload_zip.is_file():
+        raise FileNotFoundError(f"未找到安装包载荷：{payload_zip}")
+
+    def report(percent: int, message: str) -> None:
+        if progress_cb is not None:
+            progress_cb(percent, message)
+
+    resolved_target = target_dir.expanduser().resolve()
+    resolved_home = (user_home or default_user_home()).expanduser().resolve()
+
+    if stop_running:
+        report(10, "正在检查运行中的 MyAgent 进程…")
+        stop_running_myagent()
+
+    report(25, "正在准备安装目录…")
+    resolved_target.mkdir(parents=True, exist_ok=True)
+    # 清理旧程序核心文件（保留用户可能自行放进去的非程序文件）
+    old_internal = resolved_target / "_internal"
+    if old_internal.is_dir():
+        shutil.rmtree(old_internal)
+    old_exe = resolved_target / "MyAgent.exe"
+    if old_exe.is_file():
+        old_exe.unlink()
+
+    report(50, "正在解压程序文件…")
+    _safe_extract_zip(payload_zip, resolved_target)
+
+    exe_path = resolved_target / "MyAgent.exe"
+    if not exe_path.is_file():
+        raise RuntimeError(f"解压完成后未找到 {exe_path}")
+
+    report(70, "正在写入卸载程序…")
+    uninstaller_path = resolved_target / UNINSTALLER_EXE_NAME
+    source_installer = installer_exe
+    if source_installer is None and getattr(sys, "frozen", False):
+        source_installer = Path(sys.executable).resolve()
+    if (
+        source_installer is not None
+        and source_installer.is_file()
+        and source_installer.resolve() != uninstaller_path.resolve()
+    ):
+        shutil.copy2(source_installer, uninstaller_path)
+    elif not uninstaller_path.exists():
+        # 源码单测环境：写入占位说明或空卸载器路径引用
+        uninstaller_path = exe_path
+
+    report(80, "正在初始化用户目录 ~/.myagent（保留已有配置与会话）…")
+    env_example = resolved_target / ".env.example"
+    ensure_user_home_initialized(
+        resolved_home,
+        env_example=env_example if env_example.is_file() else None,
+        migrate_legacy=migrate_legacy,
+    )
+
+    shortcuts: list[str] = []
+    report(90, "正在创建快捷方式与卸载注册信息…")
+    if create_desktop_shortcut:
+        lnk = desktop_lnk or desktop_shortcut_path()
+        create_windows_shortcut(
+            lnk,
+            exe_path,
+            working_dir=resolved_target,
+            icon_path=exe_path,
+            description="MyAgent 本地个人 Agent 工作台",
+        )
+        shortcuts.append(str(lnk))
+
+    if create_start_menu_shortcut:
+        menu_dir = start_menu_folder or start_menu_dir()
+        app_lnk = create_windows_shortcut(
+            menu_dir / f"{APP_NAME}.lnk",
+            exe_path,
+            working_dir=resolved_target,
+            icon_path=exe_path,
+            description="MyAgent 本地个人 Agent 工作台",
+        )
+        shortcuts.append(str(app_lnk))
+        if uninstaller_path.is_file() and uninstaller_path != exe_path:
+            uninst_lnk = create_windows_shortcut(
+                menu_dir / f"卸载 {APP_NAME}.lnk",
+                uninstaller_path,
+                arguments=f'--uninstall --dir "{resolved_target}"',
+                working_dir=resolved_target,
+                icon_path=exe_path,
+                description="卸载 MyAgent",
+            )
+            shortcuts.append(str(uninst_lnk))
+
+    if registry_subkey:
+        write_install_registry(
+            resolved_target,
+            version=version,
+            uninstaller_path=uninstaller_path,
+            subkey=registry_subkey,
+        )
+
+    meta = {
+        "app": APP_NAME,
+        "version": version,
+        "install_dir": str(resolved_target),
+        "user_home": str(resolved_home),
+        "shortcuts": shortcuts,
+        "installed_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+    }
+    (resolved_target / META_FILE_NAME).write_text(
+        json.dumps(meta, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    report(100, "安装完成！")
+    return meta
+
+
+def uninstall_application(
+    target_dir: Path,
+    *,
+    remove_user_data: bool = False,
+    user_home: Path | None = None,
+    registry_subkey: str | None = UNINSTALL_REG_SUBKEY,
+    desktop_lnk: Path | None = None,
+    start_menu_folder: Path | None = None,
+    stop_running: bool = True,
+    defer_self_delete: bool = False,
+    progress_cb: Callable[[int, str], None] | None = None,
+) -> None:
+    """卸载已安装的程序、快捷方式和卸载注册表项；默认保留 ~/.myagent 用户数据。"""
+    def report(percent: int, message: str) -> None:
+        if progress_cb is not None:
+            progress_cb(percent, message)
+
+    resolved_target = target_dir.expanduser().resolve()
+    resolved_home = (user_home or default_user_home()).expanduser().resolve()
+
+    if stop_running:
+        report(15, "正在关闭运行中的 MyAgent…")
+        stop_running_myagent()
+
+    report(40, "正在移除快捷方式…")
+    meta_shortcuts: list[str] = []
+    meta_file = resolved_target / META_FILE_NAME
+    if meta_file.is_file():
+        try:
+            meta_data = json.loads(meta_file.read_text(encoding="utf-8"))
+            if isinstance(meta_data, dict) and isinstance(meta_data.get("shortcuts"), list):
+                meta_shortcuts = [str(item) for item in meta_data["shortcuts"]]
+        except (OSError, ValueError):
+            pass
+
+    for item in meta_shortcuts:
+        path = Path(item)
+        if path.is_file():
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+    d_lnk = desktop_lnk or desktop_shortcut_path()
+    if d_lnk.is_file():
+        try:
+            d_lnk.unlink()
+        except OSError:
+            pass
+
+    menu_dir = start_menu_folder or start_menu_dir()
+    if menu_dir.is_dir():
+        shutil.rmtree(menu_dir, ignore_errors=True)
+
+    report(65, "正在移除注册表卸载信息…")
+    if registry_subkey:
+        delete_install_registry(registry_subkey)
+
+    if remove_user_data and resolved_home.is_dir():
+        report(80, "正在清理用户数据目录…")
+        shutil.rmtree(resolved_home, ignore_errors=True)
+
+    report(90, "正在删除程序文件…")
+    if resolved_target.is_dir():
+        if defer_self_delete and os.name == "nt":
+            # 卸载器自身正在 target_dir 中运行：先删其他文件，再由延迟命令删剩余目录
+            self_exe = Path(sys.executable).resolve() if getattr(sys, "frozen", False) else None
+            for child in list(resolved_target.iterdir()):
+                if self_exe is not None and child.resolve() == self_exe:
+                    continue
+                if child.is_dir():
+                    shutil.rmtree(child, ignore_errors=True)
+                else:
+                    try:
+                        child.unlink()
+                    except OSError:
+                        pass
+            cmd = f'timeout /t 2 /nobreak >nul & rmdir /s /q "{resolved_target}"'
+            subprocess.Popen(
+                ["cmd.exe", "/c", cmd],
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                close_fds=True,
+            )
+        else:
+            shutil.rmtree(resolved_target, ignore_errors=True)
+
+    report(100, "卸载完成！")
+
+
+def launch_installed_app(target_dir: Path) -> None:
+    exe = target_dir / "MyAgent.exe"
+    if not exe.is_file():
+        return
+    subprocess.Popen([str(exe)], cwd=str(target_dir), close_fds=True)
+
+
+def run_install_gui(initial_dir: Path | None = None) -> int:
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
+
+    existing = read_install_registry()
+    is_upgrade = existing is not None
+    existing_version = (existing or {}).get("DisplayVersion", "")
+    existing_dir_str = (existing or {}).get("InstallLocation", "")
+    chosen_default = (
+        initial_dir
+        or (Path(existing_dir_str) if existing_dir_str else default_install_dir())
+    )
+    user_home = default_user_home()
+
+    root = tk.Tk()
+    root.title(f"{APP_NAME} v{APP_VERSION} {'更新安装程序' if is_upgrade else '安装程序'}")
+    root.geometry("540x390")
+    root.resizable(False, False)
+    root.configure(bg="#f5f6f8")
+    icon_file = default_icon_path()
+    if icon_file and os.name == "nt":
+        try:
+            root.iconbitmap(str(icon_file))
+        except Exception:  # noqa: BLE001
+            pass
+
+    # 居中窗口
+    root.update_idletasks()
+    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+    root.geometry(f"540x390+{(sw - 540) // 2}+{(sh - 390) // 2}")
+
+    header = tk.Frame(root, bg="#ffffff", padx=24, pady=18)
+    header.pack(fill="x")
+    title_text = (
+        f"更新 {APP_NAME} 至 v{APP_VERSION}"
+        if is_upgrade
+        else f"安装 {APP_NAME} v{APP_VERSION}"
+    )
+    tk.Label(
+        header,
+        text=title_text,
+        bg="#ffffff",
+        fg="#20242c",
+        font=("Microsoft YaHei UI", 14, "bold"),
+        anchor="w",
+    ).pack(fill="x")
+    subtitle_text = (
+        f"检测到已安装版本 v{existing_version or '旧版'}，将覆盖更新程序并完整保留用户配置与会话。"
+        if is_upgrade
+        else "本地运行的个人 Agent 工作台，配置与历史会话统一保存在用户目录 .myagent 中。"
+    )
+    tk.Label(
+        header,
+        text=subtitle_text,
+        bg="#ffffff",
+        fg="#667085",
+        font=("Microsoft YaHei UI", 9),
+        anchor="w",
+        wraplength=490,
+        justify="left",
+    ).pack(fill="x", pady=(4, 0))
+
+    tk.Frame(root, height=1, bg="#e7e9ee").pack(fill="x")
+
+    body = tk.Frame(root, bg="#f5f6f8", padx=24, pady=18)
+    body.pack(fill="both", expand=True)
+
+    tk.Label(
+        body,
+        text="安装目录：",
+        bg="#f5f6f8",
+        fg="#344054",
+        font=("Microsoft YaHei UI", 9, "bold"),
+        anchor="w",
+    ).pack(fill="x")
+
+    dir_row = tk.Frame(body, bg="#f5f6f8")
+    dir_row.pack(fill="x", pady=(6, 12))
+    dir_var = tk.StringVar(value=str(chosen_default))
+    dir_entry = ttk.Entry(dir_row, textvariable=dir_var)
+    dir_entry.pack(side="left", fill="x", expand=True, ipady=3)
+
+    def browse_dir() -> None:
+        selected = filedialog.askdirectory(initialdir=dir_var.get() or str(default_install_dir()))
+        if selected:
+            dir_var.set(str(Path(selected)))
+
+    browse_btn = ttk.Button(dir_row, text="浏览…", command=browse_dir)
+    browse_btn.pack(side="left", padx=(8, 0))
+
+    desktop_var = tk.BooleanVar(value=True)
+    start_menu_var = tk.BooleanVar(value=True)
+    launch_var = tk.BooleanVar(value=True)
+
+    ttk.Checkbutton(body, text="创建桌面快捷方式", variable=desktop_var).pack(anchor="w", pady=2)
+    ttk.Checkbutton(body, text="创建开始菜单快捷方式", variable=start_menu_var).pack(anchor="w", pady=2)
+    ttk.Checkbutton(body, text="安装完成后立即启动 MyAgent", variable=launch_var).pack(anchor="w", pady=2)
+
+    tk.Label(
+        body,
+        text=f"配置与会话保存路径：{user_home}",
+        bg="#f5f6f8",
+        fg="#6b7280",
+        font=("Microsoft YaHei UI", 8.5),
+        anchor="w",
+    ).pack(fill="x", pady=(10, 8))
+
+    progress = ttk.Progressbar(body, mode="determinate", maximum=100)
+    progress.pack(fill="x", pady=(2, 4))
+    status_var = tk.StringVar(value="准备就绪。")
+    tk.Label(
+        body,
+        textvariable=status_var,
+        bg="#f5f6f8",
+        fg="#4b5563",
+        font=("Microsoft YaHei UI", 9),
+        anchor="w",
+    ).pack(fill="x")
+
+    footer = tk.Frame(root, bg="#ffffff", padx=24, pady=12)
+    footer.pack(fill="x", side="bottom")
+    tk.Frame(root, height=1, bg="#e7e9ee").pack(fill="x", side="bottom")
+
+    state = {"busy": False, "done": False, "target": chosen_default}
+
+    cancel_btn = ttk.Button(footer, text="取消", command=root.destroy)
+    cancel_btn.pack(side="right")
+
+    action_label = "立即更新" if is_upgrade else "开始安装"
+    install_btn = ttk.Button(footer, text=action_label)
+    install_btn.pack(side="right", padx=(0, 8))
+
+    def set_progress(percent: int, msg: str) -> None:
+        root.after(0, lambda: (progress.configure(value=percent), status_var.set(msg)))
+
+    def on_install() -> None:
+        if state["done"]:
+            if launch_var.get():
+                launch_installed_app(state["target"])
+            root.destroy()
+            return
+        if state["busy"]:
+            return
+        raw_dir = dir_var.get().strip()
+        if not raw_dir:
+            messagebox.showwarning(APP_NAME, "请先选择有效的安装目录。")
+            return
+        target = Path(raw_dir).expanduser().resolve()
+        state["busy"] = True
+        state["target"] = target
+        install_btn.configure(state="disabled")
+        browse_btn.configure(state="disabled")
+        dir_entry.configure(state="disabled")
+        cancel_btn.configure(state="disabled")
+
+        def worker() -> None:
+            try:
+                install_application(
+                    default_payload_zip(),
+                    target,
+                    version=APP_VERSION,
+                    create_desktop_shortcut=desktop_var.get(),
+                    create_start_menu_shortcut=start_menu_var.get(),
+                    user_home=user_home,
+                    progress_cb=set_progress,
+                )
+            except Exception as exc:  # noqa: BLE001
+                err_msg = str(exc)
+
+                def on_fail() -> None:
+                    state["busy"] = False
+                    install_btn.configure(state="normal")
+                    browse_btn.configure(state="normal")
+                    dir_entry.configure(state="normal")
+                    cancel_btn.configure(state="normal")
+                    status_var.set(f"安装失败：{err_msg}")
+                    messagebox.showerror(f"{APP_NAME} 安装失败", err_msg)
+
+                root.after(0, on_fail)
+                return
+
+            def on_done() -> None:
+                state["busy"] = False
+                state["done"] = True
+                install_btn.configure(text="完成", state="normal")
+                cancel_btn.configure(text="关闭", state="normal")
+                status_var.set("安装完成！点击“完成”退出安装程序。")
+
+            root.after(0, on_done)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    install_btn.configure(command=on_install)
+    root.mainloop()
+    return 0
+
+
+def run_uninstall_gui(target_dir: Path) -> int:
+    import tkinter as tk
+    from tkinter import messagebox, ttk
+
+    user_home = default_user_home()
+    root = tk.Tk()
+    root.title(f"卸载 {APP_NAME}")
+    root.geometry("480x270")
+    root.resizable(False, False)
+    root.configure(bg="#f5f6f8")
+    root.update_idletasks()
+    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+    root.geometry(f"480x270+{(sw - 480) // 2}+{(sh - 270) // 2}")
+
+    body = tk.Frame(root, bg="#f5f6f8", padx=24, pady=20)
+    body.pack(fill="both", expand=True)
+
+    tk.Label(
+        body,
+        text=f"确定要卸载 {APP_NAME} 吗？",
+        bg="#f5f6f8",
+        fg="#20242c",
+        font=("Microsoft YaHei UI", 12, "bold"),
+        anchor="w",
+    ).pack(fill="x")
+    tk.Label(
+        body,
+        text=f"安装目录：{target_dir}",
+        bg="#f5f6f8",
+        fg="#667085",
+        font=("Microsoft YaHei UI", 9),
+        anchor="w",
+    ).pack(fill="x", pady=(6, 12))
+
+    remove_data_var = tk.BooleanVar(value=False)
+    ttk.Checkbutton(
+        body,
+        text=f"同时删除用户数据（{user_home} 中的配置与历史会话）",
+        variable=remove_data_var,
+    ).pack(anchor="w", pady=(0, 12))
+
+    progress = ttk.Progressbar(body, mode="determinate", maximum=100)
+    progress.pack(fill="x", pady=(0, 4))
+    status_var = tk.StringVar(value="默认保留 ~/.myagent 中的配置与历史会话。")
+    tk.Label(
+        body,
+        textvariable=status_var,
+        bg="#f5f6f8",
+        fg="#4b5563",
+        font=("Microsoft YaHei UI", 9),
+        anchor="w",
+    ).pack(fill="x")
+
+    footer = tk.Frame(root, bg="#ffffff", padx=24, pady=12)
+    footer.pack(fill="x", side="bottom")
+    cancel_btn = ttk.Button(footer, text="取消", command=root.destroy)
+    cancel_btn.pack(side="right")
+    action_btn = ttk.Button(footer, text="开始卸载")
+    action_btn.pack(side="right", padx=(0, 8))
+
+    def set_progress(percent: int, msg: str) -> None:
+        root.after(0, lambda: (progress.configure(value=percent), status_var.set(msg)))
+
+    def on_uninstall() -> None:
+        action_btn.configure(state="disabled")
+        cancel_btn.configure(state="disabled")
+
+        def worker() -> None:
+            try:
+                uninstall_application(
+                    target_dir,
+                    remove_user_data=remove_data_var.get(),
+                    user_home=user_home,
+                    defer_self_delete=getattr(sys, "frozen", False),
+                    progress_cb=set_progress,
+                )
+            except Exception as exc:  # noqa: BLE001
+                err_msg = str(exc)
+                root.after(
+                    0,
+                    lambda: (
+                        messagebox.showerror("卸载失败", err_msg),
+                        action_btn.configure(state="normal"),
+                        cancel_btn.configure(state="normal"),
+                    ),
+                )
+                return
+            root.after(
+                0,
+                lambda: (
+                    messagebox.showinfo(APP_NAME, f"{APP_NAME} 已卸载完成。"),
+                    root.destroy(),
+                ),
+            )
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    action_btn.configure(command=on_uninstall)
+    root.mainloop()
+    return 0
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="MyAgent Windows 安装/卸载程序")
+    parser.add_argument("--uninstall", action="store_true", help="运行卸载模式")
+    parser.add_argument("--silent", action="store_true", help="静默执行，不弹出图形界面")
+    parser.add_argument("--dir", dest="install_dir", default="", help="目标安装目录")
+    parser.add_argument("--no-shortcuts", action="store_true", help="不创建桌面和开始菜单快捷方式")
+    parser.add_argument("--no-launch", action="store_true", help="安装完成后不自动启动程序")
+    parser.add_argument("--remove-data", action="store_true", help="卸载时同时删除 ~/.myagent 数据")
+    parser.add_argument("--user-home", default="", help="自定义用户数据目录（主要用于测试）")
+    parser.add_argument("--reg-key", default=UNINSTALL_REG_SUBKEY, help="卸载注册表子键（主要用于测试）")
+    parser.add_argument("--no-registry", action="store_true", help="不写入卸载注册表（主要用于测试）")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    exe_name = Path(sys.executable).name.lower() if getattr(sys, "frozen", False) else ""
+    uninstall_mode = args.uninstall or exe_name.startswith("uninstall")
+    user_home = Path(args.user_home).expanduser().resolve() if args.user_home else default_user_home()
+    reg_key = None if args.no_registry else args.reg_key
+
+    if uninstall_mode:
+        existing = read_install_registry(reg_key) if reg_key else None
+        if args.install_dir:
+            target = Path(args.install_dir).expanduser().resolve()
+        elif existing and existing.get("InstallLocation"):
+            target = Path(existing["InstallLocation"]).resolve()
+        elif getattr(sys, "frozen", False):
+            target = Path(sys.executable).resolve().parent
+        else:
+            target = default_install_dir()
+
+        if args.silent:
+            uninstall_application(
+                target,
+                remove_user_data=args.remove_data,
+                user_home=user_home,
+                registry_subkey=reg_key,
+                defer_self_delete=getattr(sys, "frozen", False)
+                and Path(sys.executable).resolve().parent == target,
+            )
+            return 0
+        return run_uninstall_gui(target)
+
+    if args.silent:
+        existing = read_install_registry(reg_key) if reg_key else None
+        if args.install_dir:
+            target = Path(args.install_dir).expanduser().resolve()
+        elif existing and existing.get("InstallLocation"):
+            target = Path(existing["InstallLocation"]).resolve()
+        else:
+            target = default_install_dir()
+        install_application(
+            default_payload_zip(),
+            target,
+            version=APP_VERSION,
+            create_desktop_shortcut=not args.no_shortcuts,
+            create_start_menu_shortcut=not args.no_shortcuts,
+            user_home=user_home,
+            registry_subkey=reg_key,
+            migrate_legacy=not bool(args.user_home),
+        )
+        if not args.no_launch:
+            launch_installed_app(target)
+        return 0
+
+    initial = Path(args.install_dir).expanduser().resolve() if args.install_dir else None
+    return run_install_gui(initial)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

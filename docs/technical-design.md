@@ -28,9 +28,9 @@
 | 前端 | 原生 HTML + CSS + JavaScript | 复用现有 GUI Demo，构建本地单页工作台 |
 | 实时通信 | Server-Sent Events（SSE） | 推送思考、模型输出、工具状态和任务状态 |
 | 桌面窗口 | pywebview（Windows 使用 WebView2 / EdgeChromium） | 在原生窗口中承载工作台，提供应用图标、原生标题栏与目录选择对话框 |
-| 桌面打包 | PyInstaller | 打包为 `dist/MyAgent/MyAgent.exe`（onedir），无需用户安装 Python |
+| 桌面打包 | PyInstaller | 打包绿色版 `dist/MyAgent/MyAgent.exe`（onedir）及单文件图形安装包 `dist/MyAgent-Setup.exe`（onefile + tkinter 向导），无需用户安装 Python |
 | 文件与进程 | Python 标准库 | 文件读写、目录枚举和子进程管理 |
-| 状态存储 | 进程内存 | 保存当前任务、当前会话记录和摘要状态 |
+| 状态存储 | 本地 JSON 文件（`%USERPROFILE%\.myagent\sessions\`）+ 进程内存 | 持久化多会话上下文、展示记录与标题元数据，支持重启恢复与按工作目录分组 |
 
 MVP 不引入数据库、前端框架、消息队列、向量数据库或容器编排。模型密钥仅从环境变量读取，不进入前端、日志或代码仓库。桌面版不改变本地 HTTP/SSE 架构：窗口加载的仍是本机 FastAPI 服务，Web 模式与桌面模式共用同一套前后端代码。
 
@@ -74,7 +74,8 @@ myagent/
 │  ├─ thinking.py           # 思考累积、分块、摘要任务与降级
 │  ├─ model.py              # DeepSeek 流式调用与响应解析
 │  ├─ events.py             # SSE 事件定义与推送
-│  ├─ tasks.py              # 当前任务、停止状态和会话记录
+│  ├─ sessions.py           # ~/.myagent/sessions 持久化存储与工作目录分组
+│  ├─ tasks.py              # 当前任务、停止状态与多会话管理
 │  └─ tools/
 │     ├─ registry.py        # 工具注册与分发
 │     ├─ files.py           # 文件读取、写入和目录列表
@@ -94,8 +95,12 @@ myagent/
 │  ├─ test_desktop.py       # 端口选择、窗口装配与工作目录记忆
 │  └─ support/fake_openai_server.py   # 本地端到端验证用的假模型服务
 ├─ assets/icon.ico          # 应用图标
-├─ tools/build_desktop.py   # 桌面版构建脚本
-├─ MyAgent.spec             # PyInstaller 打包配置
+├─ tools/
+│  ├─ build_desktop.py      # 桌面版构建脚本
+│  ├─ build_installer.py    # 单文件安装包构建脚本
+│  └─ installer_app.py      # 图形化安装 / 更新 / 卸载向导
+├─ MyAgent.spec             # 桌面版 PyInstaller 打包配置
+├─ MyAgent-Setup.spec       # 单文件安装包 PyInstaller 配置
 ├─ requirements.txt
 └─ README.md
 ```
@@ -252,7 +257,11 @@ MVP 提供四个工具：
 | `POST` | `/api/tasks` | 提交任务并启动执行，返回 `task_id` |
 | `GET` | `/api/tasks/{task_id}/events` | 订阅该任务的 SSE 事件 |
 | `POST` | `/api/tasks/{task_id}/stop` | 请求停止当前任务 |
-| `POST` | `/api/session/new` | 清空当前会话并开始新任务；任务运行中返回冲突 |
+| `POST` | `/api/session/new` | 开启新的空白草稿会话（历史会话保留在磁盘）；任务运行中返回冲突 |
+| `GET` | `/api/sessions` | 获取所有持久化会话摘要及按工作目录分组的列表 |
+| `POST` | `/api/sessions/{session_id}/select` | 切换到指定历史会话并恢复其完整上下文、展示记录与工作目录；任务运行中返回冲突 |
+| `PATCH` | `/api/sessions/{session_id}` | 手动修改指定会话标题并锁定（不再被自动标题覆盖） |
+| `DELETE` | `/api/sessions/{session_id}` | 删除指定历史会话；运行中会话返回冲突 |
 
 提交任务请求：
 
@@ -277,6 +286,7 @@ MVP 同一时间只运行一个任务。已有任务运行时，新的提交请�
 | `model.thinking.summary` | 某一段思考摘要完成或失败 |
 | `model.thinking.finished` | 本轮思考结束，携带完整原文 |
 | `model.message` | 模型产生可展示的正式文本 |
+| `session.title_updated` | 首条用户输入触发的无思考模型标题生成完成 |
 | `tool.started` | 工具开始执行 |
 | `tool.finished` | 工具执行结束 |
 | `task.completed` | 模型给出最终回复 |
@@ -374,13 +384,15 @@ MVP 不实现命令审批 UI 和完整权限系统，但必须保留以下基础
 
 密钥不提供默认值。配置缺失时服务给出可读错误，不向前端返回密钥内容。数值型配置需在加载时校验为正整数，非法值给出可读配置错误。思考分段、触发阈值和摘要长度均从配置读取，实现中不得硬编码。
 
-Web 模式从项目根目录的 `.env` 读取配置；打包后的桌面版从 **exe 同目录的 `.env`** 读取，便于用户直接修改。桌面版另有以下本地数据位置：
+配置按优先级读取：真实环境变量 > `%USERPROFILE%\.myagent\.env`（支持 `MYAGENT_HOME` 覆盖）> 程序/项目目录 `.env`；密钥不提供默认值。所有用户配置与会话数据统一集中存放在 `%USERPROFILE%\.myagent\`：
 
 | 路径 | 用途 |
 |---|---|
-| `%LOCALAPPDATA%\MyAgent\config.json` | 保存用户选择的工作目录 |
-| `%LOCALAPPDATA%\MyAgent\logs\myagent.log` | 桌面模式运行日志 |
-| `%LOCALAPPDATA%\MyAgent\webview\` | WebView2 会话数据（localStorage 等） |
+| `%USERPROFILE%\.myagent\.env` | 模型与运行配置（API Key、接口地址、模型名等） |
+| `%USERPROFILE%\.myagent\config.json` | 保存用户选择的工作目录（首次升级自动从旧 `%LOCALAPPDATA%\MyAgent\config.json` 迁移） |
+| `%USERPROFILE%\.myagent\sessions\<id>.json` | 持久化会话文件（原子写入，包含 `messages`、`transcript`、`workspace` 与标题元数据） |
+| `%USERPROFILE%\.myagent\logs\myagent.log` | 桌面模式运行日志 |
+| `%USERPROFILE%\.myagent\webview\` | WebView2 会话数据（localStorage 等） |
 
 ### 11.1 路径分层
 
@@ -401,7 +413,7 @@ Web 模式从项目根目录的 `.env` 读取配置；打包后的桌面版从 *
 - SSE 连接断开：前端展示连接状态，并允许重新获取当前任务状态。
 - 服务端记录任务 ID、工具名称、状态、耗时和错误类型，便于本地调试；日志不记录完整思考内容，只记录长度、分块数和摘要状态。
 
-MVP 不实现 Token/费用统计、长期记忆、上下文压缩、任务恢复和持久化历史。
+MVP 不实现 Token/费用统计、跨会话长期记忆、上下文压缩和中断任务恢复。单会话上下文与历史记录已持久化保存至 `%USERPROFILE%\.myagent\sessions\`。
 
 ## 13. 验收标准
 
@@ -486,12 +498,13 @@ dist/MyAgent/MyAgent.exe
 - Uvicorn 使用 `log_config=None`，复用根日志器，避免无控制台时向 `stderr` 写日志出错。
 - 日志内容仍遵守安全边界：不记录密钥、完整文件内容或思考原文。
 
-### 15.4 打包
+### 15.4 打包与 Windows 安装包
 
-- PyInstaller 采用 onedir 模式，`console=False`，产物为 `dist/MyAgent/MyAgent.exe`。
+- PyInstaller 绿色版采用 onedir 模式，`console=False`，产物为 `dist/MyAgent/MyAgent.exe`。
 - `MyAgent.spec` 显式收集 `webview`、`pythonnet`、`clr_loader` 的数据文件、二进制和隐藏导入，包含 `webview.platforms.edgechromium`、`webview.platforms.winforms`、`clr`；排除未使用的 Qt/GTK 后端。
 - `static/` 通过 datas 打包到 `_MEIPASS/static`，由 `resource_root()` 定位。
-- 构建脚本调用 PyInstaller 后复制 `.env` 与 `.env.example` 到产物目录，并打印 exe 路径。
+- 单文件安装包由 `tools/build_installer.py` + `MyAgent-Setup.spec` 构建，产物为 `dist/MyAgent-Setup.exe`：内置不含真实 `.env` 密钥的 `MyAgent-payload.zip` 与基于 `tkinter` 的原生图形安装/更新/卸载向导（`tools/installer_app.py`）。
+- 安装包默认安装至 `%LOCALAPPDATA%\Programs\MyAgent`（免管理员权限），写入 `HKCU\...\Uninstall\MyAgent` 注册表项与 `Uninstall.exe`，创建桌面/开始菜单快捷方式；再次运行新版本安装包自动识别旧安装目录覆盖升级，并完整保留 `%USERPROFILE%\.myagent\` 中的 `.env`、`config.json` 与 `sessions\` 历史会话。
 - 打包环境依赖见 `requirements-build.txt`（PyInstaller、Pillow）；运行环境新增 `pywebview`。
 
 ### 15.5 桌面版验证

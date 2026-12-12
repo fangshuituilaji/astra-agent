@@ -121,5 +121,21 @@ class MarkdownDocsTests(unittest.TestCase):
         self.assertIn("Markdown", technical)
 
 
+class SessionPersistenceAndInstallerDocsTests(unittest.TestCase):
+    def test_docs_describe_persistence_titles_and_installer(self):
+        readme = README.read_text(encoding="utf-8")
+        product = PRODUCT.read_text(encoding="utf-8")
+        technical = TECHNICAL.read_text(encoding="utf-8")
+
+        for doc in (readme, product, technical):
+            self.assertIn(".myagent", doc)
+            self.assertIn("MyAgent-Setup.exe", doc)
+            self.assertIn("标题", doc)
+        self.assertIn("sessions.py", readme)
+        self.assertIn("build_installer.py", readme)
+        self.assertIn("sessions.py", technical)
+        self.assertIn("/api/sessions", technical)
+
+
 if __name__ == "__main__":
     unittest.main()

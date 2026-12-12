@@ -2,11 +2,21 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from app.config import Settings, load_dotenv_into, load_settings
+from app.config import (
+    Settings,
+    load_dotenv_into,
+    load_settings,
+    user_config_file,
+    user_env_file,
+    user_home_dir,
+    user_sessions_dir,
+)
 from app.model import DeepSeekClient, ModelError
 
 
@@ -113,6 +123,18 @@ class SettingsTests(unittest.TestCase):
         target = {"DEEPSEEK_API_KEY": "keep-me"}
         load_dotenv_into(target, Path(tempfile.gettempdir()) / "myagent-no-such.env")
         self.assertEqual(target, {"DEEPSEEK_API_KEY": "keep-me"})
+
+    def test_user_home_dir_defaults_to_dot_myagent_and_supports_override(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("MYAGENT_HOME", None)
+            self.assertEqual(user_home_dir(), (Path.home() / ".myagent").resolve())
+        with tempfile.TemporaryDirectory() as tmp:
+            custom = Path(tmp) / "custom_home"
+            with mock.patch.dict(os.environ, {"MYAGENT_HOME": str(custom)}, clear=False):
+                self.assertEqual(user_home_dir(), custom.resolve())
+                self.assertEqual(user_env_file(), custom.resolve() / ".env")
+                self.assertEqual(user_config_file(), custom.resolve() / "config.json")
+                self.assertEqual(user_sessions_dir(), custom.resolve() / "sessions")
 
 
 if __name__ == "__main__":

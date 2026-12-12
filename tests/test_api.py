@@ -68,7 +68,11 @@ class ApiTestCase(unittest.TestCase):
         self._tmp.cleanup()
 
     def make_client(self, model) -> TestClient:
-        app = create_app(settings=self.settings, model=model)
+        app = create_app(
+            settings=self.settings,
+            model=model,
+            sessions_dir=Path(self._tmp.name) / "sessions",
+        )
         return TestClient(app)
 
     def wait_for_terminal(self, client: TestClient, task_id: str, timeout: float = 6.0):
@@ -363,7 +367,11 @@ class ApiTestCase(unittest.TestCase):
             self.assertEqual(blank.status_code, 422)
 
     def test_missing_model_config_returns_readable_error(self):
-        app = create_app(settings=Settings(), model=None)
+        app = create_app(
+            settings=Settings(),
+            model=None,
+            sessions_dir=Path(self._tmp.name) / "sessions",
+        )
         with TestClient(app) as client:
             state = client.get("/api/state").json()
             self.assertIn("DEEPSEEK_API_KEY", state["config_error"])

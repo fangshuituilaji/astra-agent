@@ -17,6 +17,8 @@
   const runBadge = $("runBadge");
   const runBadgeText = $("runBadgeText");
   const crumbTitle = $("crumbTitle");
+  const editCrumbTitleBtn = $("editCrumbTitle");
+  const sessionGroupsEl = $("sessionGroups");
   const configBanner = $("configBanner");
   const securityNote = $("securityNote");
   const dirDetail = $("dirDetail");
@@ -49,6 +51,11 @@
     </div>`;
 
   let taskId = null;
+  let activeSessionId = null;
+  let activeSessionTitle = "新任务";
+  let workspaceGroups = [];
+  const collapsedGroups = new Set();
+  let editingSessionId = null;
   let running = false;
   let submitting = false;
   let currentStatus = "idle";
@@ -191,6 +198,302 @@
     messagesEl.appendChild(el);
     typingEl = el;
     scrollBottom(true);
+  }
+
+  function normalizeWorkspaceKey(value) {
+    const cleaned = String(value || "").trim().replace(/\//g, "\\");
+    if (!cleaned) return "";
+    if (/^[a-zA-Z]:\\?$/.test(cleaned)) return cleaned.slice(0, 2).toLowerCase() + "\\";
+    return cleaned.replace(/\\+$/, "").toLowerCase();
+  }
+
+  function setCrumb(title, canEdit = false) {
+    const label = String(title || "").trim() || "新任务";
+    activeSessionTitle = label;
+    crumbTitle.textContent = label;
+    crumbTitle.title = label;
+    if (editCrumbTitleBtn) {
+      editCrumbTitleBtn.hidden = !canEdit;
+    }
+  }
+
+  function renderSessionGroups(groups = workspaceGroups) {
+    workspaceGroups = Array.isArray(groups) ? groups : [];
+    if (!sessionGroupsEl) return;
+    if (editingSessionId) return;
+    sessionGroupsEl.innerHTML = "";
+    if (!workspaceGroups.length) {
+      const empty = document.createElement("div");
+      empty.className = "session-empty";
+      empty.textContent = "暂无历史会话，提交任务后会自动按工作目录保存。";
+      sessionGroupsEl.appendChild(empty);
+      return;
+    }
+
+    const currentWsKey = normalizeWorkspaceKey(workspaceInput.value);
+    workspaceGroups.forEach((group) => {
+      const groupKey = group.workspace_key || normalizeWorkspaceKey(group.workspace);
+      const groupEl = document.createElement("div");
+      groupEl.className = `ws-group${collapsedGroups.has(groupKey) ? " collapsed" : ""}`;
+      groupEl.dataset.workspaceKey = groupKey;
+      groupEl.dataset.workspace = group.workspace || "";
+
+      const head = document.createElement("button");
+      head.type = "button";
+      head.className = `ws-group-head${currentWsKey && groupKey === currentWsKey ? " current" : ""}`;
+      head.title = group.workspace || group.label || "";
+      head.innerHTML = `<span class="ws-group-caret">▼</span><span class="ws-group-icon">${icon("folder")}</span><span class="ws-group-name"></span><span class="ws-group-count"></span>`;
+      head.querySelector(".ws-group-name").textContent = group.label || group.workspace || "未指定目录";
+      head.querySelector(".ws-group-count").textContent = String((group.sessions || []).length);
+      head.addEventListener("click", () => {
+        if (collapsedGroups.has(groupKey)) collapsedGroups.delete(groupKey);
+        else collapsedGroups.add(groupKey);
+        groupEl.classList.toggle("collapsed");
+      });
+
+      const listEl = document.createElement("div");
+      listEl.className = "ws-group-list";
+      (group.sessions || []).forEach((item) => {
+        const row = document.createElement("div");
+        row.className = `session-item${item.id === activeSessionId ? " active" : ""}`;
+        row.dataset.sessionId = item.id;
+        row.title = item.title || "新会话";
+
+        const itemIcon = document.createElement("span");
+        itemIcon.className = "session-item-icon";
+        itemIcon.innerHTML = icon("chat");
+
+        const titleEl = document.createElement("span");
+        titleEl.className = "session-title";
+        titleEl.textContent = item.title || "新会话";
+
+        const actions = document.createElement("div");
+        actions.className = "session-actions";
+
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "session-action edit";
+        editBtn.title = "修改标题";
+        editBtn.setAttribute("aria-label", "修改标题");
+        editBtn.innerHTML = icon("edit");
+        editBtn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          startInlineRename(item.id, item.title || "新会话", row, titleEl);
+        });
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "session-action delete";
+        delBtn.title = "删除会话";
+        delBtn.setAttribute("aria-label", "删除会话");
+        delBtn.innerHTML = icon("trash");
+        delBtn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          deleteSession(item.id);
+        });
+
+        actions.append(editBtn, delBtn);
+        row.append(itemIcon, titleEl, actions);
+
+        row.addEventListener("click", () => {
+          if (editingSessionId === item.id) return;
+          selectSession(item.id);
+        });
+        titleEl.addEventListener("dblclick", (event) => {
+          event.stopPropagation();
+          startInlineRename(item.id, item.title || "新会话", row, titleEl);
+        });
+        listEl.appendChild(row);
+      });
+
+      groupEl.append(head, listEl);
+      sessionGroupsEl.appendChild(groupEl);
+    });
+  }
+
+  function startInlineRename(sessionId, currentTitle, rowEl, titleEl) {
+    if (editingSessionId) return;
+    editingSessionId = sessionId;
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "session-title-input";
+    input.maxLength = 60;
+    input.value = currentTitle || "";
+    input.addEventListener("click", (event) => event.stopPropagation());
+    titleEl.replaceWith(input);
+    const actionsEl = rowEl.querySelector(".session-actions");
+    if (actionsEl) actionsEl.hidden = true;
+    input.focus();
+    input.select();
+
+    let finished = false;
+    const finish = async (save) => {
+      if (finished) return;
+      finished = true;
+      const nextValue = input.value.trim();
+      editingSessionId = null;
+      if (save && nextValue && nextValue !== currentTitle) {
+        await commitRename(sessionId, nextValue);
+      } else {
+        renderSessionGroups();
+      }
+    };
+
+    input.addEventListener("keydown", (event) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === "Enter") {
+        event.preventDefault();
+        finish(true);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        finish(false);
+      }
+    });
+    input.addEventListener("blur", () => finish(true));
+  }
+
+  async function commitRename(sessionId, nextTitle) {
+    try {
+      const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: nextTitle }),
+      });
+      const payload = await readJson(response);
+      if (!response.ok) {
+        throw new Error(payload.detail || `修改标题失败（HTTP ${response.status}）`);
+      }
+      if (payload.session && payload.session.id === activeSessionId) {
+        setCrumb(payload.session.title, true);
+      }
+      renderSessionGroups(payload.workspace_groups || workspaceGroups);
+    } catch (err) {
+      addNotice("failed", err.message);
+      renderSessionGroups();
+    }
+  }
+
+  async function refreshSessions() {
+    try {
+      const response = await fetch("/api/sessions");
+      const payload = await readJson(response);
+      if (!response.ok) return;
+      if (payload.active_session_id) {
+        activeSessionId = payload.active_session_id;
+      }
+      if (activeSessionId && Array.isArray(payload.sessions)) {
+        const current = payload.sessions.find((item) => item.id === activeSessionId);
+        if (current && current.title) {
+          setCrumb(current.title, true);
+        }
+      }
+      renderSessionGroups(payload.workspace_groups || []);
+    } catch (err) {
+      // 忽略静默刷新失败
+    }
+  }
+
+  function applySessionTitleEvent(data) {
+    const id = data.session_id;
+    const title = data.title;
+    if (!id || !title) return;
+    let found = false;
+    workspaceGroups.forEach((group) => {
+      (group.sessions || []).forEach((item) => {
+        if (item.id === id) {
+          item.title = title;
+          item.title_source = data.title_source || "auto";
+          found = true;
+        }
+      });
+    });
+    if (id === activeSessionId) {
+      setCrumb(title, true);
+    }
+    if (found) {
+      renderSessionGroups();
+    } else {
+      refreshSessions();
+    }
+  }
+
+  async function selectSession(sessionId) {
+    if (!sessionId) return;
+    if (running) {
+      addNotice("info", "任务正在运行，请先停止当前任务后再切换会话。");
+      return;
+    }
+    if (sessionId === activeSessionId) return;
+    try {
+      const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/select`, {
+        method: "POST",
+      });
+      const state = await readJson(response);
+      if (!response.ok) {
+        throw new Error(state.detail || `切换会话失败（HTTP ${response.status}）`);
+      }
+      closeEvents();
+      taskId = null;
+      toolCards.clear();
+      thinkingCards.clear();
+      messagesEl.innerHTML = "";
+      if (state.session && state.session.workspace) {
+        workspaceInput.value = state.session.workspace;
+        localStorage.setItem(WS_KEY, state.session.workspace);
+        updateDirDetail();
+      }
+      renderFromState(state);
+      inputEl.focus();
+    } catch (err) {
+      addNotice("failed", err.message);
+    }
+  }
+
+  async function deleteSession(sessionId) {
+    if (!sessionId) return;
+    if (running && sessionId === activeSessionId) {
+      addNotice("info", "当前会话有任务正在运行，请先停止后再删除。");
+      return;
+    }
+    try {
+      const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+        method: "DELETE",
+      });
+      const state = await readJson(response);
+      if (!response.ok) {
+        throw new Error(state.detail || `删除会话失败（HTTP ${response.status}）`);
+      }
+      if (sessionId === activeSessionId) {
+        closeEvents();
+        taskId = null;
+        toolCards.clear();
+        thinkingCards.clear();
+        messagesEl.innerHTML = "";
+        renderFromState(state);
+      } else {
+        renderSessionGroups(state.workspace_groups || []);
+      }
+    } catch (err) {
+      addNotice("failed", err.message);
+    }
+  }
+
+  function editCurrentSessionTitle() {
+    if (!activeSessionId || !sessionGroupsEl) return;
+    const row = sessionGroupsEl.querySelector(`.session-item[data-session-id="${activeSessionId}"]`);
+    if (row) {
+      const groupEl = row.closest(".ws-group");
+      if (groupEl && groupEl.classList.contains("collapsed")) {
+        groupEl.classList.remove("collapsed");
+        collapsedGroups.delete(groupEl.dataset.workspaceKey || "");
+      }
+      const titleEl = row.querySelector(".session-title");
+      if (titleEl) {
+        row.scrollIntoView({ block: "nearest" });
+        startInlineRename(activeSessionId, activeSessionTitle, row, titleEl);
+        return;
+      }
+    }
   }
 
   function updateDirDetail() {
@@ -683,6 +986,10 @@
         showTyping();
         break;
       }
+      case "session.title_updated": {
+        applySessionTitleEvent(data);
+        break;
+      }
       case "task.completed": {
         finishRun("completed", data);
         break;
@@ -714,6 +1021,7 @@
     submitting = false;
     sendBtn.textContent = "发送";
     closeEvents();
+    refreshSessions();
     focusInputIfIdle();
   }
 
@@ -747,7 +1055,7 @@
       configBanner.hidden = false;
       configBanner.textContent = state.config_error;
       securityNote.classList.add("warn");
-      securityNote.textContent = "模型配置缺失，当前只能查看界面，无法提交任务。请设置环境变量后重启服务。";
+      securityNote.textContent = "模型配置缺失，当前只能查看界面，无法提交任务。请在 ~/.myagent/.env 或环境变量中配置后重启。";
     } else {
       configBanner.hidden = true;
     }
@@ -762,7 +1070,14 @@
 
   function renderFromState(state) {
     const task = state.task;
-    const transcript = (state.session && state.session.transcript) || [];
+    const session = state.session || {};
+    const transcript = session.transcript || [];
+    const hasContent = Boolean(session.has_content || transcript.length);
+    activeSessionId = hasContent ? (session.id || null) : null;
+    if (Array.isArray(state.workspace_groups)) {
+      renderSessionGroups(state.workspace_groups);
+    }
+
     if (!task) {
       if (transcript.length) {
         transcript.forEach(renderTranscriptItem);
@@ -776,11 +1091,12 @@
       finishedAt = null;
       stopTimer(null);
       elapsedEl.textContent = "0s";
-      crumbTitle.textContent = "新任务";
+      setCrumb(hasContent ? (session.title || "新会话") : "新任务", hasContent);
+      if (transcript.length) scrollBottom(true);
       return;
     }
 
-    crumbTitle.textContent = truncate(task.prompt, 28);
+    setCrumb(session.title || truncate(task.prompt, 28), true);
     const terminal = ["completed", "failed", "stopped"].includes(task.status);
     if (!terminal) {
       let userRendered = false;
@@ -831,6 +1147,7 @@
         workspaceInput.value = result.workspace;
         localStorage.setItem(WS_KEY, result.workspace);
         updateDirDetail();
+        renderSessionGroups();
       }
     } catch (err) {
       addNotice("failed", `选择工作目录失败：${err.message}`);
@@ -850,6 +1167,7 @@
         workspaceInput.value = state.workspace;
         localStorage.setItem(WS_KEY, state.workspace);
         updateDirDetail();
+        renderSessionGroups();
       }
       if (state && state.needs_selection) {
         await chooseWorkspace();
@@ -918,6 +1236,12 @@
       inputEl.value = "";
       autoSize();
       taskId = payload.task_id;
+      if (payload.session && payload.session.id) {
+        activeSessionId = payload.session.id;
+        setCrumb(payload.session.title || truncate(prompt, 28), true);
+      } else {
+        setCrumb(truncate(prompt, 28), true);
+      }
       updateToolCount(messagesEl.querySelectorAll(".tool").length);
       startedAt = null;
       finishedAt = null;
@@ -925,7 +1249,7 @@
       setRunning(true);
       startTimer(null);
       showTyping();
-      crumbTitle.textContent = truncate(prompt, 28);
+      refreshSessions();
       connectEvents(taskId);
     } catch (err) {
       addNotice("failed", err.message);
@@ -966,6 +1290,7 @@
       }
       closeEvents();
       taskId = null;
+      activeSessionId = null;
       toolCards.clear();
       thinkingCards.clear();
       updateToolCount(0);
@@ -975,9 +1300,14 @@
       finishedAt = null;
       stopTimer(null);
       elapsedEl.textContent = "0s";
-      crumbTitle.textContent = "新任务";
+      setCrumb("新任务", false);
       messagesEl.innerHTML = "";
       showIntro();
+      if (Array.isArray(payload.workspace_groups)) {
+        renderSessionGroups(payload.workspace_groups);
+      } else {
+        renderSessionGroups();
+      }
       inputEl.focus();
     } catch (err) {
       addNotice("failed", `新建会话失败：${err.message}`);
@@ -993,11 +1323,15 @@
     sendBtn.addEventListener("click", submitTask);
     stopBtn.addEventListener("click", stopTask);
     newTaskBtn.addEventListener("click", newSession);
+    if (editCrumbTitleBtn) {
+      editCrumbTitleBtn.addEventListener("click", editCurrentSessionTitle);
+    }
     chooseWorkspaceBtn.addEventListener("click", chooseWorkspace);
     window.addEventListener("pywebviewready", setupDesktopShell);
     workspaceInput.addEventListener("input", () => {
       localStorage.setItem(WS_KEY, workspaceInput.value.trim());
       updateDirDetail();
+      renderSessionGroups();
     });
     composerWrap.addEventListener("mousedown", (event) => {
       if (event.button !== 0) return;

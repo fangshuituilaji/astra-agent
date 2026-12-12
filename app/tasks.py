@@ -1,38 +1,120 @@
-"""当前任务、停止状态和当前会话记录。"""
+"""当前任务、停止状态与持久化多会话管理。"""
 
 from __future__ import annotations
 
 import asyncio
+import copy
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 from uuid import uuid4
 
 from app.events import Event, utc_now_iso
 from app.schemas import TaskState
+from app.sessions import (
+    SessionStore,
+    fallback_session_title,
+    group_sessions_by_workspace,
+    sanitize_loaded_transcript,
+)
 
 
 class TaskConflictError(Exception):
-    """已有任务运行时又提交了新任务。"""
+    """已有任务运行时又提交了新任务或尝试切换会话。"""
 
 
 class TaskNotFoundError(Exception):
     """任务 ID 不存在。"""
 
 
+class SessionNotFoundError(Exception):
+    """会话 ID 不存在。"""
+
+
 @dataclass
 class Session:
-    """当前进程内的唯一会话，保存模型上下文与界面展示记录。"""
+    """单个会话的模型上下文、界面展示记录与标题/目录元数据。"""
 
+    id: str = field(default_factory=lambda: uuid4().hex)
+    title: str = "新会话"
+    title_source: str = "draft"
+    workspace: str = ""
     messages: list[dict[str, Any]] = field(default_factory=list)
     transcript: list[dict[str, Any]] = field(default_factory=list)
     tool_count: int = 0
     created_at: str = field(default_factory=utc_now_iso)
+    updated_at: str = field(default_factory=utc_now_iso)
+    _on_change: Callable[[Session], None] | None = field(
+        default=None, repr=False, compare=False
+    )
+
+    @property
+    def has_content(self) -> bool:
+        return bool(self.messages or self.transcript)
+
+    def save(self) -> None:
+        """更新时间戳并在已绑定持久化回调时落盘。"""
+        self.updated_at = utc_now_iso()
+        if self._on_change is not None and self.has_content:
+            self._on_change(self)
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "title": self.title,
+            "title_source": self.title_source,
+            "workspace": self.workspace,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "tool_count": self.tool_count,
+            "message_count": len(self.transcript),
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "title": self.title,
+            "title_source": self.title_source,
+            "workspace": self.workspace,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "tool_count": self.tool_count,
+            "messages": copy.deepcopy(self.messages),
+            "transcript": copy.deepcopy(self.transcript),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> Session:
+        transcript = sanitize_loaded_transcript(list(data.get("transcript") or []))
+        created_at = str(data.get("created_at") or utc_now_iso())
+        updated_at = str(data.get("updated_at") or created_at)
+        tool_count = data.get("tool_count")
+        if not isinstance(tool_count, int) or tool_count < 0:
+            tool_count = sum(1 for item in transcript if item.get("kind") == "tool")
+        title = str(data.get("title") or "").strip() or "新会话"
+        title_source = str(data.get("title_source") or "fallback")
+        return cls(
+            id=str(data.get("id") or uuid4().hex),
+            title=title,
+            title_source=title_source,
+            workspace=str(data.get("workspace") or ""),
+            messages=copy.deepcopy(list(data.get("messages") or [])),
+            transcript=transcript,
+            tool_count=tool_count,
+            created_at=created_at,
+            updated_at=updated_at,
+        )
 
     def reset(self) -> None:
+        self.id = uuid4().hex
+        self.title = "新会话"
+        self.title_source = "draft"
+        self.workspace = ""
         self.messages.clear()
         self.transcript.clear()
         self.tool_count = 0
-        self.created_at = utc_now_iso()
+        now = utc_now_iso()
+        self.created_at = now
+        self.updated_at = now
 
     def record_user(self, task_id: str, content: str) -> None:
         self.transcript.append(
@@ -43,6 +125,7 @@ class Session:
                 "timestamp": utc_now_iso(),
             }
         )
+        self.save()
 
     def record_assistant(self, task_id: str, content: str) -> None:
         self.transcript.append(
@@ -53,6 +136,7 @@ class Session:
                 "timestamp": utc_now_iso(),
             }
         )
+        self.save()
 
     def record_thinking_started(self, task_id: str, thinking_id: str) -> None:
         self.transcript.append(
@@ -67,6 +151,7 @@ class Session:
                 "timestamp": utc_now_iso(),
             }
         )
+        self.save()
 
     def _find_thinking(self, thinking_id: str) -> dict[str, Any] | None:
         for item in reversed(self.transcript):
@@ -98,9 +183,11 @@ class Session:
             if record.get("index") == index:
                 record["summary"] = summary
                 record["status"] = status
+                self.save()
                 return
         summaries.append({"index": index, "summary": summary, "status": status})
         summaries.sort(key=lambda record: record.get("index", 0))
+        self.save()
 
     def finish_thinking(
         self,
@@ -117,6 +204,7 @@ class Session:
         item["length"] = length
         item["summaries"] = list(summaries)
         item["summary_status"] = summary_status
+        self.save()
 
     def record_notice(self, task_id: str, status: str, message: str) -> None:
         self.transcript.append(
@@ -128,6 +216,7 @@ class Session:
                 "timestamp": utc_now_iso(),
             }
         )
+        self.save()
 
     def record_tool_started(
         self,
@@ -151,12 +240,17 @@ class Session:
                 "timestamp": utc_now_iso(),
             }
         )
+        self.save()
 
     def close_running_tools(self, message: str = "任务已停止。") -> None:
+        changed = False
         for item in self.transcript:
             if item.get("kind") == "tool" and item.get("status") == "running":
                 item["status"] = "stopped"
                 item["error"] = {"code": "stopped", "message": message}
+                changed = True
+        if changed:
+            self.save()
 
     def record_tool_finished(
         self,
@@ -185,8 +279,10 @@ class Session:
             item = self.transcript[index]
             if item.get("kind") == "tool" and item.get("tool_call_id") == tool_call_id:
                 self.transcript[index] = record
+                self.save()
                 return
         self.transcript.append(record)
+        self.save()
 
 
 @dataclass
@@ -195,6 +291,8 @@ class TaskRecord:
 
     prompt: str
     workspace: str
+    session_id: str = ""
+    is_first_turn: bool = False
     id: str = field(default_factory=lambda: uuid4().hex)
     state: TaskState = TaskState.PENDING
     created_at: str = field(default_factory=utc_now_iso)
@@ -254,6 +352,7 @@ class TaskRecord:
     def snapshot(self) -> dict[str, Any]:
         return {
             "task_id": self.id,
+            "session_id": self.session_id,
             "prompt": self.prompt,
             "workspace": self.workspace,
             "status": self.state.value,
@@ -267,12 +366,45 @@ class TaskRecord:
 
 
 class TaskManager:
-    """MVP 同一时间只维护一个任务和一个会话。"""
+    """管理当前运行任务与持久化多会话（同一时间只运行一个任务）。"""
 
-    def __init__(self) -> None:
-        self.session = Session()
+    def __init__(self, store: SessionStore | None = None) -> None:
+        self.store = store
+        self._memory_records: dict[str, dict[str, Any]] = {}
+        self._summaries: dict[str, dict[str, Any]] = {}
+        self.session = self._new_draft_session()
         self.current_task: TaskRecord | None = None
         self.workspace: str | None = None
+        if self.store is not None:
+            self._load_existing_summaries()
+
+    def _new_draft_session(self) -> Session:
+        session = Session()
+        session._on_change = self.persist_session
+        return session
+
+    def _load_existing_summaries(self) -> None:
+        assert self.store is not None
+        for record in self.store.list_records():
+            session = Session.from_dict(record)
+            self._summaries[session.id] = session.summary()
+
+    def persist_session(self, session: Session | None = None) -> None:
+        target = session or self.session
+        if not target.has_content:
+            return
+        record = target.to_dict()
+        self._summaries[target.id] = target.summary()
+        if self.store is not None:
+            self.store.save_record(record)
+        else:
+            self._memory_records[target.id] = record
+
+    def _load_stored_record(self, session_id: str) -> dict[str, Any] | None:
+        if self.store is not None:
+            return self.store.load_record(session_id)
+        record = self._memory_records.get(session_id)
+        return copy.deepcopy(record) if record is not None else None
 
     @property
     def is_running(self) -> bool:
@@ -282,7 +414,17 @@ class TaskManager:
     def create_task(self, prompt: str, workspace: str) -> TaskRecord:
         if self.is_running:
             raise TaskConflictError("已有任务正在运行，请先停止或等待任务结束。")
-        task = TaskRecord(prompt=prompt, workspace=workspace)
+        is_first_turn = not self.session.has_content
+        self.session.workspace = workspace
+        if is_first_turn and self.session.title_source == "draft":
+            self.session.title = fallback_session_title(prompt)
+            self.session.title_source = "pending"
+        task = TaskRecord(
+            prompt=prompt,
+            workspace=workspace,
+            session_id=self.session.id,
+            is_first_turn=is_first_turn,
+        )
         self.current_task = task
         self.workspace = workspace
         self.session.record_user(task.id, prompt)
@@ -316,18 +458,127 @@ class TaskManager:
             task.current_process = None
 
     def reset_session(self) -> None:
+        """开启新的空白草稿会话，同时保留已持久化的历史会话。"""
         if self.is_running:
             raise TaskConflictError("任务运行中，无法新建会话。请先停止当前任务。")
-        self.session.reset()
+        if self.session.has_content:
+            self.persist_session(self.session)
+        self.session = self._new_draft_session()
         self.current_task = None
 
+    def select_session(self, session_id: str) -> Session:
+        if self.is_running:
+            raise TaskConflictError("任务运行中，无法切换会话。请先停止当前任务。")
+        if self.session.id == session_id and self.session.has_content:
+            return self.session
+        record = self._load_stored_record(session_id)
+        if record is None:
+            raise SessionNotFoundError(f"会话不存在：{session_id}")
+        if self.session.has_content:
+            self.persist_session(self.session)
+        loaded = Session.from_dict(record)
+        loaded._on_change = self.persist_session
+        self.session = loaded
+        self.current_task = None
+        if loaded.workspace:
+            self.workspace = loaded.workspace
+        self._summaries[loaded.id] = loaded.summary()
+        return loaded
+
+    def rename_session(self, session_id: str, title: str) -> dict[str, Any]:
+        cleaned = " ".join((title or "").split())
+        if not cleaned:
+            raise ValueError("会话标题不能为空。")
+        if self.session.id == session_id and self.session.has_content:
+            self.session.title = cleaned
+            self.session.title_source = "user"
+            self.session.save()
+            return self.session.summary()
+        record = self._load_stored_record(session_id)
+        if record is None:
+            raise SessionNotFoundError(f"会话不存在：{session_id}")
+        session = Session.from_dict(record)
+        session.title = cleaned
+        session.title_source = "user"
+        session.updated_at = utc_now_iso()
+        self.persist_session(session)
+        return session.summary()
+
+    def apply_auto_title(
+        self,
+        session_id: str,
+        title: str,
+        source: str = "auto",
+    ) -> dict[str, Any] | None:
+        """写入自动生成的标题；若用户已手动改名则不覆盖。"""
+        if self.session.id == session_id and self.session.has_content:
+            if self.session.title_source == "user":
+                return None
+            if source == "auto" and title.strip():
+                self.session.title = title.strip()
+            self.session.title_source = source
+            self.session.save()
+            return self.session.summary()
+
+        record = self._load_stored_record(session_id)
+        if record is None:
+            return None
+        session = Session.from_dict(record)
+        if session.title_source == "user":
+            return None
+        if source == "auto" and title.strip():
+            session.title = title.strip()
+        session.title_source = source
+        session.updated_at = utc_now_iso()
+        self.persist_session(session)
+        return session.summary()
+
+    def delete_session(self, session_id: str) -> None:
+        if self.is_running and self.session.id == session_id:
+            raise TaskConflictError("当前会话有任务正在运行，请先停止后再删除。")
+        existed = session_id in self._summaries
+        if self.store is not None:
+            existed = self.store.delete_record(session_id) or existed
+        else:
+            existed = (self._memory_records.pop(session_id, None) is not None) or existed
+        self._summaries.pop(session_id, None)
+        if not existed and self.session.id != session_id:
+            raise SessionNotFoundError(f"会话不存在：{session_id}")
+        if self.session.id == session_id:
+            self.session = self._new_draft_session()
+            self.current_task = None
+
+    def list_sessions_payload(self) -> dict[str, Any]:
+        summaries = sorted(
+            self._summaries.values(),
+            key=lambda item: (
+                str(item.get("updated_at") or ""),
+                str(item.get("created_at") or ""),
+            ),
+            reverse=True,
+        )
+        return {
+            "active_session_id": self.session.id if self.session.has_content else None,
+            "sessions": summaries,
+            "workspace_groups": group_sessions_by_workspace(summaries),
+        }
+
     def state_payload(self) -> dict[str, Any]:
+        listing = self.list_sessions_payload()
         return {
             "session": {
+                "id": self.session.id,
+                "title": self.session.title,
+                "title_source": self.session.title_source,
+                "workspace": self.session.workspace,
                 "created_at": self.session.created_at,
+                "updated_at": self.session.updated_at,
                 "tool_count": self.session.tool_count,
+                "has_content": self.session.has_content,
                 "transcript": list(self.session.transcript),
             },
+            "sessions": listing["sessions"],
+            "workspace_groups": listing["workspace_groups"],
             "task": self.current_task.snapshot() if self.current_task else None,
             "workspace": self.workspace,
             "running": self.is_running,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,10 +21,69 @@ def resource_root() -> Path:
 
 
 def data_root() -> Path:
-    """配置与数据目录：打包后取 exe 所在目录，源码运行取项目根。"""
+    """程序目录：打包后取 exe 所在目录，源码运行取项目根。"""
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
     return PROJECT_ROOT
+
+
+def user_home_dir() -> Path:
+    """用户持久化根目录：默认 ~/.myagent（Windows 为 %USERPROFILE%\\.myagent）。"""
+    override = os.environ.get("MYAGENT_HOME", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    return (Path.home() / ".myagent").resolve()
+
+
+def user_env_file(home: Path | None = None) -> Path:
+    return (home or user_home_dir()) / ".env"
+
+
+def user_config_file(home: Path | None = None) -> Path:
+    return (home or user_home_dir()) / "config.json"
+
+
+def user_sessions_dir(home: Path | None = None) -> Path:
+    return (home or user_home_dir()) / "sessions"
+
+
+def user_logs_dir(home: Path | None = None) -> Path:
+    return (home or user_home_dir()) / "logs"
+
+
+def user_webview_dir(home: Path | None = None) -> Path:
+    return (home or user_home_dir()) / "webview"
+
+
+def legacy_desktop_dir() -> Path | None:
+    """旧版桌面端数据目录（%LOCALAPPDATA%\\MyAgent），仅用于首次平滑迁移。"""
+    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    if not local_app_data:
+        return None
+    return (Path(local_app_data) / "MyAgent").resolve()
+
+
+def migrate_legacy_user_files(home: Path | None = None) -> None:
+    """若 ~/.myagent 中尚无 config.json / .env，则从旧位置平滑复制迁移。"""
+    target = home or user_home_dir()
+    target.mkdir(parents=True, exist_ok=True)
+    target_config = user_config_file(target)
+    if not target_config.is_file():
+        legacy = legacy_desktop_dir()
+        legacy_config = legacy / "config.json" if legacy else None
+        if legacy_config and legacy_config.is_file():
+            try:
+                shutil.copy2(legacy_config, target_config)
+            except OSError:
+                pass
+    target_env = user_env_file(target)
+    if not target_env.is_file():
+        fallback_env = data_root() / ".env"
+        if fallback_env.is_file() and fallback_env.resolve() != target_env.resolve():
+            try:
+                shutil.copy2(fallback_env, target_env)
+            except OSError:
+                pass
 
 
 RESOURCE_ROOT = resource_root()
@@ -67,7 +127,7 @@ class Settings:
         if not missing:
             return None
         return (
-            "模型配置缺失：请在 .env 或环境变量中设置 "
+            "模型配置缺失：请在 ~/.myagent/.env 或环境变量中设置 "
             + "、".join(missing)
             + " 后重启服务。"
         )
@@ -179,10 +239,11 @@ def load_dotenv_into(
 def load_settings(env: dict[str, str] | None = None) -> Settings:
     """从环境变量加载配置；密钥不提供默认值。
 
-    未传入 env 时会读取项目根目录的 .env，但真实环境变量优先。
+    未传入 env 时按优先级读取：真实环境变量 > ~/.myagent/.env > 程序/项目目录 .env。
     """
     if env is None:
-        load_dotenv_into(os.environ)
+        load_dotenv_into(os.environ, user_env_file())
+        load_dotenv_into(os.environ, ENV_FILE)
         values: dict[str, str] = os.environ
     else:
         values = env

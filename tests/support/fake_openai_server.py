@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MODEL_NAME = "fake-deepseek"
 SUMMARY_MARKER = "思考摘要器"
+TITLE_MARKER = "会话标题生成器"
 
 LONG_REASONING_SENTENCE = (
     "我先检查当前工作目录的结构，确认有哪些文件和目录可以读取。"
@@ -79,6 +80,38 @@ def summary_response(text: str) -> dict:
             }
         ],
         "usage": {"prompt_tokens": 10, "completion_tokens": 8, "total_tokens": 18},
+    }
+
+
+def title_response(prompt: str) -> dict:
+    if "项目A" in prompt or "暗号" in prompt:
+        title = "项目A暗号记忆测试"
+    elif "项目B" in prompt:
+        title = "项目B目录排版检查"
+    elif "markdown" in prompt.lower() or "排版" in prompt:
+        title = "Markdown 排版巡检"
+    elif "短思考" in prompt:
+        title = "短思考展示验证"
+    elif "停止" in prompt:
+        title = "长命令停止验证"
+    else:
+        title = "本地工作目录任务"
+    return {
+        "id": "chatcmpl-fake-title",
+        "object": "chat.completion",
+        "created": 0,
+        "model": MODEL_NAME,
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": title,
+                },
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 6, "total_tokens": 16},
     }
 
 
@@ -160,6 +193,12 @@ class Handler(BaseHTTPRequestHandler):
         if SUMMARY_MARKER in system_text:
             self.write_json(summary_response(self.last_user_text(messages)))
             return
+        if TITLE_MARKER in system_text:
+            if body.get("thinking") != {"type": "disabled"}:
+                self.send_error(400, "title generation must disable thinking")
+                return
+            self.write_json(title_response(self.last_user_text(messages)))
+            return
 
         prompts = [
             str(message.get("content") or "")
@@ -181,7 +220,7 @@ class Handler(BaseHTTPRequestHandler):
             if message.get("role") == "tool"
         )
 
-        reasoning, payload = self.pick_response(prompt, tool_count)
+        reasoning, payload = self.pick_response(prompt, tool_count, prompts)
         if body.get("stream"):
             self.write_stream(reasoning, payload)
         else:
@@ -189,7 +228,21 @@ class Handler(BaseHTTPRequestHandler):
             message["reasoning_content"] = reasoning
             self.write_json(payload)
 
-    def pick_response(self, prompt: str, tool_count: int) -> tuple[str, dict]:
+    def pick_response(
+        self, prompt: str, tool_count: int, all_prompts: list[str] | None = None
+    ) -> tuple[str, dict]:
+        history_text = "\n".join(all_prompts or [prompt])
+        if "暗号是什么" in prompt:
+            import re
+
+            match = re.search(r"暗号\s*[:：]?\s*([A-Za-z0-9_-]+)", history_text)
+            if match:
+                return SHORT_REASONING, text_response(
+                    f"我记得，你上一轮让我记住的暗号是 `{match.group(1)}`。"
+                )
+            return SHORT_REASONING, text_response("当前会话上下文中没有记录过暗号。")
+        if "记住暗号" in prompt:
+            return SHORT_REASONING, text_response("好的，我已经在当前会话中记住这个暗号。")
         if "停止" in prompt:
             if tool_count == 0:
                 command = (

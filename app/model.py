@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -24,12 +25,43 @@ logger = logging.getLogger("myagent.model")
 
 MODEL_TIMEOUT_SECONDS = 120.0
 SUMMARY_TIMEOUT_SECONDS = 60.0
+TITLE_TIMEOUT_SECONDS = 15.0
+TITLE_MAX_CHARS = 20
 
 SUMMARY_SYSTEM_PROMPT = (
     "你是思考摘要器。把用户提供的 Agent 思考片段压缩成一句不超过 "
     "{max_chars} 个汉字的中文摘要，保留关键判断、关键发现和下一步动作，"
     "不添加原文没有的信息，不要任何前缀、引号或解释。"
 )
+
+TITLE_SYSTEM_PROMPT = (
+    "你是会话标题生成器。根据用户的第一条输入生成一个简短准确的中文会话标题，"
+    "长度控制在 4 到 16 个汉字（不超过 20 字），直接输出标题本身，"
+    "不要引号、书名号、句号、序号、前缀或任何解释。"
+)
+
+_TITLE_PREFIX_RE = re.compile(r"^(?:会话标题|标题|主题)\s*[:：]\s*")
+_TITLE_WRAP_CHARS = "\"'`“”‘’「」『』《》【】"
+
+
+def clean_session_title(raw: str, max_chars: int = TITLE_MAX_CHARS) -> str:
+    """清洗模型返回的会话标题，移除前缀、包裹引号和末尾句号。"""
+    first_line = ""
+    for line in (raw or "").splitlines():
+        stripped = line.strip()
+        if stripped:
+            first_line = stripped
+            break
+    cleaned = _TITLE_PREFIX_RE.sub("", first_line).strip()
+    cleaned = cleaned.rstrip("。！？.!?").strip()
+    cleaned = cleaned.strip(_TITLE_WRAP_CHARS).strip()
+    cleaned = cleaned.rstrip("。！？.!?").strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    if not cleaned:
+        raise ModelError("标题模型返回了空内容。")
+    if len(cleaned) > max_chars:
+        cleaned = cleaned[:max_chars].rstrip()
+    return cleaned
 
 ReasoningCallback = Callable[[str], Awaitable[None]]
 
@@ -179,6 +211,35 @@ class DeepSeekClient:
         if not content:
             raise ModelError("摘要模型返回了空内容。")
         return content
+
+    async def generate_title(
+        self,
+        first_prompt: str,
+        max_chars: int = TITLE_MAX_CHARS,
+    ) -> str:
+        """使用关闭思考模式的模型（默认 deepseek-flash）根据首条输入生成简短标题。"""
+        snippet = (first_prompt or "").strip()[:1000]
+        if not snippet:
+            raise ModelError("无法为空输入生成标题。")
+        try:
+            response = await self._client.chat.completions.create(
+                model=self._model,
+                messages=[
+                    {"role": "system", "content": TITLE_SYSTEM_PROMPT},
+                    {"role": "user", "content": snippet},
+                ],
+                temperature=0.2,
+                max_tokens=48,
+                timeout=TITLE_TIMEOUT_SECONDS,
+                extra_body={"thinking": {"type": "disabled"}},
+            )
+        except Exception as exc:  # noqa: BLE001 - 标题生成失败由调用方降级
+            raise self._translate_error(exc) from exc
+
+        if not response.choices:
+            raise ModelError("标题模型没有返回结果。")
+        raw = response.choices[0].message.content or ""
+        return clean_session_title(raw, max_chars=max_chars)
 
     def _translate_error(self, exc: Exception) -> ModelError:
         if isinstance(exc, ModelError):

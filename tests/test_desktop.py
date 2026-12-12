@@ -168,6 +168,8 @@ class DesktopUtilsTests(unittest.TestCase):
         self.assertEqual(paths.config_file, root / "config.json")
         self.assertEqual(paths.log_file, root / "logs" / "myagent.log")
         self.assertEqual(paths.webview_storage, root / "webview")
+        self.assertEqual(paths.resolved_env_file, root / ".env")
+        self.assertEqual(paths.resolved_sessions_dir, root / "sessions")
 
 
 class DesktopBridgeTests(unittest.TestCase):
@@ -294,7 +296,11 @@ class DesktopMainTests(unittest.TestCase):
     def test_create_app_exposes_custom_default_workspace(self):
         workspace = self.root / "default"
         workspace.mkdir()
-        app = create_app(settings=self.settings, default_workspace=workspace)
+        app = create_app(
+            settings=self.settings,
+            default_workspace=workspace,
+            sessions_dir=self.root / "sessions",
+        )
         with TestClient(app) as client:
             payload = client.get("/api/state").json()
         self.assertEqual(payload["default_workspace"], str(workspace.resolve()))
