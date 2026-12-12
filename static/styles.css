@@ -607,7 +607,7 @@ button { cursor: pointer; }
 
 .messages > * {
   width: 100%;
-  max-width: 780px;
+  max-width: 760px;
   margin-left: auto;
   margin-right: auto;
 }
@@ -953,7 +953,8 @@ button { cursor: pointer; }
   background: #f5f8fd;
   border: 1px solid #e8eff8;
   border-radius: 14px;
-  margin: 7px 0;
+  margin-top: 8px;
+  margin-bottom: 12px;
   overflow: hidden;
 }
 
@@ -1073,7 +1074,7 @@ button { cursor: pointer; }
 }
 
 .composer {
-  width: min(740px, 100%);
+  width: min(760px, 100%);
   border: 1px solid rgba(255, 255, 255, 0.9);
   border-radius: 28px;
   box-shadow: var(--capsule-shadow);
@@ -1382,7 +1383,7 @@ kbd {
 }
 
 .tasks-view-inner {
-  max-width: 780px;
+  max-width: 760px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;

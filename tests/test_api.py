@@ -171,6 +171,9 @@ class ApiTestCase(unittest.TestCase):
             # 确认 HTML 中不存在重复 id（如 SVG symbol 与按钮 id 冲突导致点击失效）
             ids = re.findall(r'\bid="([^"]+)"', html)
             self.assertEqual(len(ids), len(set(ids)), f"发现重复 HTML id: {[i for i in ids if ids.count(i) > 1]}")
+            # 确认 .tool/.thinking 不会用 shorthand margin 覆盖居中对齐
+            self.assertRegex(css, r"\.messages\s*>\s*\*\s*\{[^}]*margin-left:\s*auto[^}]*margin-right:\s*auto")
+            self.assertNotRegex(css, r"\.tool,\s*\.thinking\s*\{[^}]*\bmargin:\s*[^;]*0")
 
     def test_submit_task_completes_with_tool_loop(self):
         model = ScriptedModel(
