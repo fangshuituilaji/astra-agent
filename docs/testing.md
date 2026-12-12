@@ -1,0 +1,94 @@
+# MyAgent 测试文档
+
+> 目标：指导日常修 Bug、局部优化与版本发布时的**按功能聚焦测试**，避免每次小改都做无针对性的全海量测试，同时明确每个功能域必须达成的验收目标与通过标准。
+
+## 1. 测试分层与执行策略
+
+| 级别 | 触发时机 | 执行内容 |
+|---|---|---|
+| L1 聚焦单元测试 | 每次修 Bug 或单模块优化 | 只运行改动涉及的功能域对应测试模块（见下表，通常 1–5 秒完成） |
+| L2 聚焦浏览器/真机验证 | 涉及前端界面、交互、SSE、会话、桌面启动或安装包改动 | 仅针对本次改动所属功能域，通过内置浏览器 + 假模型或实测安装包跑对应场景 |
+| L3 全量回归 + 打包实测 | 合并新功能、版本发布前、跨多模块底层改动（如 `app/main.py`、`app/config.py`、`app/tasks.py`） | 运行全量 `unittest`、核心端到端浏览器闭环、重新构建 `MyAgent.exe` 与 `MyAgent-Setup.exe` 并实测安装/启动 |
+
+统一命令：
+- 聚焦单测：`.venv\Scripts\python.exe -m unittest <测试模块名> -v`
+- 全量单测：`.venv\Scripts\python.exe -m unittest discover -s tests -q`
+- 假模型端到端服务：终端 1 运行 `.venv\Scripts\python.exe tests\support\fake_openai_server.py 8765`，终端 2 设置 `MYAGENT_HOME`（隔离临时目录）及 `DEEPSEEK_BASE_URL=http://127.0.0.1:8765/v1` 启动 `.venv\Scripts\python.exe -m app.main`。
+
+## 2. 按功能划分的测试域、范围与验收标准
+
+### 2.1 文件与命令工具（安全边界）
+
+- 对应代码：`app/tools/files.py`、`app/tools/commands.py`、`app/tools/registry.py`、`app/tools/base.py`
+- 聚焦测试：`tests.test_tools`
+- 浏览器验证：仅当修改工具输出格式或卡片状态时，使用假模型触发普通任务与“错误”/“写入”/“停止”场景
+- 达成目标与通过标准：
+  - `read_file`、`write_file`、`list_files` 对 `..`、绝对路径、目录联接与符号链接逃逸 100% 拒绝并返回 `path_outside_workspace`。
+  - 参数非法、文件不存在、目录当文件读、超长写入均返回结构化错误，不抛出未捕获异常。
+  - `run_command` 固定在工作目录非交互运行，超时必终止子进程树，超长输出标记截断，非零退出码返回失败。
+
+### 2.2 Agent 主循环与思考分段摘要
+
+- 对应代码：`app/agent.py`、`app/model.py`、`app/thinking.py`、`app/events.py`
+- 聚焦测试：`tests.test_agent`、`tests.test_thinking`
+- 浏览器验证：涉及思考展示或停止中断时，用假模型验证普通任务（长思考分段摘要 + 展开原文）、“短思考”（直显原文无箭头）、“停止”（运行中中断且状态变为已停止）及刷新恢复
+- 达成目标与通过标准：
+  - 单轮回复、多工具调用、工具失败回传与模型异常降级均正常进入对应终态，应用不崩溃。
+  - 带工具的多轮请求每轮 `assistant` 消息均回传 `reasoning_content`（空思考传 `""`），摘要绝不写入 `session.messages`。
+  - 思考分段严格遵守配置阈值（默认 100 字内直显、600 字上限回看标点分段、并发与超时受控），单段或全部摘要失败不影响主任务完成与原文查看，手动停止立即取消未完成摘要与子进程。
+
+### 2.3 HTTP API、SSE 与防缓存
+
+- 对应代码：`app/main.py`、`app/schemas.py`、`app/config.py`
+- 聚焦测试：`tests.test_api`、`tests.test_config`
+- 浏览器验证：涉及路由、SSE 或静态资源加载策略时，检查页面 Network 请求均带 `?v=<12位哈希>` 与 `Cache-Control: no-store`，且无控制台报错
+- 达成目标与通过标准：
+  - 任务冲突（`409`）、不存在任务/会话（`404`）、参数校验失败（`422`）、超限请求体（`413`）、配置缺失（`503`）均返回可读中文提示，API 密钥不出现在 HTML、响应体或日志中。
+  - `Last-Event-ID` SSE 断点续传与心跳正常，终态后连接正常关闭。
+  - 配置加载严格遵循 `真实环境变量 > ~/.myagent/.env > 程序目录 .env` 优先级，支持 `MYAGENT_HOME` 隔离；`/` 与 `/static/*` 全部返回 `Cache-Control: no-store` 且资源带内容哈希。
+
+### 2.4 模型输出 Markdown 渲染与前端交互
+
+- 对应代码：`static/markdown.js`、`static/app.js`、`static/styles.css`、`static/index.html`
+- 聚焦测试：`tests.test_markdown`（经 Node.js 真实执行 `static/markdown.js`）
+- 浏览器验证：涉及前端任意改动必测；用假模型触发“Markdown”/“排版”场景，核对实时渲染、刷新恢复与视觉无溢出
+- 达成目标与通过标准：
+  - 标题、段落换行、加粗/斜体/删除线、行内与围栏代码（含反斜杠路径与多反引号）、引用块、多级嵌套列表、GFM 表格（含对齐、代码内 `|`、转义 `\|`、横向滚动）与安全外链均正确排版，标识符内下划线与单 `~` 不被误解析。
+  - 原始 HTML（`<script>`、`<img>`、`<a>` 等）全部转义，非白名单协议（`javascript:`、`data:`）不生成链接，页面对话区零可执行恶意节点、零弹窗、零控制台报错。
+  - 用户消息气泡、思考区与工具输出保持 `textContent` 纯文本；点击输入区周边空白焦点正常回到输入框，无不可输入长光标。
+
+### 2.5 持久化会话、工作目录分类与标题管理
+
+- 对应代码：`app/sessions.py`、`app/tasks.py`、`app/model.py`（`generate_title`）、`app/agent.py`、`static/app.js`
+- 聚焦测试：`tests.test_sessions`
+- 浏览器验证：涉及会话存储、标题或侧栏改动必测；准备两个临时工作目录（配合隔离 `MYAGENT_HOME`），完成“双目录建会话 → 自动生成标题 → 手动改标题 → 重启后端进程 → 刷新恢复双目录与标题 → 切换会话追问暗号验证上下文记忆”闭环
+- 达成目标与通过标准：
+  - 会话以独立 JSON 原子写入 `%USERPROFILE%\.myagent\sessions\`，非法会话 ID 拒绝、损坏文件自动跳过、异常中断残留的 `running`/`streaming` 状态加载时自动修正为 `stopped`；点“新建任务”不产生空文件。
+  - 首条用户输入触发 `generate_title` 必须显式携带 `thinking: {"type": "disabled"}`，异步完成后通过 SSE 更新界面；失败静默降级不阻塞主任务；用户手动修改标题后锁定 `title_source="user"`，异步自动标题绝不覆盖。
+  - 不同工作目录会话按归一化目录准确归类（同名末级目录附父目录区分），重启服务后切回会话自动同步工作目录并完整恢复多轮对话上下文。
+
+### 2.6 桌面启动器与 Windows 安装包
+
+- 对应代码：`app/desktop.py`、`MyAgent.spec`、`MyAgent-Setup.spec`、`tools/build_desktop.py`、`tools/build_installer.py`、`tools/installer_app.py`
+- 聚焦测试：`tests.test_desktop`、`tests.test_installer`
+- 真机验证（改动桌面壳、打包配置或发版时必跑）：
+  - 构建 `dist/MyAgent/MyAgent.exe` 与 `dist/MyAgent-Setup.exe`，校验载荷不含 `.env` 且 `_internal/static/*` 与源码 SHA256 一致。
+  - 非静默直接启动 `MyAgent-Setup.exe` 与 `Uninstall.exe` 确认图形窗口正常渲染、按钮完整且无 `Unhandled exception` 弹窗。
+  - 使用隔离目录与独立测试注册表键实测“静默安装 → 启动安装版 `MyAgent.exe` 核对原生窗口与持久化会话加载 → 覆盖更新确认 `.myagent` 数据 100% 保留 → 静默卸载清理程序目录与注册表且默认保留 `.myagent` 数据”。
+- 达成目标与通过标准：
+  - 双击 `MyAgent.exe` 弹出无浏览器外壳、无控制台的原生窗口，尺寸自适应且 ≥ 1024×640，端口冲突自动切空闲端口，关窗进程退出码为 `0` 且端口释放。
+  - 安装包载荷 0 密钥泄露；覆盖更新不破坏 `.myagent/.env`、`config.json` 与 `sessions/`；安装与卸载图形界面零 `TclError` 或控件裁切。
+
+### 2.7 文档一致性
+
+- 对应代码：`docs/*.md`、`README.md`、`AGENTS.md`、`.env.example`
+- 聚焦测试：`tests.test_docs`、`tests.test_technical_design`
+- 达成目标与通过标准：
+  - 四份核心文档（产品设计、技术、版本控制、测试）齐全，版本号与 `app/__init__.py` 一致，环境变量、模型名、接口路由、模块结构与当前实现一致，无过期的 MVP 矛盾表述。
+
+## 3. 通用交付红线
+
+无论运行 L1、L2 还是 L3，交付前均须满足：
+1. 改动涉及的功能域对应测试 100% 通过，无新增控制台报错或未处理异常。
+2. 所有自动化测试与端到端浏览器/安装包测试必须使用临时目录、独立 `MYAGENT_HOME` 与独立测试注册表键，不得污染用户真实的 `%USERPROFILE%\.myagent\` 或系统安装状态。
+3. 本次改动对应创建清晰的中文 Git commit；若改动涉及运行代码、静态资源或打包脚本，同步重新构建并实测验证 `dist/MyAgent/MyAgent.exe` 与 `dist/MyAgent-Setup.exe`。

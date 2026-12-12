@@ -203,7 +203,11 @@ tools/
 MyAgent.spec         桌面版 PyInstaller 打包配置
 MyAgent-Setup.spec   单文件安装包 PyInstaller 配置
 tests/               自动化测试与假模型服务
-docs/                产品设计文档与技术文档
+docs/
+  product-design.md    产品设计文档（精炼，已有正常字重、新功能加粗）
+  technical-design.md  技术文档（详尽，已有正常字重、新方案加粗）
+  version-control.md   版本控制文档（版本标识与新增能力记录）
+  testing.md           测试文档（按功能域划分聚焦范围与验收标准）
 ```
 
 ## 安全边界
@@ -215,6 +219,9 @@ docs/                产品设计文档与技术文档
 - 日志不记录 API 密钥、完整文件内容或思考原文，只记录长度、分块数和摘要状态。
 - 这些限制用于降低误操作风险，不等同于完整沙箱。
 
-## MVP 范围
+## 项目文档
 
-当前不包含多 Agent 协作、其他模型提供商、插件机制、命令审批 UI、Token 预算、跨会话长期记忆、上下文压缩与中断任务断点续跑。单会话的完整上下文与对话记录持久化保存在 `%USERPROFILE%\.myagent\sessions\` 目录中，重启软件后可随时切回继续对话。
+- [产品设计文档](docs/product-design.md)：产品全量能力总览（精炼直读）。
+- [技术文档](docs/technical-design.md)：架构、协议、持久化、渲染与打包的详尽实现说明。
+- [版本控制文档](docs/version-control.md)：版本号、发布记录与文档字重联动规范。
+- [测试文档](docs/testing.md)：按功能域划分的聚焦测试范围、命令与验收标准。
