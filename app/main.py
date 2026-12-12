@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.agent import AgentRunner
@@ -34,8 +35,36 @@ logging.basicConfig(
 logger = logging.getLogger("myagent.api")
 
 STATIC_DIR = RESOURCE_ROOT / "static"
+VERSIONED_STATIC_ASSETS = ("styles.css", "markdown.js", "app.js")
 MAX_REQUEST_BYTES = 2 * 1024 * 1024
 SSE_HEARTBEAT_SECONDS = 15.0
+
+
+class NoCacheStaticFiles(StaticFiles):
+    """本地静态资源禁用磁盘缓存，避免桌面端 WebView2 升级后命中旧脚本。"""
+
+    async def get_response(self, path: str, scope: Any) -> Any:
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+
+def _asset_version(path: Path) -> str:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()[:12]
+    except OSError:
+        return "0"
+
+
+def _render_index_html(static_dir: Path) -> str:
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    for name in VERSIONED_STATIC_ASSETS:
+        version = _asset_version(static_dir / name)
+        html = html.replace(
+            f'"/static/{name}"',
+            f'"/static/{name}?v={version}"',
+        )
+    return html
 
 
 def _error_detail(message: str) -> dict[str, str]:
@@ -107,12 +136,16 @@ def create_app(
         )
 
     if STATIC_DIR.is_dir():
-        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+        app.mount(
+            "/static",
+            NoCacheStaticFiles(directory=str(STATIC_DIR)),
+            name="static",
+        )
 
     @app.get("/")
-    async def index() -> FileResponse:
-        return FileResponse(
-            STATIC_DIR / "index.html",
+    async def index() -> HTMLResponse:
+        return HTMLResponse(
+            _render_index_html(STATIC_DIR),
             headers={"Cache-Control": "no-store"},
         )
 

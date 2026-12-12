@@ -103,12 +103,29 @@ class ApiTestCase(unittest.TestCase):
     def test_static_assets_are_served(self):
         with self.make_client(ScriptedModel()) as client:
             css = client.get("/static/styles.css")
+            md = client.get("/static/markdown.js")
             js = client.get("/static/app.js")
             self.assertEqual(css.status_code, 200)
+            self.assertEqual(md.status_code, 200)
             self.assertEqual(js.status_code, 200)
+            self.assertEqual(css.headers.get("cache-control"), "no-store")
+            self.assertEqual(md.headers.get("cache-control"), "no-store")
+            self.assertEqual(js.headers.get("cache-control"), "no-store")
             self.assertIn("--accent", css.text)
+            self.assertIn("MyAgentMarkdown", md.text)
             self.assertIn("/api/tasks", js.text)
             self.assertIn("EventSource", js.text)
+
+    def test_index_injects_content_hash_versions_to_bust_webview_cache(self):
+        with self.make_client(ScriptedModel()) as client:
+            page = client.get("/")
+            self.assertEqual(page.status_code, 200)
+            self.assertEqual(page.headers.get("cache-control"), "no-store")
+            for asset in ("styles.css", "markdown.js", "app.js"):
+                self.assertRegex(
+                    page.text,
+                    rf'"/static/{asset}\?v=[0-9a-f]{{12}}"',
+                )
 
     def test_composer_blank_area_focuses_textarea(self):
         """点击输入框周边空白必须回到 textarea，避免产生不可输入的 DOM 长光标。"""
