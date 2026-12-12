@@ -9,12 +9,204 @@
     '"': "&quot;",
     "'": "&#39;",
   };
-  const ESCAPABLE_PUNCT = /^[\\`*_{}\[\]()#+\-.!~|<>]/;
+  const ESCAPABLE_PUNCT = /^[\\`*_{}\[\]()#+\-.!~|<>$]/;
   const SAFE_URL_RE = /^(https?:\/\/|mailto:)/i;
   const SAFE_LANG_RE = /^[a-zA-Z0-9_+#.-]{1,32}$/;
+  const MATH_ENV_NAMES = new Set([
+    "equation",
+    "equation*",
+    "align",
+    "align*",
+    "aligned",
+    "gather",
+    "gather*",
+    "cases",
+    "dcases",
+    "rcases",
+    "matrix",
+    "pmatrix",
+    "bmatrix",
+    "Bmatrix",
+    "vmatrix",
+    "Vmatrix",
+    "array",
+    "split",
+  ]);
+  let cachedKatex = null;
+
+  function getKatex() {
+    if (
+      globalScope &&
+      globalScope.katex &&
+      typeof globalScope.katex.renderToString === "function"
+    ) {
+      return globalScope.katex;
+    }
+    if (cachedKatex) return cachedKatex;
+    if (typeof require === "function") {
+      try {
+        const loaded = require("./vendor/katex/katex.min.js");
+        if (loaded && typeof loaded.renderToString === "function") {
+          cachedKatex = loaded;
+          return cachedKatex;
+        }
+      } catch (_err) {
+        // 离线兜底：若未加载 KaTeX 则安全降级为纯文本
+      }
+    }
+    return null;
+  }
 
   function escapeHtml(value) {
     return String(value).replace(/[&<>"']/g, (ch) => ESCAPE_MAP[ch]);
+  }
+
+  function hasUnescapedTrailing(str, marker) {
+    if (!str.endsWith(marker)) return false;
+    let slashCount = 0;
+    let idx = str.length - marker.length - 1;
+    while (idx >= 0 && str[idx] === "\\") {
+      slashCount += 1;
+      idx -= 1;
+    }
+    return slashCount % 2 === 0;
+  }
+
+  function matchInlineMathAt(text, start) {
+    const ch = text[start];
+
+    // 1. \( ... \) 行内公式 或 \[ ... \] 行内块级公式
+    if (ch === "\\" && (text[start + 1] === "(" || text[start + 1] === "[")) {
+      const display = text[start + 1] === "[";
+      const closeChar = display ? "]" : ")";
+      let j = start + 2;
+      while (j < text.length) {
+        if (text[j] === "\\" && j + 1 < text.length) {
+          if (text[j + 1] === closeChar) {
+            const latex = text.slice(start + 2, j);
+            if (!latex.trim()) return null;
+            return {
+              latex,
+              display,
+              raw: text.slice(start, j + 2),
+              nextIndex: j + 2,
+            };
+          }
+          j += 2;
+          continue;
+        }
+        j += 1;
+      }
+      return null;
+    }
+
+    // 2. $$ ... $$ 行内块级公式
+    if (ch === "$" && text[start + 1] === "$") {
+      let j = start + 2;
+      while (j < text.length) {
+        if (text[j] === "\\" && j + 1 < text.length) {
+          j += 2;
+          continue;
+        }
+        if (text[j] === "$" && text[j + 1] === "$") {
+          const latex = text.slice(start + 2, j);
+          if (!latex.trim()) return null;
+          return {
+            latex,
+            display: true,
+            raw: text.slice(start, j + 2),
+            nextIndex: j + 2,
+          };
+        }
+        j += 1;
+      }
+      return null;
+    }
+
+    // 3. $ ... $ 行内公式（遵循 Pandoc/GFM 规则，避免误伤 $100、$5-$10、$10 到 $20）
+    if (ch === "$" && text[start + 1] !== "$") {
+      if (start > 0 && /[0-9]/.test(text[start - 1])) return null;
+      if (start + 1 >= text.length || /\s/.test(text[start + 1])) return null;
+      let j = start + 1;
+      while (j < text.length) {
+        const cur = text[j];
+        if (cur === "\\" && j + 1 < text.length) {
+          j += 2;
+          continue;
+        }
+        if (cur === "\n") return null;
+        if (cur === "`") {
+          let run = 0;
+          while (j + run < text.length && text[j + run] === "`") run += 1;
+          if (findClosingBackticks(text, j + run, run) !== -1) {
+            return null;
+          }
+          j += run;
+          continue;
+        }
+        if (cur === "$") {
+          const prev = text[j - 1];
+          const next = text[j + 1] || "";
+          if (
+            j > start + 1 &&
+            !/\s/.test(prev) &&
+            next !== "$" &&
+            !/[0-9]/.test(next)
+          ) {
+            const latex = text.slice(start + 1, j);
+            if (!latex.trim()) return null;
+            return {
+              latex,
+              display: false,
+              raw: text.slice(start, j + 1),
+              nextIndex: j + 1,
+            };
+          }
+          return null;
+        }
+        j += 1;
+      }
+      return null;
+    }
+
+    return null;
+  }
+
+  function renderMath(latex, displayMode, rawSource, inlineContext = false) {
+    const expr = String(latex || "").trim();
+    if (!expr) return escapeHtml(rawSource || "");
+    const katex = getKatex();
+    if (!katex) {
+      if (displayMode) {
+        const tag = inlineContext ? "span" : "div";
+        const extra = inlineContext ? " md-math-block-inline" : "";
+        return `<${tag} class="md-math-block${extra} md-math-fallback"><code>${escapeHtml(rawSource || expr)}</code></${tag}>`;
+      }
+      return `<span class="md-math-inline md-math-fallback"><code>${escapeHtml(rawSource || expr)}</code></span>`;
+    }
+    try {
+      const rendered = katex.renderToString(expr, {
+        displayMode: Boolean(displayMode),
+        throwOnError: true,
+        strict: false,
+        trust: false,
+        maxSize: 100,
+        maxExpand: 1000,
+      });
+      if (displayMode) {
+        const tag = inlineContext ? "span" : "div";
+        const extra = inlineContext ? " md-math-block-inline" : "";
+        return `<${tag} class="md-math-block${extra}">${rendered}</${tag}>`;
+      }
+      return `<span class="md-math-inline">${rendered}</span>`;
+    } catch (_err) {
+      if (displayMode) {
+        const tag = inlineContext ? "span" : "div";
+        const extra = inlineContext ? " md-math-block-inline" : "";
+        return `<${tag} class="md-math-block${extra} md-math-fallback"><code>${escapeHtml(rawSource || expr)}</code></${tag}>`;
+      }
+      return `<span class="md-math-inline md-math-fallback">${escapeHtml(rawSource || expr)}</span>`;
+    }
   }
 
   function sanitizeUrl(raw) {
@@ -47,15 +239,22 @@
     let i = start;
     while (i < text.length) {
       const ch = text[i];
-      if (ch === "\\" && i + 1 < text.length) {
-        i += 2;
-        continue;
-      }
       if (ch === "`") {
         let run = 0;
         while (i + run < text.length && text[i + run] === "`") run += 1;
         const close = findClosingBackticks(text, i + run, run);
         i = close !== -1 ? close + run : i + run;
+        continue;
+      }
+      if (ch === "\\" || ch === "$") {
+        const math = matchInlineMathAt(text, i);
+        if (math) {
+          i = math.nextIndex;
+          continue;
+        }
+      }
+      if (ch === "\\" && i + 1 < text.length) {
+        i += 2;
         continue;
       }
       if (text.startsWith(delim, i)) {
@@ -86,15 +285,22 @@
     let bracketDepth = 1;
     while (i < text.length && bracketDepth > 0) {
       const ch = text[i];
-      if (ch === "\\" && i + 1 < text.length) {
-        i += 2;
-        continue;
-      }
       if (ch === "`") {
         let run = 0;
         while (i + run < text.length && text[i + run] === "`") run += 1;
         const close = findClosingBackticks(text, i + run, run);
         i = close !== -1 ? close + run : i + run;
+        continue;
+      }
+      if (ch === "\\" || ch === "$") {
+        const math = matchInlineMathAt(text, i);
+        if (math) {
+          i = math.nextIndex;
+          continue;
+        }
+      }
+      if (ch === "\\" && i + 1 < text.length) {
+        i += 2;
         continue;
       }
       if (ch === "[") bracketDepth += 1;
@@ -179,7 +385,17 @@
         continue;
       }
 
-      // 2. 反斜杠转义 Markdown 标点
+      // 2. 数学公式（优先于反斜杠转义与强调解析，避免 \(...\)、\[...\]、$...$ 被拆散）
+      if (ch === "\\" || ch === "$") {
+        const math = matchInlineMathAt(text, i);
+        if (math) {
+          out += renderMath(math.latex, math.display, math.raw, true);
+          i = math.nextIndex;
+          continue;
+        }
+      }
+
+      // 3. 反斜杠转义 Markdown 标点
       if (ch === "\\" && i + 1 < text.length && ESCAPABLE_PUNCT.test(text[i + 1])) {
         out += escapeHtml(text[i + 1]);
         i += 2;
@@ -356,11 +572,6 @@
     let i = 0;
     while (i < body.length) {
       const ch = body[i];
-      if (ch === "\\" && body[i + 1] === "|") {
-        current += "|";
-        i += 2;
-        continue;
-      }
       if (ch === "`") {
         let run = 0;
         while (i + run < body.length && body[i + run] === "`") run += 1;
@@ -370,6 +581,19 @@
           i = close + run;
           continue;
         }
+      }
+      if (ch === "\\" || ch === "$") {
+        const math = matchInlineMathAt(body, i);
+        if (math) {
+          current += body.slice(i, math.nextIndex);
+          i = math.nextIndex;
+          continue;
+        }
+      }
+      if (ch === "\\" && body[i + 1] === "|") {
+        current += "|";
+        i += 2;
+        continue;
       }
       if (ch === "|") {
         cells.push(current.trim());
@@ -382,6 +606,107 @@
     }
     cells.push(current.trim());
     return cells;
+  }
+
+  function matchMathBlock(lines, startIndex) {
+    const line = lines[startIndex];
+    if (!line) return null;
+
+    // 1. \[ ... \] 块级公式（支持单行与多行）
+    const bracketOpen = /^ {0,3}\\\[(.*)$/.exec(line);
+    if (bracketOpen) {
+      const rest = bracketOpen[1];
+      const restTrimmed = rest.trimEnd();
+      if (hasUnescapedTrailing(restTrimmed, "\\]")) {
+        const latex = restTrimmed.slice(0, -2);
+        if (!latex.trim()) return null;
+        return { latex, raw: line, nextIndex: startIndex + 1 };
+      }
+      if (matchInlineMathAt(line.trimStart(), 0)) {
+        return null;
+      }
+      for (let i = startIndex + 1; i < lines.length; i += 1) {
+        if (matchFenceOpen(lines[i])) return null;
+        const curTrimmed = lines[i].trimEnd();
+        if (hasUnescapedTrailing(curTrimmed, "\\]")) {
+          const parts = [];
+          if (rest.trim()) parts.push(rest);
+          for (let k = startIndex + 1; k < i; k += 1) parts.push(lines[k]);
+          const closeBody = curTrimmed.slice(0, -2);
+          if (closeBody.trim()) parts.push(closeBody);
+          const latex = parts.join("\n").trim();
+          if (!latex) return null;
+          return {
+            latex,
+            raw: lines.slice(startIndex, i + 1).join("\n"),
+            nextIndex: i + 1,
+          };
+        }
+      }
+      return null;
+    }
+
+    // 2. $$ ... $$ 块级公式（支持单行与多行）
+    const dollarOpen = /^ {0,3}\$\$(.*)$/.exec(line);
+    if (dollarOpen) {
+      const rest = dollarOpen[1];
+      const restTrimmed = rest.trimEnd();
+      if (restTrimmed.length >= 2 && hasUnescapedTrailing(restTrimmed, "$$")) {
+        const latex = restTrimmed.slice(0, -2);
+        if (!latex.trim()) return null;
+        return { latex, raw: line, nextIndex: startIndex + 1 };
+      }
+      if (matchInlineMathAt(line.trimStart(), 0)) {
+        return null;
+      }
+      for (let i = startIndex + 1; i < lines.length; i += 1) {
+        if (matchFenceOpen(lines[i])) return null;
+        const curTrimmed = lines[i].trimEnd();
+        if (hasUnescapedTrailing(curTrimmed, "$$")) {
+          const parts = [];
+          if (rest.trim()) parts.push(rest);
+          for (let k = startIndex + 1; k < i; k += 1) parts.push(lines[k]);
+          const closeBody = curTrimmed.slice(0, -2);
+          if (closeBody.trim()) parts.push(closeBody);
+          const latex = parts.join("\n").trim();
+          if (!latex) return null;
+          return {
+            latex,
+            raw: lines.slice(startIndex, i + 1).join("\n"),
+            nextIndex: i + 1,
+          };
+        }
+      }
+      return null;
+    }
+
+    // 3. 裸 LaTeX 数学环境 \begin{env} ... \end{env}
+    const envOpen = /^ {0,3}\\begin\{([a-zA-Z]+\*?)\}(.*)$/.exec(line);
+    if (envOpen && MATH_ENV_NAMES.has(envOpen[1])) {
+      const envName = envOpen[1];
+      const beginTag = `\\begin{${envName}}`;
+      const endTag = `\\end{${envName}}`;
+      const trimmedLine = line.trim();
+      if (trimmedLine.endsWith(endTag) && trimmedLine.length > beginTag.length) {
+        return { latex: trimmedLine, raw: line, nextIndex: startIndex + 1 };
+      }
+      let depth = 1;
+      for (let i = startIndex + 1; i < lines.length; i += 1) {
+        if (matchFenceOpen(lines[i])) return null;
+        const cur = lines[i];
+        if (cur.includes(beginTag)) depth += 1;
+        if (cur.includes(endTag)) {
+          depth -= 1;
+          if (depth <= 0 && cur.trimEnd().endsWith(endTag)) {
+            const raw = lines.slice(startIndex, i + 1).join("\n");
+            return { latex: raw.trim(), raw, nextIndex: i + 1 };
+          }
+        }
+      }
+      return null;
+    }
+
+    return null;
   }
 
   function parseTableAlignments(line) {
@@ -411,6 +736,7 @@
     const line = lines[index];
     if (!line.trim()) return true;
     if (matchFenceOpen(line)) return true;
+    if (matchMathBlock(lines, index)) return true;
     if (isHeading(line)) return true;
     if (isHorizontalRule(line)) return true;
     if (isBlockquote(line)) return true;
@@ -456,7 +782,7 @@
     while (i < lines.length) {
       const line = lines[i];
       if (!line.trim() || !line.includes("|")) break;
-      if (matchFenceOpen(line) || isHeading(line) || isBlockquote(line)) break;
+      if (matchFenceOpen(line) || matchMathBlock(lines, i) || isHeading(line) || isBlockquote(line)) break;
       const cells = splitTableRow(line);
       if (!cells) break;
       const rowHtml = Array.from({ length: colCount }, (_, idx) => {
@@ -566,6 +892,15 @@
             subBlocks.push(renderCodeBlock(fence, subLines, 0).html);
             continue;
           }
+          const dedentedSlice = lines
+            .slice(i)
+            .map((cur) => stripIndent(cur, baseIndent + 2));
+          const listMath = matchMathBlock(dedentedSlice, 0);
+          if (listMath) {
+            subBlocks.push(renderMath(listMath.latex, true, listMath.raw, false));
+            i += listMath.nextIndex;
+            continue;
+          }
           textLines.push(dedented.trim());
           i += 1;
           continue;
@@ -607,7 +942,15 @@
         continue;
       }
 
-      // 2. 标题
+      // 2. 块级数学公式（\[...\]、$$...$$、\begin{env}...\end{env}）
+      const mathBlock = matchMathBlock(lines, i);
+      if (mathBlock) {
+        blocks.push(renderMath(mathBlock.latex, true, mathBlock.raw, false));
+        i = mathBlock.nextIndex;
+        continue;
+      }
+
+      // 3. 标题
       const heading = isHeading(line);
       if (heading) {
         const level = heading[1].length;

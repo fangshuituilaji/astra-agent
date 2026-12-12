@@ -1,6 +1,6 @@
 # MyAgent 技术文档
 
-> 当前基线版本：`v0.4.0`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
+> 当前基线版本：`v0.4.1`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
 >
 > 写作约定：本文件是 MyAgent 的唯一详尽技术参考，完整记录系统架构、数据格式、协议约定、安全边界与构建机制。已落地实现的内容使用正常字重；后续版本新增或计划变更的技术设计使用**粗体**标注，并与版本控制文档中的对应版本条目相呼应；版本发布后转为正常字重。
 
@@ -31,7 +31,7 @@
 | 数据校验 | Pydantic v2 | 校验 API 请求体、会话重命名参数与工具参数/结果结构 |
 | 模型 SDK | OpenAI Python SDK（`AsyncOpenAI`）+ `httpx` | 通过 OpenAI 兼容接口对接本地 Magpie 网关与 DeepSeek 直连配置，支持主对话流式输出与独立摘要/标题模型路由 |
 | 前端 | 原生 HTML + CSS + JavaScript | 零框架单页工作台，Web 模式与桌面模式共用一套前后端代码 |
-| Markdown 渲染 | 原生离线模块 `static/markdown.js` | 零外部依赖、防 XSS 的递归下降 Markdown 解析与排版渲染器 |
+| Markdown 与公式渲染 | 原生离线模块 `static/markdown.js` + 内置 KaTeX（`static/vendor/katex/`） | 离线防 XSS 的递归下降 Markdown 解析与 LaTeX 数学公式排版渲染器 |
 | 实时通信 | Server-Sent Events（SSE） | 实时推送任务状态、思考增量/摘要、会话标题更新、工具进度与模型回复 |
 | 状态与会话存储 | 本地 JSON 文件（`%USERPROFILE%\.myagent\sessions\`）+ 进程内存 | 每个会话独立原子落盘，支持重启恢复记忆、按工作目录分类与随时切换 |
 | 桌面窗口 | pywebview（Windows 固定 `edgechromium` / WebView2） | 原生窗口承载工作台，提供应用图标、原生标题栏与系统文件夹选择框 |
@@ -78,7 +78,7 @@ FastAPI（app/main.py）
 ```text
 myagent/
 ├─ app/
-│  ├─ __init__.py             # 版本号 __version__（当前 0.4.0）
+│  ├─ __init__.py             # 版本号 __version__（当前 0.4.1）
 │  ├─ main.py                 # FastAPI 入口、防缓存静态服务、HTTP API（含附件与后台任务）与 SSE
 │  ├─ config.py               # 环境变量、~/.myagent 路径分层、原子 config.json 读写与旧配置迁移
 │  ├─ attachments.py          # 图片魔数校验、宽高解析、~/.myagent/attachments 持久化与 Data URI 展开
@@ -101,7 +101,8 @@ myagent/
 ├─ static/
 │  ├─ index.html              # 单页工作台模板（含 SVG 图标雪碧图）
 │  ├─ styles.css              # 工作台、目录侧栏、思考/工具行与 Markdown 排版样式
-│  ├─ markdown.js             # 零依赖离线安全 Markdown 渲染器（支持浏览器与 Node 双导出）
+│  ├─ markdown.js             # 离线安全 Markdown 与 LaTeX 数学公式渲染器（支持浏览器与 Node 双导出）
+│  ├─ vendor/katex/           # 离线 KaTeX 0.19.1 静态资源（katex.min.js / katex.min.css / fonts）
 │  └─ app.js                  # API/SSE 通信、会话分组交互与 DOM 渲染
 ├─ assets/
 │  └─ icon.ico                # 应用与安装包窗口图标
@@ -340,19 +341,19 @@ pending → running → completed
 - 对话区：用户消息右对齐纯文本气泡；左侧依次按时间流渲染紧凑思考行、折叠工具行与 Markdown 渲染的模型回复；底部输入框处理周边空白点击防长光标、`Enter` 发送与 `Shift+Enter` 换行。
 - 右侧检查器：展示任务状态、工具调用计数、实时耗时、任务环境与工具清单。
 
-### 10.2 离线安全 Markdown 渲染器（`static/markdown.js`）
+### 10.2 离线安全 Markdown 与数学公式渲染器（`static/markdown.js`）
 
-采用零外部依赖、无占位符注入风险的逐行块级解析器 + 递归下降行内扫描器（同时支持浏览器 `window.MyAgentMarkdown` 与 Node.js `module.exports` 导出以便单元测试直接执行）：
-- 块级语法：ATX 标题（`h1`–`h6`）、段落（段内换行保留 `<br>`）、围栏代码块（```` ``` ```` / `~~~`，含语言标识白名单校验）、水平分割线、递归引用块（`>` 内支持列表/代码/嵌套引用）、多级嵌套有序与无序列表（支持空格与 Tab 缩进及 `<ol start>`）、GFM 表格（支持对齐列、跳过行内代码内 `|`、转义 `\|`、列数补齐截断与 `.md-table-wrap` 横向滚动）。
-- 行内语法：多反引号行内代码（保留字面反斜杠如 Windows 路径）、反斜杠标点转义、粗斜体/粗体/斜体/删除线（`_` 与 `__` 严格词边界保护，避免误伤 `draw_framework.py` 等标识符；单 `~` 不误伤 `~$` 文件名）、安全外链 `[label](url)` 与自动链接 `<https://...>`。
-- XSS 安全防御：所有原始 HTML 标签在 `<` 处全部转义为实体；URL 经控制字符剥离与白名单正则 `^(https?:\/\/|mailto:)` 校验，非白名单协议（`javascript:`、`data:` 等）降级为转义纯文本，不生成 `<a>` 标签；安全链接强制附加 `target="_blank" rel="noopener noreferrer"`；块级与行内解析均设最大递归深度 16 防止恶意嵌套栈溢出。
-- 仅 `addAssistantMessage`（实时 SSE 与刷新恢复共用入口）调用 Markdown 渲染，渲染器缺失时自动回退 `textContent`；用户消息、思考行与工具输出全部使用 `textContent` 纯文本展示。
+采用无占位符注入风险的逐行块级解析器 + 递归下降行内扫描器，并结合本地内置的 KaTeX 0.19.1（`static/vendor/katex/`）实现离线 LaTeX 数学公式渲染（同时支持浏览器 `window.MyAgentMarkdown` 与 Node.js `module.exports` 导出以便单元测试直接执行）：
+- 块级语法：ATX 标题（`h1`–`h6`）、段落（段内换行保留 `<br>`）、围栏代码块（```` ``` ```` / `~~~`，含语言标识白名单校验）、块级数学公式（单行/多行 `\[...\]`、`$$...$$` 及常见 `\begin{env}...\end{env}` 数学环境，支持嵌套在引用块与列表项中，以 `.md-math-block` 容器提供超宽横向滚动）、水平分割线、递归引用块（`>` 内支持列表/代码/公式/嵌套引用）、多级嵌套有序与无序列表（支持空格与 Tab 缩进及 `<ol start>`）、GFM 表格（支持对齐列、跳过行内代码与数学公式内 `|`/`\|`、转义 `\|`、列数补齐截断与 `.md-table-wrap` 横向滚动）。
+- 行内语法：多反引号行内代码（保留字面反斜杠如 Windows 路径且不触发公式渲染）、行内数学公式（`\(...\)`、`$...$` 以及嵌入行内的 `\[...\]`/`$$...$$`，在反斜杠转义与强调解析前优先识别，`$...$` 遵循非空白边界与后置非数字规则，避免误伤 `$100`、`$5-$10` 等货币文本）、反斜杠标点转义（含 `\$`）、粗斜体/粗体/斜体/删除线（`_` 与 `__` 严格词边界保护，避免误伤 `draw_framework.py` 等标识符；单 `~` 不误伤 `~$` 文件名；强调与链接扫描自动跳过公式区间）、安全外链 `[label](url)` 与自动链接 `<https://...>`。
+- XSS 安全防御与容错：所有原始 HTML 标签在 `<` 处全部转义为实体；KaTeX 强制配置 `trust: false`、`strict: false`、`maxSize: 100`、`maxExpand: 1000`、`throwOnError: true`，禁止公式内 `\href{javascript:...}` 等不安全指令，流式未闭合公式不吞噬后续块级结构，非法公式语法安全降级为 `.md-math-fallback` 转义文本；URL 经控制字符剥离与白名单正则 `^(https?:\/\/|mailto:)` 校验，非白名单协议（`javascript:`、`data:` 等）降级为转义纯文本，不生成 `<a>` 标签；安全链接强制附加 `target="_blank" rel="noopener noreferrer"`；块级与行内解析均设最大递归深度 16 防止恶意嵌套栈溢出。
+- 仅 `addAssistantMessage` 与流式渲染共用入口 `renderAssistantMarkdown` 调用 Markdown 渲染，渲染器缺失时自动回退 `textContent`；用户消息、思考行与工具输出全部使用 `textContent` 纯文本展示。
 
 ### 10.3 静态资源防缓存（穿透 WebView2 磁盘缓存）
 
 桌面版 WebView2 启用了持久化存储目录，若静态资源无缓存头，Chromium 会基于 `Last-Modified` 触发启发式磁盘缓存，导致升级安装包后继续执行旧版 `app.js` / `styles.css`。系统采用双保险机制根治：
 1. `NoCacheStaticFiles` 子类挂载 `/static`，为所有静态响应统一附加 `Cache-Control: no-store`。
-2. `GET /` 动态计算 `styles.css`、`markdown.js`、`app.js` 内容的 SHA256 前 12 位并注入为 `?v=<hash>` 查询参数（如 `/static/app.js?v=fd09b411d017`），保证每次前端改动打包后自动穿透任意已存在的浏览器或 WebView2 历史缓存。
+2. `GET /` 动态计算 `vendor/katex/katex.min.css`、`vendor/katex/katex.min.js`、`styles.css`、`markdown.js`、`app.js` 内容的 SHA256 前 12 位并注入为 `?v=<hash>` 查询参数（如 `/static/app.js?v=fd09b411d017`），保证每次前端改动打包后自动穿透任意已存在的浏览器或 WebView2 历史缓存。
 
 ## 11. 配置项与路径分层
 

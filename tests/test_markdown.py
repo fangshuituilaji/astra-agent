@@ -52,8 +52,20 @@ class MarkdownStaticIntegrationTests(unittest.TestCase):
 
             expected_versions = {
                 name: hashlib.sha256((ROOT / "static" / name).read_bytes()).hexdigest()[:12]
-                for name in ("styles.css", "markdown.js", "app.js")
+                for name in (
+                    "vendor/katex/katex.min.css",
+                    "vendor/katex/katex.min.js",
+                    "styles.css",
+                    "markdown.js",
+                    "app.js",
+                )
             }
+            katex_css = (
+                f'<link rel="stylesheet" href="/static/vendor/katex/katex.min.css?v={expected_versions["vendor/katex/katex.min.css"]}">'
+            )
+            katex_script = (
+                f'<script src="/static/vendor/katex/katex.min.js?v={expected_versions["vendor/katex/katex.min.js"]}"></script>'
+            )
             md_script = (
                 f'<script src="/static/markdown.js?v={expected_versions["markdown.js"]}"></script>'
             )
@@ -63,13 +75,42 @@ class MarkdownStaticIntegrationTests(unittest.TestCase):
             css_link = (
                 f'<link rel="stylesheet" href="/static/styles.css?v={expected_versions["styles.css"]}">'
             )
+            self.assertIn(katex_css, index_resp.text)
             self.assertIn(css_link, index_resp.text)
+            self.assertLess(
+                index_resp.text.index(katex_css),
+                index_resp.text.index(css_link),
+            )
+            self.assertIn(katex_script, index_resp.text)
             self.assertIn(md_script, index_resp.text)
             self.assertIn(app_script, index_resp.text)
+            self.assertLess(
+                index_resp.text.index(katex_script),
+                index_resp.text.index(md_script),
+            )
             self.assertLess(
                 index_resp.text.index(md_script),
                 index_resp.text.index(app_script),
             )
+
+            katex_js_resp = client.get(
+                f'/static/vendor/katex/katex.min.js?v={expected_versions["vendor/katex/katex.min.js"]}'
+            )
+            self.assertEqual(katex_js_resp.status_code, 200)
+            self.assertEqual(katex_js_resp.headers.get("cache-control"), "no-store")
+            self.assertIn("renderToString", katex_js_resp.text)
+
+            katex_css_resp = client.get(
+                f'/static/vendor/katex/katex.min.css?v={expected_versions["vendor/katex/katex.min.css"]}'
+            )
+            self.assertEqual(katex_css_resp.status_code, 200)
+            self.assertEqual(katex_css_resp.headers.get("cache-control"), "no-store")
+            self.assertIn(".katex", katex_css_resp.text)
+
+            font_resp = client.get("/static/vendor/katex/fonts/KaTeX_Math-Italic.woff2")
+            self.assertEqual(font_resp.status_code, 200)
+            self.assertEqual(font_resp.headers.get("cache-control"), "no-store")
+            self.assertGreater(len(font_resp.content), 1000)
 
             md_resp = client.get(
                 f'/static/markdown.js?v={expected_versions["markdown.js"]}'
@@ -277,6 +318,121 @@ class MarkdownRendererTests(unittest.TestCase):
         self.assertIn("<code>.agents/skills/&lt;名称&gt;/SKILL.md</code>", html)
         self.assertIn("<ol><li>", html)
         self.assertIn("<ul><li>", html)
+
+    def test_latex_inline_block_and_table_math_rendering(self):
+        md = (
+            "### 1. 时间线应当这样定义\n\n"
+            "设数据对应的时刻为 \\(t=0\\)：\n\n"
+            "| 阶段 | 时间消耗 | 说明 |\n"
+            "|---|---:|---|\n"
+            "| 数据获取、传输、处理并转成标准格式 | \\(\\tau_1\\) | 从检测器原始数据到可用的 NG-SIM 格式数据 |\n"
+            "| 轨迹修复计算 | \\(\\tau_2\\) | 修复 \\(t=0\\) 时刻及之前的车辆轨迹 |\n"
+            "| 总延迟 | \\(\\Delta=\\tau_1+\\tau_2=5s\\) | 修复结果输出时，物理世界已经到 \\(t=5s\\) |\n\n"
+            "然后预测模块以修复结果对应的 \\(t=0\\) 为起点，输出未来 10 秒的轨迹：\n\n"
+            "\\[\n"
+            "\\hat{T}(t_0+h),\\quad 0<h\\le 10s\n"
+            "\\]\n\n"
+            "但当这条预测轨迹在物理时间 \\(t=5s\\) 被输出时："
+        )
+        html = self.render(md)
+        self.assertIn("<h3>1. 时间线应当这样定义</h3>", html)
+        self.assertIn('<span class="md-math-inline"><span class="katex">', html)
+        self.assertIn('<div class="md-math-block"><span class="katex-display">', html)
+        self.assertIn('<annotation encoding="application/x-tex">\\tau_1</annotation>', html)
+        self.assertIn('<annotation encoding="application/x-tex">\\Delta=\\tau_1+\\tau_2=5s</annotation>', html)
+        self.assertIn(
+            '<annotation encoding="application/x-tex">\\hat{T}(t_0+h),\\quad 0&lt;h\\le 10s</annotation>',
+            html,
+        )
+        # 不得退化为丢失反斜杠的纯文本括号/方括号
+        self.assertNotIn("(\\tau_1)", html)
+        self.assertNotIn("<p>[<br>", html)
+        self.assertNotIn("<em>", html)
+
+    def test_dollar_math_environments_table_pipes_and_nested_blocks(self):
+        md = (
+            "行内美元公式 $E = mc^2$ 与 **粗体中的 $\\alpha_1 + \\alpha_2$**。\n\n"
+            "$$\\sum_{i=1}^{n} x_i = \\mu n$$\n\n"
+            "$$\n"
+            "\\begin{cases}\n"
+            "x, & x \\ge 0 \\\\\n"
+            "-x, & x < 0\n"
+            "\\end{cases}\n"
+            "$$\n\n"
+            "\\begin{aligned}\n"
+            "y &= ax + b \\\\\n"
+            "z &= cy + d\n"
+            "\\end{aligned}\n\n"
+            "| 符号 | 表达式 | 含义 |\n"
+            "|---|---|---|\n"
+            "| 绝对值 | $|x|$ | 不误切表格列 |\n"
+            "| 范数 | \\(\\|x\\|_2\\) | 保留双竖线范数 |\n"
+            "| 条件概率 | \\(P(A|B)\\) | 保留条件竖线 |\n\n"
+            "> 引用块中的行内公式 $\\beta > 0$\n"
+            ">\n"
+            "> \\[\n"
+            "> \\nabla \\mathcal{L}(\\theta) = 0\n"
+            "> \\]\n\n"
+            "- 列表项含公式 $\\theta_t$：\n"
+            "  $$\n"
+            "  \\theta_{t+1} = \\theta_t - \\eta g_t\n"
+            "  $$"
+        )
+        html = self.render(md)
+        self.assertIn("<strong>粗体中的 <span class=\"md-math-inline\">", html)
+        self.assertIn('<annotation encoding="application/x-tex">E = mc^2</annotation>', html)
+        self.assertIn('<annotation encoding="application/x-tex">\\sum_{i=1}^{n} x_i = \\mu n</annotation>', html)
+        self.assertIn("\\begin{cases}", html)
+        self.assertIn("\\begin{aligned}", html)
+        # 表格包含 | 与 \| 的公式必须完整保留在同一单元格内，列数仍为 3 列
+        self.assertEqual(html.count("<tr>"), 4)
+        self.assertIn('<annotation encoding="application/x-tex">|x|</annotation>', html)
+        self.assertIn('<annotation encoding="application/x-tex">\\|x\\|_2</annotation>', html)
+        self.assertIn('<annotation encoding="application/x-tex">P(A|B)</annotation>', html)
+        self.assertIn("<blockquote>", html)
+        self.assertIn("<li>列表项含公式", html)
+        self.assertGreaterEqual(html.count('class="md-math-block"'), 5)
+
+    def test_math_currency_code_streaming_fallback_and_xss_safety(self):
+        cases = [
+            "单价 $100，区间 $5-$10，从 $10 到 $20，转义 \\$50，但公式 $t=0$ 正常渲染。",
+            "非公式保护验证：单价 $100、区间 $5-$10、代码 `\\(\\tau_1\\)` 与 `$E=mc^2$` 保持原样。",
+            "代码内 `\\(t=0\\)` 与 `$\\tau_1$` 不渲染：\n\n```latex\n\\[ \\hat{T}(t_0+h) \\]\n$$E=mc^2$$\n```",
+            "流式未闭合公式 \\(t=0 和未闭合块：\n\n\\[\n\\frac{a}{b}\n\n```python\nprint('ok')\n```",
+            "非法公式 \\(\\frac{1}{\\) 与块级：\n\n\\[\n\\frac{1}{\n\\]",
+            "XSS 尝试 \\(\\href{javascript:alert(1)}{click}\\) 与 $<script>alert(1)</script>$",
+        ]
+        results = run_markdown_js(cases)
+
+        # 1. 货币文本不受误伤，仅真实公式 $t=0$ 被渲染
+        self.assertIn("单价 $100，区间 $5-$10，从 $10 到 $20，转义 $50", results[0])
+        self.assertEqual(results[0].count('class="md-math-inline"'), 1)
+        self.assertIn('<annotation encoding="application/x-tex">t=0</annotation>', results[0])
+
+        # 2. 货币文本与后续行内代码内 $ 不得交叉误配
+        self.assertNotIn("md-math-", results[1])
+        self.assertNotIn('class="katex"', results[1])
+        self.assertIn("单价 $100、区间 $5-$10、代码 <code>\\(\\tau_1\\)</code> 与 <code>$E=mc^2$</code> 保持原样。", results[1])
+
+        # 3. 行内代码与围栏代码块内不触发 KaTeX
+        self.assertNotIn("class=\"katex\"", results[2])
+        self.assertIn("<code>\\(t=0\\)</code>", results[2])
+        self.assertIn("<code>$\\tau_1$</code>", results[2])
+        self.assertIn("\\[ \\hat{T}(t_0+h) \\]", results[2])
+
+        # 4. 流式未闭合块不会吞掉后续代码块
+        self.assertIn('<code class="language-python">', results[3])
+        self.assertIn("print(&#39;ok&#39;)", results[3])
+
+        # 5. 非法语法安全降级，不抛异常
+        self.assertIn("md-math-fallback", results[4])
+        self.assertIn("\\frac{1}{", results[4])
+
+        # 6. 公式内 XSS 防护：trust=false 禁止生成可执行链接与脚本
+        self.assertNotIn("<script", results[5].lower())
+        self.assertNotIn("<a ", results[5].lower())
+        self.assertNotIn('href="javascript:', results[5].lower())
+        self.assertNotIn("onerror=", results[5].lower())
 
 
 if __name__ == "__main__":

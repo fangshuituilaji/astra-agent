@@ -771,6 +771,58 @@ button { cursor: pointer; }
   background: #fafbfd;
 }
 
+.text.markdown .md-math-inline {
+  display: inline;
+  max-width: 100%;
+}
+
+.text.markdown .md-math-block {
+  display: block;
+  margin: 12px 0;
+  padding: 4px 2px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+  text-align: center;
+}
+
+.text.markdown .md-math-block .katex-display {
+  margin: 0;
+  overflow-x: visible;
+  overflow-y: hidden;
+}
+
+.text.markdown .katex {
+  font-size: 1.05em;
+  line-height: 1.4;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.text.markdown th .katex,
+.text.markdown td .katex {
+  font-size: 1.02em;
+}
+
+.text.markdown .md-math-fallback {
+  color: #555e6d;
+}
+
+.text.markdown .md-math-block.md-math-fallback {
+  text-align: left;
+  background: #f6f7fa;
+  border: 1px solid #e6e9f0;
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+
+.text.markdown .md-math-block.md-math-fallback code {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  white-space: pre-wrap;
+}
+
 .message.agent.streaming .text::after {
   content: "";
   display: inline-block;

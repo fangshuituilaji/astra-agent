@@ -98,6 +98,30 @@ def check(path: str) -> bool:
 
 安全转义检查：<script>window.__xss=1</script> <img src=x onerror="window.__xss=2"> [危险链接](javascript:alert(1))"""
 
+MATH_DEMO_REPLY = r"""### 1. 时间线应当这样定义
+
+设数据对应的时刻为 \(t=0\)：
+
+| 阶段 | 时间消耗 | 说明 |
+|---|---:|---|
+| 数据获取、传输、处理并转成标准格式 | \(\tau_1\) | 从检测器原始数据到可用的 NG-SIM 格式数据 |
+| 轨迹修复计算 | \(\tau_2\) | 修复 \(t=0\) 时刻及之前的车辆轨迹 |
+| 总延迟 | \(\Delta=\tau_1+\tau_2=5s\) | 修复结果输出时，物理世界已经到 \(t=5s\) |
+
+然后预测模块以修复结果对应的 \(t=0\) 为起点，输出未来 10 秒的轨迹：
+
+\[
+\hat{T}(t_0+h),\quad 0<h\le 10s
+\]
+
+但当这条预测轨迹在物理时间 \(t=5s\) 被输出时，也可等价写为美元语法 $t_{\text{out}} = \tau_1 + \tau_2 = 5\text{s}$ 与矩阵范数 $\|x\|_2$：
+
+$$
+\mathcal{L}(\theta) = \frac{1}{N}\sum_{i=1}^{N} \left\| \hat{T}_i(t_0+h) - T_i(t_0+h) \right\|_2^2
+$$
+
+非公式保护验证：单价 $100、区间 $5-$10、代码 `\(\tau_1\)` 与 `$E=mc^2$` 保持原样。"""
+
 
 def summary_response(text: str, model: str = MODEL_NAME) -> dict:
     del text
@@ -381,6 +405,8 @@ class Handler(BaseHTTPRequestHandler):
                     },
                 )
             return SHORT_REASONING, text_response("文件已创建。")
+        if "公式" in prompt or "math" in prompt.lower():
+            return SHORT_REASONING, text_response(MATH_DEMO_REPLY)
         if "markdown" in prompt.lower() or "排版" in prompt:
             if tool_count == 0:
                 return SHORT_REASONING, tool_response("list_files", {"path": "."})

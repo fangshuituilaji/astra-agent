@@ -58,7 +58,13 @@ logging.basicConfig(
 logger = logging.getLogger("myagent.api")
 
 STATIC_DIR = RESOURCE_ROOT / "static"
-VERSIONED_STATIC_ASSETS = ("styles.css", "markdown.js", "app.js")
+VERSIONED_STATIC_ASSETS = (
+    "vendor/katex/katex.min.css",
+    "vendor/katex/katex.min.js",
+    "styles.css",
+    "markdown.js",
+    "app.js",
+)
 MAX_REQUEST_BYTES = 2 * 1024 * 1024
 MAX_ATTACHMENT_REQUEST_BYTES = int(MAX_IMAGE_BYTES * 1.4) + 64 * 1024
 SSE_HEARTBEAT_SECONDS = 15.0
