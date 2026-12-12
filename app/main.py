@@ -233,6 +233,7 @@ def create_app(
             resolved_model_manager.update_selection(
                 main_model=payload.main_model,
                 main_source=payload.main_source,
+                reasoning_effort=payload.reasoning_effort,
                 summary_mode=payload.summary_mode,
                 summary_model=payload.summary_model,
                 summary_source=payload.summary_source,

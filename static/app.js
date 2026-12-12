@@ -23,7 +23,7 @@
   const securityNote = $("securityNote");
   const dirDetail = $("dirDetail");
   const mainModelSelect = $("mainModelSelect");
-  const composerModelSelect = $("composerModelSelect");
+  const effortSelect = $("effortSelect");
   const summaryModelSelect = $("summaryModelSelect");
   const refreshModelsBtn = $("refreshModels");
   const gatewayBadge = $("gatewayBadge");
@@ -31,6 +31,16 @@
   const modelHint = $("modelHint");
   const summaryModelLabel = $("summaryModelLabel");
   const summaryModelDetail = $("summaryModelDetail");
+  const effortDetail = $("effortDetail");
+  const modelPicker = $("modelPicker");
+  const modelPickerTrigger = $("modelPickerTrigger");
+  const pickerModelName = $("pickerModelName");
+  const pickerEffortLabel = $("pickerEffortLabel");
+  const pickerGatewayText = $("pickerGatewayText");
+  const modelPickerMenu = $("modelPickerMenu");
+  const modelPickerList = $("modelPickerList");
+  const modelEffortMenu = $("modelEffortMenu");
+  const modelEffortList = $("modelEffortList");
   const DEFAULT_SECURITY_NOTE_HTML = securityNote ? securityNote.innerHTML : "";
 
   const WS_KEY = "myagent.workspace";
@@ -82,6 +92,24 @@
   let lastModelState = null;
   let refreshingModels = false;
   let savingModels = false;
+  let pickerOpen = false;
+  let hoveredPickerKey = null;
+
+  const EFFORT_LABELS = {
+    none: "None",
+    low: "Low",
+    medium: "Medium",
+    high: "High",
+    xhigh: "XHigh",
+    max: "Max",
+  };
+
+  function formatEffortLabel(level) {
+    if (!level) return "";
+    const key = String(level).trim().toLowerCase();
+    if (!key) return "";
+    return EFFORT_LABELS[key] || (key.charAt(0).toUpperCase() + key.slice(1));
+  }
 
   function icon(id) {
     return `<svg><use href="#${id}"/></svg>`;
@@ -1198,18 +1226,261 @@
     }
   }
 
+  function populateEffortSelect(levels, activeEffort) {
+    if (!effortSelect) return;
+    effortSelect.innerHTML = "";
+    const list = Array.isArray(levels) ? levels : [];
+    if (!list.length) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "不支持调整";
+      effortSelect.appendChild(opt);
+      effortSelect.value = "";
+      return;
+    }
+    list.forEach((level) => {
+      const opt = document.createElement("option");
+      opt.value = level;
+      opt.textContent = level === "none" ? "None（关闭思考）" : formatEffortLabel(level);
+      effortSelect.appendChild(opt);
+    });
+    if (activeEffort && list.includes(activeEffort)) {
+      effortSelect.value = activeEffort;
+    } else {
+      effortSelect.value = list[0];
+    }
+  }
+
+  function closeModelPicker() {
+    pickerOpen = false;
+    hoveredPickerKey = null;
+    if (modelPicker) modelPicker.classList.remove("open");
+    if (modelPickerMenu) modelPickerMenu.hidden = true;
+    if (modelEffortMenu) modelEffortMenu.hidden = true;
+    if (modelPickerTrigger) modelPickerTrigger.setAttribute("aria-expanded", "false");
+    if (modelPickerList) {
+      modelPickerList.querySelectorAll(".mp-item.hovered").forEach((el) => {
+        el.classList.remove("hovered");
+      });
+    }
+  }
+
+  function openEffortSubmenu(model, rowEl) {
+    if (!modelEffortMenu || !modelEffortList || !modelPickerMenu) return;
+    const levels = Array.isArray(model.reasoning_levels) ? model.reasoning_levels : [];
+    const key = encodeModelOption(model.source, model.id);
+    hoveredPickerKey = key;
+    if (modelPickerList) {
+      modelPickerList.querySelectorAll(".mp-item").forEach((el) => {
+        el.classList.toggle("hovered", el.dataset.modelKey === key);
+      });
+    }
+    if (!levels.length) {
+      modelEffortMenu.hidden = true;
+      return;
+    }
+
+    modelEffortList.innerHTML = "";
+    const currentEffort = model.active_effort || "";
+    levels.forEach((level) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `mp-effort-item${level === currentEffort ? " active" : ""}`;
+      btn.setAttribute("role", "menuitemradio");
+      btn.setAttribute("aria-checked", level === currentEffort ? "true" : "false");
+      btn.dataset.effort = level;
+
+      const labelWrap = document.createElement("span");
+      labelWrap.textContent = formatEffortLabel(level);
+      if (level === "none") {
+        const sub = document.createElement("span");
+        sub.className = "mp-effort-sub";
+        sub.textContent = " 关闭思考";
+        labelWrap.appendChild(sub);
+      }
+
+      const check = document.createElement("span");
+      check.className = "mp-check";
+      check.textContent = level === currentEffort ? "✓" : "";
+
+      btn.append(labelWrap, check);
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        closeModelPicker();
+        saveModelSelection({
+          main_source: model.source,
+          main_model: model.id,
+          reasoning_effort: level,
+        });
+      });
+      modelEffortList.appendChild(btn);
+    });
+
+    modelEffortMenu.hidden = false;
+    // 将子菜单顶部对齐到当前悬停行，并防止超出菜单底边。
+    if (rowEl) {
+      const menuRect = modelPickerMenu.getBoundingClientRect();
+      const rowRect = rowEl.getBoundingClientRect();
+      const desiredTop = Math.max(6, Math.round(rowRect.top - menuRect.top - 26));
+      const maxTop = Math.max(6, modelPickerMenu.offsetHeight - modelEffortMenu.offsetHeight);
+      modelEffortMenu.style.top = `${Math.min(desiredTop, maxTop)}px`;
+    }
+  }
+
+  function renderModelPicker(data) {
+    if (!modelPickerList) return;
+    const models = Array.isArray(data.models) ? data.models : [];
+    const selection = data.selection || {};
+    const activeKey = encodeModelOption(selection.main_source, selection.main_model);
+    const activeEffortLabel = formatEffortLabel(data.reasoning_effort);
+
+    if (pickerModelName) {
+      pickerModelName.textContent = data.model_display || data.model || "未配置模型";
+    }
+    if (pickerEffortLabel) {
+      pickerEffortLabel.textContent = activeEffortLabel;
+      pickerEffortLabel.hidden = !activeEffortLabel;
+    }
+    if (pickerGatewayText) {
+      const magpie = data.magpie || {};
+      if (magpie.enabled && magpie.connected) {
+        pickerGatewayText.textContent = `Magpie · ${magpie.model_count || 0}`;
+      } else if (magpie.enabled) {
+        pickerGatewayText.textContent = "Magpie 未连接";
+      } else {
+        pickerGatewayText.textContent = "直连模式";
+      }
+    }
+
+    modelPickerList.innerHTML = "";
+    if (!models.length) {
+      const empty = document.createElement("div");
+      empty.className = "mp-empty";
+      empty.textContent = "暂无可用模型，请启动 Magpie 后刷新。";
+      modelPickerList.appendChild(empty);
+      return;
+    }
+
+    const magpieModels = models.filter((item) => item.source === "magpie");
+    const directModels = models.filter((item) => item.source !== "magpie");
+    const showGroupHeaders = magpieModels.length > 0 && directModels.length > 0;
+
+    const appendRows = (groupLabel, items) => {
+      if (!items.length) return;
+      if (showGroupHeaders) {
+        const heading = document.createElement("div");
+        heading.className = "mp-group-label";
+        heading.textContent = groupLabel;
+        modelPickerList.appendChild(heading);
+      }
+      items.forEach((item) => {
+        const key = encodeModelOption(item.source, item.id);
+        const isActive = key === activeKey;
+        const levels = Array.isArray(item.reasoning_levels) ? item.reasoning_levels : [];
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = `mp-item${isActive ? " active" : ""}`;
+        row.setAttribute("role", "menuitem");
+        row.dataset.modelKey = key;
+        row.title = item.id;
+
+        const mainSpan = document.createElement("span");
+        mainSpan.className = "mp-item-main";
+        const nameSpan = document.createElement("span");
+        nameSpan.className = "mp-item-name";
+        nameSpan.textContent = item.label || item.display_name || item.id;
+        mainSpan.appendChild(nameSpan);
+
+        const effortText = formatEffortLabel(item.active_effort);
+        if (effortText) {
+          const effSpan = document.createElement("span");
+          effSpan.className = "mp-item-effort";
+          effSpan.textContent = effortText;
+          mainSpan.appendChild(effSpan);
+        }
+
+        const rightSpan = document.createElement("span");
+        rightSpan.className = "mp-item-right";
+        if (isActive) {
+          const check = document.createElement("span");
+          check.className = "mp-check";
+          check.textContent = "✓";
+          rightSpan.appendChild(check);
+        }
+        if (levels.length) {
+          const chevron = document.createElement("span");
+          chevron.className = "mp-chevron";
+          chevron.textContent = "›";
+          rightSpan.appendChild(chevron);
+        }
+
+        row.append(mainSpan, rightSpan);
+        row.addEventListener("mouseenter", () => openEffortSubmenu(item, row));
+        row.addEventListener("focus", () => openEffortSubmenu(item, row));
+        row.addEventListener("click", (event) => {
+          event.stopPropagation();
+          closeModelPicker();
+          saveModelSelection({
+            main_source: item.source,
+            main_model: item.id,
+          });
+        });
+        modelPickerList.appendChild(row);
+      });
+    };
+
+    appendRows("Magpie 本地网关", magpieModels);
+    appendRows(".env 直连配置", directModels);
+  }
+
+  function openModelPicker() {
+    if (!modelPicker || !modelPickerMenu || !modelPickerTrigger) return;
+    if (running || savingModels || refreshingModels) return;
+    const models = lastModelState && Array.isArray(lastModelState.models) ? lastModelState.models : [];
+    if (!models.length) return;
+    pickerOpen = true;
+    modelPicker.classList.add("open");
+    modelPickerMenu.hidden = false;
+    modelPickerTrigger.setAttribute("aria-expanded", "true");
+    // 打开时自动展开当前激活模型的 Thinking effort 子菜单，方便一眼看到可调档位。
+    const selection = lastModelState.selection || {};
+    const activeKey = encodeModelOption(selection.main_source, selection.main_model);
+    const activeModel = models.find((m) => encodeModelOption(m.source, m.id) === activeKey) || models[0];
+    const activeRow = activeModel && modelPickerList
+      ? modelPickerList.querySelector(`.mp-item[data-model-key="${CSS.escape(encodeModelOption(activeModel.source, activeModel.id))}"]`)
+      : null;
+    if (activeModel && activeModel.reasoning_levels && activeModel.reasoning_levels.length) {
+      openEffortSubmenu(activeModel, activeRow);
+    } else if (modelEffortMenu) {
+      modelEffortMenu.hidden = true;
+    }
+  }
+
+  function toggleModelPicker() {
+    if (pickerOpen) closeModelPicker();
+    else openModelPicker();
+  }
+
   function syncModelControlsDisabled() {
     const busy = running || savingModels || refreshingModels;
     const hasModels = Boolean(lastModelState && Array.isArray(lastModelState.models) && lastModelState.models.length);
+    const hasEfforts = Boolean(lastModelState && Array.isArray(lastModelState.reasoning_levels) && lastModelState.reasoning_levels.length);
     const lockSelects = busy || !hasModels;
     const title = running ? "任务运行中，暂不可切换模型" : "";
-    [mainModelSelect, composerModelSelect, summaryModelSelect].forEach((el) => {
+    if (busy && pickerOpen) closeModelPicker();
+    [mainModelSelect, summaryModelSelect].forEach((el) => {
       if (!el) return;
       el.disabled = lockSelects;
-      if (title) el.title = title;
-      else if (el === composerModelSelect) el.title = "主对话模型";
-      else el.title = "";
+      el.title = title;
     });
+    if (effortSelect) {
+      effortSelect.disabled = lockSelects || !hasEfforts;
+      effortSelect.title = title || (!hasEfforts ? "当前模型不支持调整思考强度" : "");
+    }
+    if (modelPickerTrigger) {
+      modelPickerTrigger.disabled = lockSelects;
+      modelPickerTrigger.title = title || "切换主对话模型与思考强度";
+    }
     if (refreshModelsBtn) {
       refreshModelsBtn.disabled = busy;
       refreshModelsBtn.classList.toggle("spinning", refreshingModels);
@@ -1220,11 +1491,16 @@
     if (!data || typeof data !== "object") return;
     lastModelState = data;
     const modelText = data.model_display || data.model || "未配置";
+    const effortText = formatEffortLabel(data.reasoning_effort);
     const summaryText = data.summary_model_display || (data.summary_follows_main ? "跟随主模型" : (data.summary_model || "跟随主模型"));
-    $("modelLabel").textContent = modelText;
+    $("modelLabel").textContent = effortText ? `${modelText} · ${effortText}` : modelText;
     $("modelLabel").title = data.model || modelText;
     $("modelDetail").textContent = modelText;
     $("modelDetail").title = data.model || modelText;
+    if (effortDetail) {
+      effortDetail.textContent = effortText || "—";
+      effortDetail.title = data.reasoning_effort || "";
+    }
     if (summaryModelLabel) {
       summaryModelLabel.textContent = data.summary_follows_main ? "跟随主模型" : summaryText;
       summaryModelLabel.title = summaryText;
@@ -1259,8 +1535,9 @@
       : "follow";
 
     populateModelSelect(mainModelSelect, models, { includeFollow: false, selectedValue: mainValue });
-    populateModelSelect(composerModelSelect, models, { includeFollow: false, selectedValue: mainValue });
+    populateEffortSelect(data.reasoning_levels || [], data.reasoning_effort || "");
     populateModelSelect(summaryModelSelect, models, { includeFollow: true, selectedValue: summaryValue });
+    renderModelPicker(data);
 
     if (modelHint) {
       if (magpie.enabled && !magpie.connected && magpie.error) {
@@ -1664,11 +1941,29 @@
         handleMainModelChange(event.target.value);
       });
     }
-    if (composerModelSelect) {
-      composerModelSelect.addEventListener("change", (event) => {
-        handleMainModelChange(event.target.value);
+    if (effortSelect) {
+      effortSelect.addEventListener("change", (event) => {
+        const value = String(event.target.value || "").trim().toLowerCase();
+        if (!value) return;
+        saveModelSelection({ reasoning_effort: value });
       });
     }
+    if (modelPickerTrigger) {
+      modelPickerTrigger.addEventListener("click", (event) => {
+        event.stopPropagation();
+        toggleModelPicker();
+      });
+    }
+    document.addEventListener("click", (event) => {
+      if (!pickerOpen || !modelPicker) return;
+      if (event.target instanceof Node && modelPicker.contains(event.target)) return;
+      closeModelPicker();
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && pickerOpen) {
+        closeModelPicker();
+      }
+    });
     if (summaryModelSelect) {
       summaryModelSelect.addEventListener("change", (event) => {
         handleSummaryModelChange(event.target.value);
@@ -1686,7 +1981,7 @@
       const target = event.target;
       if (
         target instanceof Element &&
-        target.closest("textarea, input, button, a, select, [contenteditable='true']")
+        target.closest(".model-picker, textarea, input, button, a, select, [contenteditable='true']")
       ) {
         return;
       }

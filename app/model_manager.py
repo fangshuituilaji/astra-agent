@@ -1,4 +1,4 @@
-"""多模型目录管理、Magpie 网关发现与主模型/摘要模型选择持久化。"""
+"""多模型目录管理、Magpie 网关发现与主模型/思考强度/摘要模型选择持久化。"""
 
 from __future__ import annotations
 
@@ -20,12 +20,19 @@ from app.model import EndpointConfig, ModelError, OpenAICompatClient
 logger = logging.getLogger("myagent.models")
 
 PREFERRED_DEFAULT_MAGPIE_MODELS = ("deepseek/deepseek-flash",)
+_EFFORT_PRIORITY = ("high", "medium", "max", "xhigh", "low")
+_FALLBACK_EFFORT_LEVELS = ("none", "low", "medium", "high", "xhigh", "max")
+
+
+def _model_key(source: str, model_id: str) -> str:
+    return f"{source}::{model_id}"
 
 
 @dataclass(frozen=True)
 class ModelSelection:
     main_source: str | None = None
     main_model: str | None = None
+    reasoning_effort: str | None = None
     summary_mode: str = "follow"
     summary_source: str | None = None
     summary_model: str | None = None
@@ -34,6 +41,7 @@ class ModelSelection:
         return {
             "main_source": self.main_source,
             "main_model": self.main_model,
+            "reasoning_effort": self.reasoning_effort,
             "summary_mode": self.summary_mode,
             "summary_source": self.summary_source,
             "summary_model": self.summary_model,
@@ -41,7 +49,7 @@ class ModelSelection:
 
 
 class ModelManager:
-    """统一管理 Magpie 模型目录、.env 直连回退及主/摘要模型热切换。"""
+    """统一管理 Magpie 模型目录、.env 直连回退及主模型/思考强度/摘要模型热切换。"""
 
     def __init__(
         self,
@@ -52,6 +60,7 @@ class ModelManager:
         self.config_file = config_file or user_config_file()
         self.catalog = MagpieCatalog(enabled=settings.magpie_enabled)
         self._refreshed = False
+        self._model_efforts: dict[str, str] = {}
         self._saved_selection = self._load_saved_selection()
         self.selection = self._resolve_selection(self._saved_selection)
 
@@ -59,8 +68,22 @@ class ModelManager:
         payload = load_user_config(self.config_file).get("model_selection")
         if not isinstance(payload, dict):
             return ModelSelection()
+        raw_efforts = payload.get("model_efforts")
+        if isinstance(raw_efforts, dict):
+            for key, value in raw_efforts.items():
+                cleaned_key = str(key or "").strip()
+                cleaned_val = str(value or "").strip().lower()
+                if cleaned_key and cleaned_val:
+                    self._model_efforts[cleaned_key] = cleaned_val
+
         main_source = str(payload.get("main_source") or "").strip() or None
         main_model = str(payload.get("main_model") or "").strip() or None
+        reasoning_effort = str(payload.get("reasoning_effort") or "").strip().lower() or None
+        if main_source and main_model and reasoning_effort:
+            self._model_efforts.setdefault(
+                _model_key(main_source, main_model), reasoning_effort
+            )
+
         summary_mode = str(payload.get("summary_mode") or "follow").strip().lower()
         if summary_mode not in ("follow", "custom"):
             summary_mode = "follow"
@@ -73,6 +96,7 @@ class ModelManager:
         return ModelSelection(
             main_source=main_source,
             main_model=main_model,
+            reasoning_effort=reasoning_effort,
             summary_mode=summary_mode,
             summary_source=summary_source,
             summary_model=summary_model,
@@ -89,7 +113,7 @@ class ModelManager:
             label=f"{model_id} · 直连配置",
             owned_by="deepseek" if "deepseek" in model_id.lower() else "direct",
             reasoning=True,
-            reasoning_levels=("low", "high", "max"),
+            reasoning_levels=("none", "low", "high", "max"),
             tool_call=True,
         )
 
@@ -128,12 +152,62 @@ class ModelManager:
             return magpie_models[0]
         return self._direct_model_info()
 
+    def _default_effort_for(self, info: ModelInfo) -> str | None:
+        if not info.reasoning:
+            return None
+        levels = info.reasoning_levels
+        if not levels:
+            return self.settings.reasoning_effort
+        non_none = [level for level in levels if level != "none"]
+        if self.settings.reasoning_effort in non_none:
+            return self.settings.reasoning_effort
+        for candidate in _EFFORT_PRIORITY:
+            if candidate in non_none:
+                return candidate
+        return levels[-1]
+
+    def effective_effort_for(
+        self,
+        info: ModelInfo,
+        explicit: str | None = None,
+    ) -> str | None:
+        """返回指定模型当前生效的 effort：显式值 > 该模型持久化记忆 > 默认值。"""
+        if not info.reasoning:
+            return None
+        levels = info.reasoning_levels
+        candidates = [
+            (explicit or "").strip().lower(),
+            self._model_efforts.get(_model_key(info.source, info.id), ""),
+        ]
+        for value in candidates:
+            if not value:
+                continue
+            if not levels or value in levels:
+                return value
+        return self._default_effort_for(info)
+
     def _resolve_selection(self, preferred: ModelSelection) -> ModelSelection:
         main_info = self._find_model(preferred.main_model, preferred.main_source)
         if main_info is None and preferred.main_model and not preferred.main_source:
             main_info = self._find_model(preferred.main_model, None)
         if main_info is None:
             main_info = self._pick_default_main()
+
+        explicit_effort = (
+            preferred.reasoning_effort
+            if main_info is not None
+            and preferred.main_model == main_info.id
+            and (
+                not preferred.main_source
+                or preferred.main_source == main_info.source
+            )
+            else None
+        )
+        reasoning_effort = (
+            self.effective_effort_for(main_info, explicit=explicit_effort)
+            if main_info is not None
+            else None
+        )
 
         summary_mode = "follow"
         summary_info: ModelInfo | None = None
@@ -155,6 +229,7 @@ class ModelManager:
         return ModelSelection(
             main_source=main_info.source if main_info else None,
             main_model=main_info.id if main_info else None,
+            reasoning_effort=reasoning_effort,
             summary_mode=summary_mode,
             summary_source=summary_info.source if summary_info else None,
             summary_model=summary_info.id if summary_info else None,
@@ -178,11 +253,12 @@ class ModelManager:
         *,
         main_model: str | None = None,
         main_source: str | None = None,
+        reasoning_effort: str | None = None,
         summary_mode: str | None = None,
         summary_model: str | None = None,
         summary_source: str | None = None,
     ) -> ModelSelection:
-        """校验并更新主对话模型与思考摘要模型，同时持久化到 config.json。"""
+        """校验并更新主对话模型、思考强度（effort）与思考摘要模型，并持久化到 config.json。"""
         next_main_info: ModelInfo | None
         if main_model is not None:
             next_main_info = self._find_model(main_model, main_source)
@@ -196,6 +272,29 @@ class ModelManager:
                 next_main_info = self._pick_default_main()
             if next_main_info is None:
                 raise ValueError("当前没有可用的主对话模型。")
+
+        next_effort: str | None
+        if reasoning_effort is not None:
+            cleaned_effort = reasoning_effort.strip().lower()
+            if not next_main_info.reasoning:
+                if cleaned_effort and cleaned_effort != "none":
+                    raise ValueError(f"模型 {next_main_info.id} 不支持设置思考强度。")
+                next_effort = None
+            elif not cleaned_effort:
+                next_effort = self._default_effort_for(next_main_info)
+            else:
+                allowed = next_main_info.reasoning_levels or _FALLBACK_EFFORT_LEVELS
+                if cleaned_effort not in allowed:
+                    raise ValueError(
+                        f"思考强度 {cleaned_effort} 不受模型 {next_main_info.id} 支持"
+                        f"（可选：{' / '.join(allowed)}）。"
+                    )
+                next_effort = cleaned_effort
+                self._model_efforts[
+                    _model_key(next_main_info.source, next_main_info.id)
+                ] = next_effort
+        else:
+            next_effort = self.effective_effort_for(next_main_info)
 
         next_summary_mode = self.selection.summary_mode
         next_summary_info = (
@@ -225,13 +324,16 @@ class ModelManager:
         updated = ModelSelection(
             main_source=next_main_info.source,
             main_model=next_main_info.id,
+            reasoning_effort=next_effort,
             summary_mode=next_summary_mode,
             summary_source=next_summary_info.source if next_summary_info else None,
             summary_model=next_summary_info.id if next_summary_info else None,
         )
         self.selection = updated
         self._saved_selection = updated
-        update_user_config({"model_selection": updated.to_dict()}, self.config_file)
+        persisted = updated.to_dict()
+        persisted["model_efforts"] = dict(self._model_efforts)
+        update_user_config({"model_selection": persisted}, self.config_file)
         return updated
 
     @property
@@ -293,7 +395,7 @@ class ModelManager:
         return None
 
     def build_client(self) -> OpenAICompatClient:
-        """按当前激活的主模型与摘要模型构造客户端。"""
+        """按当前激活的主模型、思考强度与摘要模型构造客户端。"""
         main_endpoint = self._endpoint_for(
             self.selection.main_source, self.selection.main_model
         )
@@ -311,7 +413,7 @@ class ModelManager:
         return OpenAICompatClient(
             main_endpoint=main_endpoint,
             summary_endpoint=summary_endpoint,
-            reasoning_effort=self.settings.reasoning_effort,
+            reasoning_effort=self.selection.reasoning_effort,
         )
 
     def active_model_label(self) -> str:
@@ -339,11 +441,28 @@ class ModelManager:
         return "跟随主模型"
 
     def models_payload(self) -> dict[str, Any]:
-        models = [item.to_dict() for item in self.available_models()]
+        available = self.available_models()
+        active_info = self._find_model(
+            self.selection.main_model, self.selection.main_source
+        )
+        models_list: list[dict[str, Any]] = []
+        model_efforts: dict[str, str] = {}
+        for item in available:
+            eff = self.effective_effort_for(item)
+            entry = item.to_dict()
+            entry["active_effort"] = eff
+            models_list.append(entry)
+            if eff is not None:
+                model_efforts[_model_key(item.source, item.id)] = eff
         return {
             "model": self.active_model_label(),
             "model_display": self.active_model_display(),
             "model_source": self.selection.main_source,
+            "reasoning_effort": self.selection.reasoning_effort,
+            "reasoning_levels": (
+                list(active_info.reasoning_levels) if active_info is not None else []
+            ),
+            "model_efforts": model_efforts,
             "summary_model": self.active_summary_model_id() or "未配置",
             "summary_model_display": self.active_summary_display(),
             "summary_follows_main": self.selection.summary_mode != "custom",
@@ -357,5 +476,5 @@ class ModelManager:
                 "error": self.catalog.error if self.settings.magpie_enabled else None,
             },
             "selection": self.selection.to_dict(),
-            "models": models,
+            "models": models_list,
         }

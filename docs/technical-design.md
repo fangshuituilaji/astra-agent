@@ -1,6 +1,6 @@
 # MyAgent 技术文档
 
-> 当前基线版本：`v0.3.0`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
+> 当前基线版本：`v0.3.1`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
 >
 > 写作约定：本文件是 MyAgent 的唯一详尽技术参考，完整记录系统架构、数据格式、协议约定、安全边界与构建机制。已落地实现的内容使用正常字重；后续版本新增或计划变更的技术设计使用**粗体**标注，并与版本控制文档中的对应版本条目相呼应；版本发布后转为正常字重。
 
@@ -76,7 +76,7 @@ FastAPI（app/main.py）
 ```text
 myagent/
 ├─ app/
-│  ├─ __init__.py             # 版本号 __version__（当前 0.3.0）
+│  ├─ __init__.py             # 版本号 __version__（当前 0.3.1）
 │  ├─ main.py                 # FastAPI 入口、防缓存静态服务、HTTP API 与 SSE
 │  ├─ config.py               # 环境变量、~/.myagent 路径分层、原子 config.json 读写与旧配置迁移
 │  ├─ magpie.py               # 本地 Magpie 网关自动发现（gateway.json）与 /v1/models 目录拉取
@@ -164,12 +164,12 @@ myagent/
 - 启动或刷新时（`MAGPIE_ENABLED=true`，运行时默认开启），`discover_magpie_gateway` 按优先级定位本地 Magpie 网关：`MAGPIE_BASE_URL` 环境变量覆盖 → 读取 `%USERPROFILE%\.config\magpie\gateway.json`（支持 `MAGPIE_GATEWAY_FILE` 测试隔离），规范化为 `http://<addr>/v1`。
 - `fetch_magpie_catalog` 通过 `GET /v1/models`（可选携带 `MAGPIE_API_KEY`）拉取已暴露的对话模型列表（自动过滤 `embedding` / `image` / `video` / `audio` / `rerank` 等非文本对话模型），解析 `display_name`、`magpie_label`、`owned_by`、`reasoning`、`reasoning_levels` 与 `tool_call` 元数据。
 - 若 `.env` 中同时配置了 `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL`，该直连模型同步进入可选目录并在 Magpie 离线时作为自动回退源。
-- 用户在工作台切换主对话模型与思考摘要模型时，`ModelManager.update_selection` 校验模型可用性后，经 `update_user_config` 原子合并写入 `%USERPROFILE%\.myagent\config.json` 的 `model_selection` 字段（与桌面 `workspace` 记忆互不覆盖），重启后自动恢复。
+- 用户在工作台切换主对话模型、思考强度（`reasoning_effort`）与思考摘要模型时，`ModelManager.update_selection` 校验模型可用性及所选 effort 是否位于目标模型的 `reasoning_levels` 中（越界返回 HTTP `422`），经 `update_user_config` 原子合并写入 `%USERPROFILE%\.myagent\config.json` 的 `model_selection` 字段（含按模型维度记录的 `model_efforts` 映射，切回历史模型自动恢复该模型上次 effort，且与桌面 `workspace` 记忆互不覆盖），重启后自动恢复。
 
 ### 6.2 数据来源、多厂商参数适配与正文流式推送
 
 - 主模型默认优先选择 Magpie 中的 `deepseek/deepseek-flash`（或首个可用 Magpie 模型；未连接 Magpie 时回退 `.env` 配置的 `deepseek-flash`）。
-- `OpenAICompatClient.stream` 按模型来源与元数据适配参数：直连模式保持 `extra_body={"thinking": {"type": "enabled"}}` 与 `reasoning_effort`（默认 `high`，可选 `low` / `high` / `max`）；Magpie 模式按模型 `reasoning_levels` 自动择优匹配 `reasoning_effort`，并兼容读取 `delta.reasoning_content` 与 `delta.reasoning`。
+- `OpenAICompatClient.stream` 按模型来源、用户所选 `reasoning_effort` 与模型元数据适配参数：选中 `none`（如 `deepseek/deepseek-flash`）时发送 `reasoning_effort="none"` 且对 DeepSeek 模型附带 `extra_body={"thinking": {"type": "disabled"}}` 关闭思考；选中其他档位（`low` / `medium` / `high` / `xhigh` / `max`）时透传对应 `reasoning_effort`（DeepSeek 模型附带 `extra_body={"thinking": {"type": "enabled"}}`），并兼容读取 `delta.reasoning_content` 与 `delta.reasoning`。
 - 正文流式输出：`stream` 通过 `on_content_delta` 回调逐块吐出 `delta.content`；`AgentRunner` 在收到首个正文增量时提前调用 `ThinkingTracker.flush_tail()` 提交剩余思考尾巴摘要（不阻塞正文流），同时推送 `model.message.started` 与逐块 `model.message.delta`（携带 `message_id`），流结束后推送终态 `model.message` 落盘；若运行中途停止，`_finalize_partial_stream` 将已流式输出的文本落盘保留。
 - 思考模式下不依赖 `temperature`、`presence_penalty`、`frequency_penalty`。
 
@@ -282,7 +282,7 @@ pending → running → completed
 | `GET` | `/static/{path}` | 返回静态资源（`NoCacheStaticFiles`，统一带 `Cache-Control: no-store`） |
 | `GET` | `/api/state` | 获取当前激活会话、任务快照、版本、当前主/摘要模型与 Magpie 状态、工具列表、所有会话摘要与工作目录分组 |
 | `GET` | `/api/models` | 获取可用模型目录（Magpie + 直连回退）、Magpie 连接状态与当前模型选择；传 `?refresh=1` 强制重新探测 Magpie `/v1/models` |
-| `PATCH` | `/api/models/selection` | 热切换主对话模型与思考摘要模型（支持 `follow` / `custom`）并持久化至 `config.json`；任务运行中返回 `409`，模型不可用返回 `422` |
+| `PATCH` | `/api/models/selection` | 热切换主对话模型、思考强度（`reasoning_effort`）与思考摘要模型（支持 `follow` / `custom`）并持久化至 `config.json`（含 `model_efforts`）；任务运行中返回 `409`，模型或 effort 不支持返回 `422` |
 | `POST` | `/api/tasks` | 提交任务并启动执行（`202`），返回 `task_id`、`status`、`session`；任务运行中返回 `409`，配置缺失返回 `503` |
 | `GET` | `/api/tasks/{task_id}/events` | 订阅任务 SSE 事件流，支持 `Last-Event-ID` 断点续传与 15 秒心跳 |
 | `POST` | `/api/tasks/{task_id}/stop` | 幂等请求停止当前任务并终止子进程 |

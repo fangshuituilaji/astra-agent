@@ -525,7 +525,113 @@ class MagpieRoutingAndStreamingApiTests(unittest.TestCase):
             self.assertTrue(state["magpie"]["connected"])
             self.assertEqual(state["model_source"], "magpie")
             self.assertEqual(state["model"], "deepseek/deepseek-flash")
+            self.assertEqual(state["reasoning_effort"], "high")
+            self.assertEqual(
+                state["reasoning_levels"], ["none", "low", "high", "max"]
+            )
             self.assertEqual(len(state["models"]), 4)
+
+    def test_per_model_effort_switching_persistence_validation_and_forwarding(self):
+        app = create_app(
+            settings=self.settings,
+            sessions_dir=self.sessions_dir,
+            config_file=self.config_file,
+        )
+        with TestClient(app) as client:
+            # 1) 切到 auto/step-5 并设置为 xhigh
+            r1 = client.patch(
+                "/api/models/selection",
+                json={
+                    "main_source": "magpie",
+                    "main_model": "auto/step-5",
+                    "reasoning_effort": "xhigh",
+                },
+            )
+            self.assertEqual(r1.status_code, 200)
+            p1 = r1.json()
+            self.assertEqual(p1["model"], "auto/step-5")
+            self.assertEqual(p1["reasoning_effort"], "xhigh")
+            self.assertEqual(
+                p1["reasoning_levels"], ["low", "medium", "high", "xhigh", "max"]
+            )
+
+            # 提交任务验证实际发送的 reasoning_effort == xhigh
+            task1 = client.post(
+                "/api/tasks",
+                json={"prompt": "验证 xhigh 档位", "workspace": str(self.workspace)},
+            )
+            self.assertEqual(task1.status_code, 202)
+            with client.stream("GET", f"/api/tasks/{task1.json()['task_id']}/events") as stream:
+                for line in stream.iter_lines():
+                    if line.startswith("data: ") and '"task.completed"' in line:
+                        break
+            stream_reqs = [r for r in self.gateway.requests if r.get("stream")]
+            self.assertEqual(stream_reqs[-1]["model"], "auto/step-5")
+            self.assertEqual(stream_reqs[-1]["reasoning_effort"], "xhigh")
+
+            # 2) 切到 deepseek/deepseek-flash 并设置为 none（关闭思考）
+            r2 = client.patch(
+                "/api/models/selection",
+                json={
+                    "main_source": "magpie",
+                    "main_model": "deepseek/deepseek-flash",
+                    "reasoning_effort": "none",
+                },
+            )
+            self.assertEqual(r2.status_code, 200)
+            self.assertEqual(r2.json()["reasoning_effort"], "none")
+
+            task2 = client.post(
+                "/api/tasks",
+                json={"prompt": "验证 none 档位", "workspace": str(self.workspace)},
+            )
+            self.assertEqual(task2.status_code, 202)
+            with client.stream("GET", f"/api/tasks/{task2.json()['task_id']}/events") as stream:
+                for line in stream.iter_lines():
+                    if line.startswith("data: ") and '"task.completed"' in line:
+                        break
+            stream_reqs = [r for r in self.gateway.requests if r.get("stream")]
+            self.assertEqual(stream_reqs[-1]["model"], "deepseek/deepseek-flash")
+            self.assertEqual(stream_reqs[-1]["reasoning_effort"], "none")
+            self.assertEqual(stream_reqs[-1]["thinking"], {"type": "disabled"})
+
+            # 3) 切回 auto/step-5（不传 effort），自动恢复该模型记忆的 xhigh
+            r3 = client.patch(
+                "/api/models/selection",
+                json={"main_source": "magpie", "main_model": "auto/step-5"},
+            )
+            self.assertEqual(r3.status_code, 200)
+            self.assertEqual(r3.json()["reasoning_effort"], "xhigh")
+
+            # 4) 不支持的 effort（如 kimi/k3.1-pro 不支持 medium）返回 422
+            bad = client.patch(
+                "/api/models/selection",
+                json={
+                    "main_source": "magpie",
+                    "main_model": "kimi/k3.1-pro",
+                    "reasoning_effort": "medium",
+                },
+            )
+            self.assertEqual(bad.status_code, 422)
+
+        # 5) 模拟重启，验证当前 effort 与按模型记忆均持久化恢复
+        app_restarted = create_app(
+            settings=self.settings,
+            sessions_dir=self.sessions_dir,
+            config_file=self.config_file,
+        )
+        with TestClient(app_restarted) as client:
+            state = client.get("/api/state").json()
+            self.assertEqual(state["model"], "auto/step-5")
+            self.assertEqual(state["reasoning_effort"], "xhigh")
+            self.assertEqual(
+                state["model_efforts"].get("magpie::deepseek/deepseek-flash"),
+                "none",
+            )
+            self.assertEqual(
+                state["model_efforts"].get("magpie::auto/step-5"),
+                "xhigh",
+            )
 
     def test_magpie_offline_falls_back_to_direct_env(self):
         missing_gw = self.root / "missing-gateway.json"

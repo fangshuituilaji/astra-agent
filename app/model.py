@@ -118,16 +118,17 @@ def _is_deepseek_model(endpoint: EndpointConfig) -> bool:
     )
 
 
-def _pick_main_effort(endpoint: EndpointConfig, preferred: str) -> str | None:
+def _pick_main_effort(endpoint: EndpointConfig, preferred: str | None) -> str | None:
     if not endpoint.reasoning:
         return None
+    normalized = (preferred or "").strip().lower()
     if not endpoint.reasoning_levels:
-        return preferred
+        return normalized or None
+    if normalized and normalized in endpoint.reasoning_levels:
+        return normalized
     non_none = [level for level in endpoint.reasoning_levels if level != "none"]
     if not non_none:
-        return None
-    if preferred in non_none:
-        return preferred
+        return endpoint.reasoning_levels[0]
     for candidate in _EFFORT_PRIORITY_MAIN:
         if candidate in non_none:
             return candidate
@@ -189,7 +190,7 @@ class OpenAICompatClient:
         self,
         main_endpoint: EndpointConfig,
         summary_endpoint: EndpointConfig | None = None,
-        reasoning_effort: str = "high",
+        reasoning_effort: str | None = "high",
     ) -> None:
         self._main_endpoint = main_endpoint
         self._summary_endpoint = summary_endpoint or main_endpoint
@@ -233,14 +234,19 @@ class OpenAICompatClient:
             "stream": True,
         }
         if endpoint.source == "direct":
-            kwargs["reasoning_effort"] = self._reasoning_effort
-            kwargs["extra_body"] = {"thinking": {"type": "enabled"}}
+            effort = (self._reasoning_effort or "high").strip().lower()
+            kwargs["reasoning_effort"] = effort
+            kwargs["extra_body"] = {
+                "thinking": {"type": "disabled" if effort == "none" else "enabled"}
+            }
         else:
             effort = _pick_main_effort(endpoint, self._reasoning_effort)
             if effort:
                 kwargs["reasoning_effort"] = effort
             if endpoint.reasoning and _is_deepseek_model(endpoint):
-                kwargs["extra_body"] = {"thinking": {"type": "enabled"}}
+                kwargs["extra_body"] = {
+                    "thinking": {"type": "disabled" if effort == "none" else "enabled"}
+                }
         if tools:
             kwargs["tools"] = tools
             kwargs["tool_choice"] = "auto"

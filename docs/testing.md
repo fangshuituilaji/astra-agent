@@ -34,7 +34,7 @@
 - 浏览器验证：涉及思考展示、模型切换、正文流式输出或停止中断时，用假 Magpie 网关验证模型列表拉取、主模型/思考摘要模型独立切换、刷新持久化、“流式”场景（确认 `.message.agent.streaming` 逐帧渲染与主/摘要模型分流）、“短思考”与“停止”场景
 - 达成目标与通过标准：
   - 自动发现 `~/.config/magpie/gateway.json`（或 `MAGPIE_BASE_URL`）拉取 `/v1/models`，过滤非对话模型；Magpie 离线时平滑回退 `.env` 直连配置。
-  - 主模型与思考摘要模型可独立选择（含“跟随主模型”与指定具体模型）并持久化至 `config.json`（与桌面工作目录互不覆盖），实际请求准确路由至对应模型；任务运行中切换返回 `409`，非法模型返回 `422`。
+  - 主模型、按模型思考强度（`reasoning_effort` / `model_efforts`）与思考摘要模型可独立选择（含“跟随主模型”与指定具体模型）并持久化至 `config.json`（与桌面工作目录互不覆盖），实际请求准确路由至对应模型并透传所选 `reasoning_effort`（选 `none` 时关闭思考）；任务运行中切换返回 `409`，非法模型或模型不支持的 effort 返回 `422`。
   - AI 正文通过 `model.message.started` / `model.message.delta` / `model.message` 流式推送并实时 Markdown 渲染，中途停止保留已输出文本。
   - 单轮回复、多工具调用、工具失败回传与模型异常降级均正常进入对应终态，应用不崩溃。
   - 带工具的多轮请求每轮 `assistant` 消息均回传 `reasoning_content`（空思考传 `""`），摘要绝不写入 `session.messages`。

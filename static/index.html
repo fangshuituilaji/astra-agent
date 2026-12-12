@@ -63,7 +63,24 @@
             <textarea id="input" placeholder="描述一个任务，例如：检查项目测试状态并总结结果" rows="2"></textarea>
             <div class="composer-actions">
               <div class="composer-left">
-                <select class="composer-model-select" id="composerModelSelect" aria-label="快捷切换主对话模型" title="主对话模型"></select>
+                <div class="model-picker" id="modelPicker">
+                  <button class="model-picker-trigger" id="modelPickerTrigger" type="button" aria-haspopup="menu" aria-expanded="false" title="切换主对话模型与思考强度">
+                    <span class="mp-trigger-name" id="pickerModelName">读取中…</span>
+                    <span class="mp-trigger-effort" id="pickerEffortLabel" hidden></span>
+                    <span class="mp-trigger-caret">▾</span>
+                  </button>
+                  <div class="model-picker-menu" id="modelPickerMenu" role="menu" hidden>
+                    <div class="mp-header">
+                      <span>Model</span>
+                      <span class="mp-gateway-mini" id="pickerGatewayText"></span>
+                    </div>
+                    <div class="mp-list" id="modelPickerList"></div>
+                    <div class="mp-effort-menu" id="modelEffortMenu" role="menu" hidden>
+                      <div class="mp-effort-header">Thinking effort</div>
+                      <div class="mp-effort-list" id="modelEffortList"></div>
+                    </div>
+                  </div>
+                </div>
                 <span class="hint"><kbd>Enter</kbd> 发送 · <kbd>Shift + Enter</kbd> 换行</span>
               </div>
               <div class="buttons">
@@ -98,6 +115,10 @@
             <span>主对话模型</span>
             <select id="mainModelSelect" aria-label="主对话模型"></select>
           </label>
+          <label class="model-field" id="effortField">
+            <span>思考强度（Effort）</span>
+            <select id="effortSelect" aria-label="思考强度"></select>
+          </label>
           <label class="model-field">
             <span>思考摘要模型</span>
             <select id="summaryModelSelect" aria-label="思考摘要模型"></select>
@@ -107,6 +128,7 @@
 
         <div class="section-title">任务环境</div>
         <div class="detail-row"><span>主模型</span><span id="modelDetail">读取中…</span></div>
+        <div class="detail-row"><span>思考强度</span><span id="effortDetail">—</span></div>
         <div class="detail-row"><span>摘要模型</span><span id="summaryModelDetail">跟随主模型</span></div>
         <div class="detail-row"><span>运行模式</span><span>本地工作区</span></div>
         <div class="detail-row"><span>工作目录</span><span id="dirDetail" class="dir-detail" title="">—</span></div>

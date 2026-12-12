@@ -61,6 +61,7 @@ class SessionRenameRequest(BaseModel):
 class ModelSelectionRequest(BaseModel):
     main_model: str | None = Field(default=None, max_length=200)
     main_source: Literal["magpie", "direct"] | None = None
+    reasoning_effort: str | None = Field(default=None, max_length=32)
     summary_mode: Literal["follow", "custom"] | None = None
     summary_model: str | None = Field(default=None, max_length=200)
     summary_source: Literal["magpie", "direct"] | None = None
@@ -71,6 +72,13 @@ class ModelSelectionRequest(BaseModel):
         if value is None:
             return None
         return value.strip()
+
+    @field_validator("reasoning_effort")
+    @classmethod
+    def normalize_optional_effort(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip().lower()
 
 
 class ToolCallRequest(BaseModel):

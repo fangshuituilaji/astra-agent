@@ -5,7 +5,7 @@
 ## 功能
 
 - 本地 Magpie 多模型网关自动对接（读取 `~/.config/magpie/gateway.json` 拉取已注册模型，同时兼容 DeepSeek 官方 `.env` 直连配置如 `deepseek-flash` 作为回退）。
-- 独立主对话模型与思考摘要模型切换：可在工作台自由选择主模型与思考摘要模型（或“跟随主模型”），选择持久化至 `%USERPROFILE%\.myagent\config.json` 重启自动恢复。
+- 独立主对话模型、按模型思考强度（Thinking effort）与思考摘要模型切换：输入区提供级联 Model / Thinking effort 弹出菜单，右侧面板同步提供思考强度与摘要模型设置（支持 `none` / `low` / `medium` / `high` / `xhigh` / `max` 按模型动态展示），选择与按模型 effort 偏好持久化至 `%USERPROFILE%\.myagent\config.json` 重启自动恢复。
 - AI 正文流式实时输出与离线安全 Markdown 渲染：逐块推送正文增量并按帧渲染排版，中途停止自动保留已输出内容。
 - Agent 主循环：模型回复 → 工具调用 → 本地执行 → 结果回传模型 → 流式最终回复。
 - 四个内置工具：`read_file`、`write_file`、`list_files`、`run_command`。
