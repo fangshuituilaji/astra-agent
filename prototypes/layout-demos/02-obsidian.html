@@ -1,0 +1,621 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MyAgent Demo 02 · 深夜极客控制台</title>
+<link rel="stylesheet" href="../../static/vendor/katex/katex.min.css">
+<style>
+  :root {
+    --bg: #0A0D14;
+    --bg-rail: #07090F;
+    --bg-panel: #0F1420;
+    --bg-card: #151C2C;
+    --border: #1F293D;
+    --border-hi: #2E3D59;
+    --fg: #E6EDF7;
+    --fg-2: #94A3B8;
+    --fg-3: #64748B;
+    --accent: #22D3EE;
+    --accent-dim: rgba(34,211,238,0.12);
+    --green: #34D399;
+    --amber: #FBBF24;
+    --red: #F87171;
+    --modal-bg: #0F1420;
+    --modal-fg: #E6EDF7;
+    --modal-border: #25324B;
+    --code-inline-bg: rgba(34,211,238,0.12);
+    --code-block-bg: #070A10;
+    --code-block-fg: #E2E8F0;
+    --code-block-border: #1E293B;
+    --table-border: #233047;
+    --table-head-bg: #141C2B;
+    --mono: "JetBrains Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+    --sans: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; margin: 0; background: var(--bg); color: var(--fg); font-family: var(--sans); overflow: hidden; }
+  button, input, select, textarea { font-family: inherit; }
+
+  .ide { display: flex; height: 100vh; width: 100vw; }
+
+  /* Activity Rail */
+  .rail {
+    width: 52px; flex-shrink: 0; background: var(--bg-rail); border-right: 1px solid var(--border);
+    display: flex; flex-direction: column; align-items: center; padding: 12px 0; gap: 8px;
+  }
+  .rail-logo {
+    width: 32px; height: 32px; border-radius: 9px; background: linear-gradient(135deg, #06B6D4, #3B82F6);
+    color: #041019; display: grid; place-items: center; font-weight: 800; font-size: 15px; margin-bottom: 8px;
+  }
+  .rail-btn {
+    position: relative; width: 38px; height: 38px; border-radius: 9px; border: 1px solid transparent;
+    background: transparent; color: var(--fg-3); cursor: pointer; display: grid; place-items: center; font-size: 16px;
+  }
+  .rail-btn:hover { color: var(--fg); background: rgba(255,255,255,0.04); }
+  .rail-btn.active { color: var(--accent); background: var(--accent-dim); border-color: rgba(34,211,238,0.3); }
+  .rail-badge {
+    position: absolute; top: 3px; right: 3px; min-width: 14px; height: 14px; padding: 0 3px;
+    border-radius: 99px; background: var(--green); color: #052016; font-size: 9.5px; font-weight: 800;
+    display: grid; place-items: center; font-family: var(--mono);
+  }
+  .rail-spacer { flex: 1; }
+
+  /* Dynamic Side Panel */
+  .side-pane {
+    width: 274px; flex-shrink: 0; background: var(--bg-panel); border-right: 1px solid var(--border);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .side-head {
+    height: 46px; padding: 0 14px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between;
+    font-family: var(--mono); font-size: 11.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--fg-2);
+  }
+  .side-body { flex: 1; overflow-y: auto; padding: 12px; }
+  .cmd-btn {
+    width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border-hi);
+    background: var(--bg-card); color: var(--fg); font-size: 12.5px; cursor: pointer;
+    display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px;
+  }
+  .cmd-btn:hover { border-color: var(--accent); }
+  .kbd { font-family: var(--mono); font-size: 10.5px; padding: 1px 5px; border-radius: 4px; background: rgba(255,255,255,0.08); color: var(--fg-2); }
+
+  .ws-title {
+    font-family: var(--mono); font-size: 11px; color: var(--fg-3); padding: 6px 6px 4px;
+    display: flex; justify-content: space-between; cursor: pointer;
+  }
+  .sess-row {
+    display: flex; align-items: center; gap: 7px; padding: 7px 9px; border-radius: 7px;
+    font-size: 12.5px; color: var(--fg-2); cursor: pointer; margin-bottom: 2px; border: 1px solid transparent;
+  }
+  .sess-row:hover { background: rgba(255,255,255,0.04); color: var(--fg); }
+  .sess-row.active { background: var(--bg-card); border-color: rgba(34,211,238,0.35); color: var(--accent); }
+  .sess-row .t { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sess-row .ops { display: none; gap: 3px; }
+  .sess-row:hover .ops { display: flex; }
+  .mini-icon { border: 0; background: transparent; color: var(--fg-3); cursor: pointer; font-size: 11px; padding: 1px 4px; }
+  .mini-icon:hover { color: var(--fg); }
+
+  .field { margin-bottom: 12px; }
+  .field label { display: block; font-family: var(--mono); font-size: 11px; color: var(--fg-3); margin-bottom: 5px; }
+  .field select {
+    width: 100%; background: var(--bg-card); color: var(--fg); border: 1px solid var(--border-hi);
+    border-radius: 7px; padding: 7px 9px; font-size: 12.5px; outline: 0;
+  }
+  .field select:focus { border-color: var(--accent); }
+  .tool-row {
+    padding: 8px 10px; border-radius: 8px; background: var(--bg-card); border: 1px solid var(--border);
+    margin-bottom: 7px; display: flex; flex-direction: column; gap: 2px;
+  }
+  .tool-row code { font-family: var(--mono); font-size: 12px; color: var(--accent); }
+  .tool-row span { font-size: 11.5px; color: var(--fg-2); }
+
+  /* Center Workbench + Bottom Console */
+  .workbench { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .topbar {
+    height: 46px; padding: 0 18px; background: var(--bg-panel); border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-shrink: 0;
+  }
+  .top-crumb { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; }
+  .top-crumb strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 6px;
+    background: var(--bg-card); border: 1px solid var(--border); font-family: var(--mono); font-size: 11.5px; color: var(--fg-2);
+    cursor: pointer;
+  }
+  .chip:hover { border-color: var(--accent); color: var(--fg); }
+  .dot-live { width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .dot-idle { width: 7px; height: 7px; border-radius: 50%; background: var(--fg-3); }
+
+  .chat-scroll { flex: 1; overflow-y: auto; padding: 20px 26px; }
+  .chat-inner { max-width: 860px; margin: 0 auto; }
+
+  .empty-term {
+    margin: 42px auto; max-width: 680px; border: 1px solid var(--border-hi); border-radius: 12px;
+    background: linear-gradient(180deg, #111827 0%, #0C111C 100%); padding: 26px;
+  }
+  .empty-term pre { margin: 0 0 14px; font-family: var(--mono); font-size: 12px; color: var(--accent); line-height: 1.5; }
+  .empty-term h2 { margin: 0 0 8px; font-size: 22px; }
+  .empty-term p { margin: 0 0 18px; font-size: 13.5px; color: var(--fg-2); line-height: 1.6; }
+  .qp-list { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .qp-btn {
+    text-align: left; background: var(--bg-card); border: 1px solid var(--border); color: var(--fg-2);
+    padding: 10px 12px; border-radius: 8px; font-size: 12.5px; cursor: pointer;
+  }
+  .qp-btn:hover { border-color: var(--accent); color: var(--fg); }
+
+  .turn { margin-bottom: 22px; }
+  .turn-user {
+    background: #132033; border: 1px solid #223859; border-radius: 10px; padding: 12px 15px;
+    font-size: 14px; line-height: 1.6;
+  }
+  .turn-tag { font-family: var(--mono); font-size: 11px; color: var(--accent); margin-bottom: 6px; display: flex; justify-content: space-between; }
+  .thumb-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 9px; }
+  .thumb {
+    width: 124px; height: 74px; border-radius: 7px; overflow: hidden; border: 1px solid var(--border-hi);
+    cursor: zoom-in; position: relative;
+  }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; }
+
+  .asst-block { border-left: 2px solid var(--border-hi); padding-left: 16px; }
+  .asst-meta { font-family: var(--mono); font-size: 11.5px; color: var(--fg-3); margin-bottom: 8px; display: flex; gap: 10px; align-items: center; }
+  .asst-meta b { color: var(--green); }
+
+  .think-det {
+    background: rgba(34,211,238,0.05); border: 1px solid rgba(34,211,238,0.18); border-radius: 8px;
+    padding: 7px 11px; margin-bottom: 9px; font-size: 12.5px; color: var(--fg-2);
+  }
+  .think-det summary { cursor: pointer; list-style: none; }
+  .think-det summary::-webkit-details-marker { display: none; }
+  .think-full { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border-hi); font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; color: var(--fg-2); }
+
+  .term-tool {
+    background: #070A10; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 7px; overflow: hidden;
+  }
+  .term-tool summary {
+    padding: 7px 11px; cursor: pointer; list-style: none; display: flex; justify-content: space-between;
+    font-family: var(--mono); font-size: 12px; gap: 8px;
+  }
+  .term-tool summary::-webkit-details-marker { display: none; }
+  .t-ok { color: var(--green); }
+  .t-run { color: var(--amber); }
+  .term-tool-body { padding: 8px 11px; border-top: 1px solid var(--border); font-family: var(--mono); font-size: 11.5px; color: #94A3B8; white-space: pre-wrap; }
+
+  /* Composer */
+  .composer-wrap { padding: 10px 26px 12px; border-top: 1px solid var(--border); background: var(--bg-panel); flex-shrink: 0; }
+  .composer-inner { max-width: 860px; margin: 0 auto; background: var(--bg-card); border: 1px solid var(--border-hi); border-radius: 10px; padding: 9px 12px; }
+  .composer-inner:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(34,211,238,0.14); }
+  .composer-inner textarea {
+    width: 100%; border: 0; outline: 0; resize: none; background: transparent; color: var(--fg);
+    font-size: 13.5px; min-height: 38px; line-height: 1.5;
+  }
+  .comp-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+  .comp-sel {
+    background: #0D1320; color: var(--fg); border: 1px solid var(--border-hi); border-radius: 6px;
+    padding: 4px 8px; font-family: var(--mono); font-size: 11.5px;
+  }
+  .btn-go { background: var(--accent); color: #05131B; border: 0; border-radius: 6px; padding: 6px 14px; font-weight: 700; font-size: 12.5px; cursor: pointer; }
+  .btn-stop { background: rgba(248,113,113,0.15); color: var(--red); border: 1px solid var(--red); border-radius: 6px; padding: 5px 12px; font-weight: 600; font-size: 12.5px; cursor: pointer; }
+
+  /* Bottom Collapsible Console */
+  .console {
+    background: #070A10; border-top: 1px solid var(--border-hi); flex-shrink: 0;
+    display: flex; flex-direction: column; transition: height 0.18s ease;
+  }
+  .console.collapsed { height: 34px; }
+  .console.expanded { height: 192px; }
+  .console-bar {
+    height: 34px; padding: 0 14px; display: flex; align-items: center; justify-content: space-between;
+    font-family: var(--mono); font-size: 11.5px; color: var(--fg-2); cursor: pointer; user-select: none;
+    border-bottom: 1px solid var(--border); flex-shrink: 0;
+  }
+  .console-metrics { display: flex; align-items: center; gap: 14px; }
+  .console-body { flex: 1; overflow: auto; padding: 8px 14px; display: grid; grid-template-columns: 270px 1fr; gap: 14px; }
+  .console.collapsed .console-body { display: none; }
+  .c-job-item {
+    padding: 7px 9px; border-radius: 6px; border: 1px solid var(--border); background: #0E1420;
+    margin-bottom: 6px; cursor: pointer; font-family: var(--mono); font-size: 11px;
+  }
+  .c-job-item.active { border-color: var(--accent); }
+  .c-log-tail {
+    margin: 0; font-family: var(--mono); font-size: 11.5px; line-height: 1.55; color: #A7F3D0;
+    background: #0B1019; border: 1px solid var(--border); border-radius: 7px; padding: 8px 10px;
+    overflow: auto; white-space: pre-wrap;
+  }
+
+  /* Command Palette */
+  .palette-mask { position: fixed; inset: 0; background: rgba(4,7,13,0.72); backdrop-filter: blur(4px); z-index: 900; display: grid; place-items: start center; padding-top: 12vh; }
+  .palette-mask[hidden] { display: none; }
+  .palette {
+    width: min(560px, 92vw); background: #0F1420; border: 1px solid var(--border-hi);
+    border-radius: 12px; overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,0.6);
+  }
+  .palette input {
+    width: 100%; border: 0; border-bottom: 1px solid var(--border); background: transparent;
+    color: var(--fg); padding: 14px 16px; font-size: 14px; outline: 0; font-family: var(--mono);
+  }
+  .palette-list { max-height: 300px; overflow-y: auto; padding: 6px; }
+  .pal-item {
+    padding: 9px 12px; border-radius: 7px; display: flex; justify-content: space-between;
+    font-size: 13px; color: var(--fg-2); cursor: pointer;
+  }
+  .pal-item:hover { background: var(--accent-dim); color: var(--accent); }
+</style>
+</head>
+<body>
+<div class="ide">
+  <nav class="rail">
+    <div class="rail-logo">M</div>
+    <button class="rail-btn active" data-pane="sessions" title="历史会话">💬</button>
+    <button class="rail-btn" data-pane="models" title="模型与网关配置">⚙</button>
+    <button class="rail-btn" data-pane="jobs" title="后台任务">⚡<span class="rail-badge" id="railJobBadge">1</span></button>
+    <button class="rail-btn" data-pane="tools" title="内置工具与安全">🛡</button>
+    <div class="rail-spacer"></div>
+    <button class="rail-btn" id="openPaletteBtn" title="命令面板 (Ctrl+K)">⌘</button>
+  </nav>
+
+  <aside class="side-pane">
+    <div class="side-head">
+      <span id="sideTitle">SESSIONS</span>
+      <button class="mini-icon" id="sideActionBtn" title="新建任务">＋</button>
+    </div>
+    <div class="side-body" id="sideBody"></div>
+  </aside>
+
+  <section class="workbench">
+    <header class="topbar">
+      <div class="top-crumb">
+        <span id="runDot" class="dot-idle"></span>
+        <strong id="topTitle">新任务</strong>
+        <button class="mini-icon" id="renameBtn" title="重命名">✎</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px">
+        <button class="chip" id="wsChip">📁 <span id="wsText"></span></button>
+        <button class="chip" id="paletteChip">Ctrl+K 命令</button>
+        <span class="chip" style="color:var(--green);cursor:default">● 127.0.0.1</span>
+      </div>
+    </header>
+
+    <div class="chat-scroll"><div class="chat-inner" id="chatInner"></div></div>
+
+    <div class="composer-wrap">
+      <div class="composer-inner">
+        <div id="attachRow" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px" hidden></div>
+        <textarea id="inputBox" placeholder="输入工程指令、粘贴截图，或按 Ctrl+K 快速切换会话与模型…"></textarea>
+        <input type="file" id="fileUp" accept="image/*" multiple hidden>
+        <div class="comp-foot">
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <button class="chip" id="imgBtn" style="padding:4px 8px">🖼 上传</button>
+            <button class="chip" id="sampleBtn" style="padding:4px 8px">+ 示例图</button>
+            <select class="comp-sel" id="cModel"></select>
+            <select class="comp-sel" id="cEffort"></select>
+          </div>
+          <div style="display:flex;gap:6px">
+            <button class="btn-stop" id="stopBtn" hidden>■ STOP</button>
+            <button class="btn-go" id="sendBtn">RUN ↵</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <footer class="console expanded" id="consoleDrawer">
+      <div class="console-bar" id="consoleToggle">
+        <div class="console-metrics">
+          <span style="color:var(--accent)">▸ LIVE TELEMETRY &amp; BACKGROUND JOBS</span>
+          <span id="cStage">IDLE</span>
+          <span id="cTools">TOOLS: 0</span>
+          <span id="cElapsed">TIME: 0s</span>
+          <span id="cGw">MAGPIE: 5</span>
+        </div>
+        <span id="consoleArrow">▾ 收起控制台</span>
+      </div>
+      <div class="console-body">
+        <div id="consoleJobList"></div>
+        <pre class="c-log-tail" id="consoleLogTail"></pre>
+      </div>
+    </footer>
+  </section>
+</div>
+
+<div class="palette-mask" id="paletteMask" hidden>
+  <div class="palette">
+    <input id="paletteInput" placeholder="输入命令：切换会话、切换模型、切换目录、新建任务…">
+    <div class="palette-list" id="paletteList"></div>
+  </div>
+</div>
+
+<script src="../../static/vendor/katex/katex.min.js"></script>
+<script src="../../static/markdown.js"></script>
+<script src="./demo-core.js"></script>
+<script src="./demo-widgets.js"></script>
+<script>
+  const Core = window.MyAgentDemoCore;
+  const store = Core.createDemoStore();
+  const widgets = window.MyAgentDemoWidgets.createWidgets(store);
+  const $ = (id) => document.getElementById(id);
+
+  let activePane = "sessions";
+  let consoleExpanded = true;
+  let selectedJobId = "job-8a21";
+
+  document.querySelectorAll(".rail-btn[data-pane]").forEach((btn) => {
+    btn.onclick = () => {
+      activePane = btn.dataset.pane;
+      document.querySelectorAll(".rail-btn[data-pane]").forEach((b) => b.classList.toggle("active", b === btn));
+      render(store.state);
+    };
+  });
+
+  $("consoleToggle").onclick = () => {
+    consoleExpanded = !consoleExpanded;
+    $("consoleDrawer").className = "console " + (consoleExpanded ? "expanded" : "collapsed");
+    $("consoleArrow").textContent = consoleExpanded ? "▾ 收起控制台" : "▴ 展开控制台";
+  };
+
+  $("wsChip").onclick = () => widgets.promptWorkspace();
+  $("renameBtn").onclick = () => widgets.promptRename(store.getActiveSession());
+  $("imgBtn").onclick = () => $("fileUp").click();
+  $("sampleBtn").onclick = () => store.addSampleImage();
+  $("fileUp").onchange = (e) => {
+    Array.from(e.target.files || []).forEach((f) => store.addUploadedFile(f));
+    e.target.value = "";
+  };
+  $("cModel").onchange = (e) => store.setModel(e.target.value);
+  $("cEffort").onchange = (e) => store.setEffort(e.target.value);
+
+  function sendNow() {
+    const v = $("inputBox").value;
+    if (!v.trim() && !store.state.pendingImages.length) return;
+    $("inputBox").value = "";
+    store.sendMessage(v);
+  }
+  $("sendBtn").onclick = sendNow;
+  $("stopBtn").onclick = () => store.stopRun();
+  $("inputBox").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendNow(); }
+  });
+
+  // Command Palette
+  function openPalette() {
+    $("paletteMask").hidden = false;
+    $("paletteInput").value = "";
+    renderPalette("");
+    $("paletteInput").focus();
+  }
+  function closePalette() { $("paletteMask").hidden = true; }
+  $("openPaletteBtn").onclick = openPalette;
+  $("paletteChip").onclick = openPalette;
+  $("paletteMask").onclick = (e) => { if (e.target === $("paletteMask")) closePalette(); };
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      $("paletteMask").hidden ? openPalette() : closePalette();
+    }
+    if (e.key === "Escape") closePalette();
+  });
+  $("paletteInput").oninput = (e) => renderPalette(e.target.value);
+
+  function renderPalette(q) {
+    const term = q.trim().toLowerCase();
+    const actions = [
+      { label: "＋ 新建空白任务", tag: "ACTION", run: () => store.newTask() },
+      { label: "↻ 刷新 Magpie 模型网关", tag: "GATEWAY", run: () => store.refreshGateway() },
+      { label: "📁 切换工作目录", tag: "WORKSPACE", run: () => store.cycleWorkspace() },
+      ...store.state.sessions.map((s) => ({ label: `会话：${s.title}`, tag: Core.shortDirName(s.workspace), run: () => store.selectSession(s.id) })),
+      ...store.state.models.map((m) => ({ label: `模型：${m.name}`, tag: m.provider, run: () => store.setModel(m.id) })),
+    ].filter((a) => !term || a.label.toLowerCase().includes(term) || a.tag.toLowerCase().includes(term));
+
+    $("paletteList").innerHTML = actions.map((a, i) => `
+      <div class="pal-item" data-pi="${i}"><span>${Core.escapeHtml(a.label)}</span><span class="kbd">${Core.escapeHtml(a.tag)}</span></div>
+    `).join("");
+    $("paletteList").querySelectorAll("[data-pi]").forEach((el) => {
+      el.onclick = () => { actions[Number(el.dataset.pi)].run(); closePalette(); };
+    });
+  }
+
+  function renderSidePane(state) {
+    const model = store.getSelectedModel();
+    const effort = store.getSelectedEffort();
+    if (activePane === "sessions") {
+      $("sideTitle").textContent = "SESSIONS";
+      $("sideActionBtn").textContent = "＋";
+      $("sideActionBtn").onclick = () => store.newTask();
+      const groups = {};
+      state.sessions.forEach((s) => (groups[s.workspace] = groups[s.workspace] || []).push(s));
+      $("sideBody").innerHTML = `
+        <button class="cmd-btn" id="newTaskSide"><span>＋ New Task</span><span class="kbd">Ctrl+K</span></button>
+        ${Object.keys(groups).map((ws) => `
+          <div class="ws-title" data-ws="${Core.escapeHtml(ws)}">
+            <span>${state.collapsedGroups[ws] ? "▸" : "▾"} ${Core.escapeHtml(Core.shortDirName(ws))}</span>
+            <span>${groups[ws].length}</span>
+          </div>
+          ${state.collapsedGroups[ws] ? "" : groups[ws].map((s) => `
+            <div class="sess-row ${s.id === state.activeSessionId ? "active" : ""}" data-s="${s.id}">
+              <span class="t">${Core.escapeHtml(s.title)}</span>
+              <span class="ops">
+                <button class="mini-icon" data-rn="${s.id}">✎</button>
+                <button class="mini-icon" data-dl="${s.id}">✕</button>
+              </span>
+            </div>
+          `).join("")}
+        `).join("")}
+      `;
+      $("newTaskSide").onclick = () => store.newTask();
+      $("sideBody").querySelectorAll("[data-ws]").forEach((el) => el.onclick = () => store.toggleGroup(el.dataset.ws));
+      $("sideBody").querySelectorAll("[data-s]").forEach((el) => el.onclick = (e) => {
+        if (e.target.closest("[data-rn]") || e.target.closest("[data-dl]")) return;
+        store.selectSession(el.dataset.s);
+      });
+      $("sideBody").querySelectorAll("[data-rn]").forEach((el) => el.onclick = () => widgets.promptRename(state.sessions.find((s) => s.id === el.dataset.rn)));
+      $("sideBody").querySelectorAll("[data-dl]").forEach((el) => el.onclick = () => store.deleteSession(el.dataset.dl));
+    } else if (activePane === "models") {
+      $("sideTitle").textContent = "MODEL & GATEWAY";
+      $("sideActionBtn").textContent = "↻";
+      $("sideActionBtn").onclick = () => store.refreshGateway();
+      $("sideBody").innerHTML = `
+        <div class="tool-row" style="margin-bottom:14px">
+          <code>${state.gateway.refreshing ? "SYNCING..." : "MAGPIE · " + state.gateway.count + " MODELS"}</code>
+          <span>~/.config/magpie/gateway.json 已连接</span>
+        </div>
+        <div class="field"><label>MAIN MODEL</label><select id="smModel"></select></div>
+        <div class="field"><label>THINKING EFFORT</label><select id="smEffort"></select></div>
+        <div class="field"><label>SUMMARY MODEL</label><select id="smSummary"></select></div>
+        <div class="tool-row"><code>WORKSPACE</code><span>${Core.escapeHtml(state.activeWorkspace)}</span></div>
+      `;
+      $("smModel").innerHTML = state.models.map((m) => `<option value="${m.id}" ${m.id === model.id ? "selected" : ""}>${Core.escapeHtml(m.name)}</option>`).join("");
+      $("smEffort").innerHTML = model.efforts.map((ef) => `<option value="${ef}" ${ef === effort ? "selected" : ""}>${ef.toUpperCase()}</option>`).join("");
+      $("smSummary").innerHTML = state.summaryModels.map((s) => `<option value="${Core.escapeHtml(s)}" ${s === state.selectedSummaryModel ? "selected" : ""}>${Core.escapeHtml(s)}</option>`).join("");
+      $("smModel").disabled = state.isRunning;
+      $("smEffort").disabled = state.isRunning;
+      $("smSummary").disabled = state.isRunning;
+      $("smModel").onchange = (e) => store.setModel(e.target.value);
+      $("smEffort").onchange = (e) => store.setEffort(e.target.value);
+      $("smSummary").onchange = (e) => store.setSummaryModel(e.target.value);
+    } else if (activePane === "jobs") {
+      $("sideTitle").textContent = "BACKGROUND JOBS";
+      $("sideActionBtn").textContent = "↻";
+      $("sideActionBtn").onclick = () => store.refreshJobLog(selectedJobId);
+      $("sideBody").innerHTML = state.jobs.map((j) => `
+        <div class="tool-row" style="cursor:pointer" data-open-j="${j.id}">
+          <code>${j.status === "running" ? "● RUNNING" : j.status === "completed" ? "✓ DONE" : "■ STOPPED"} · ${j.id}</code>
+          <span style="font-family:var(--mono);font-size:11px">${Core.escapeHtml(j.command)}</span>
+          <span style="font-size:11px;color:var(--fg-3)">PID ${j.pid} · ${Core.formatDuration(j.elapsed)} · 点击查看日志</span>
+        </div>
+      `).join("");
+      $("sideBody").querySelectorAll("[data-open-j]").forEach((el) => el.onclick = () => widgets.openJobModal(el.dataset.openJ));
+    } else {
+      $("sideTitle").textContent = "TOOLS & SECURITY";
+      $("sideActionBtn").textContent = "";
+      $("sideBody").innerHTML = `
+        <div class="tool-row" style="border-color:rgba(52,211,153,0.35);margin-bottom:12px">
+          <code style="color:var(--green)">LOCAL SANDBOX GUARD</code>
+          <span>仅监听 127.0.0.1；路径解析强制限定在当前工作目录，防符号链接逃逸。</span>
+        </div>
+        ${state.tools.map((t) => `<div class="tool-row"><code>${t.name}</code><span>${t.desc} · ${t.scope}</span></div>`).join("")}
+      `;
+    }
+  }
+
+  function render(state) {
+    const sess = store.getActiveSession();
+    const model = store.getSelectedModel();
+    const effort = store.getSelectedEffort();
+    const runningJobs = state.jobs.filter((j) => j.status === "running").length;
+
+    $("railJobBadge").textContent = String(runningJobs);
+    $("railJobBadge").style.display = runningJobs ? "grid" : "none";
+    $("topTitle").textContent = sess ? sess.title : "NEW_SESSION";
+    $("wsText").textContent = Core.shortDirName(state.activeWorkspace);
+    $("runDot").className = state.isRunning ? "dot-live" : "dot-idle";
+
+    renderSidePane(state);
+
+    if (!sess) {
+      $("chatInner").innerHTML = `
+        <div class="empty-term">
+          <pre>MYAGENT // LOCAL WORKBENCH v0.4.2  [127.0.0.1 · MAGPIE CONNECTED]</pre>
+          <h2>Ready in ${Core.escapeHtml(Core.shortDirName(state.activeWorkspace))}</h2>
+          <p>极客 IDE 布局将配置、工具与会话收敛到左侧活动条，底部常驻可折叠实时监控与后台日志控制台，按 <span class="kbd">Ctrl+K</span> 随处跳转。</p>
+          <div class="qp-list">
+            ${Core.QUICK_PROMPTS.map((p) => `<button class="qp-btn" data-q="${Core.escapeHtml(p)}">$ ${Core.escapeHtml(p)}</button>`).join("")}
+          </div>
+        </div>
+      `;
+      $("chatInner").querySelectorAll("[data-q]").forEach((b) => b.onclick = () => store.sendMessage(b.dataset.q));
+    } else {
+      $("chatInner").innerHTML = sess.messages.map((m) => {
+        if (m.role === "user") {
+          return `
+            <div class="turn">
+              <div class="turn-user">
+                <div class="turn-tag"><span>USER PROMPT</span><span>${m.time}</span></div>
+                <div>${Core.escapeHtml(m.text)}</div>
+                ${m.images && m.images.length ? `
+                  <div class="thumb-row">${m.images.map((im) => `<div class="thumb" data-lb="${Core.escapeHtml(im.url)}" data-cap="${Core.escapeHtml(im.name)}"><img src="${Core.escapeHtml(im.url)}"></div>`).join("")}</div>
+                ` : ""}
+              </div>
+            </div>
+          `;
+        }
+        return `
+          <div class="turn asst-block">
+            <div class="asst-meta">
+              <b>AGENT</b><span>${Core.escapeHtml(m.model)}</span>
+              ${m.effort ? `<span>EFFORT:${Core.escapeHtml(m.effort)}</span>` : ""}
+              <span>${m.time}</span>
+              ${m.streaming ? '<span style="color:var(--accent)">● STREAMING</span>' : ""}
+            </div>
+            ${m.thinkingSummary ? `
+              <details class="think-det">
+                <summary>▸ [THINKING] ${Core.escapeHtml(m.thinkingSummary)}</summary>
+                <div class="think-full">${Core.escapeHtml(m.thinkingFull)}</div>
+              </details>
+            ` : ""}
+            ${(m.tools || []).map((t) => `
+              <details class="term-tool">
+                <summary>
+                  <span><span class="${t.status === "ok" ? "t-ok" : "t-run"}">${t.status === "ok" ? "✓" : "◌"}</span> <b>${t.name}</b> — ${Core.escapeHtml(t.summary)}</span>
+                  <span style="color:var(--fg-3)">${Core.escapeHtml(t.duration)} ${t.jobId ? `<button class="mini-icon" style="color:var(--accent)" data-job="${t.jobId}" type="button">[LOG]</button>` : ""}</span>
+                </summary>
+                <div class="term-tool-body">ARGS: ${Core.escapeHtml(t.args)}\nOUT:\n${Core.escapeHtml(t.output)}${t.image ? `\n[点击下方图片预览]` : ""}</div>
+                ${t.image ? `<div style="padding:0 11px 10px"><div class="thumb" data-lb="${Core.escapeHtml(t.image.url)}" data-cap="${Core.escapeHtml(t.image.name)}"><img src="${Core.escapeHtml(t.image.url)}"></div></div>` : ""}
+              </details>
+            `).join("")}
+            <div class="md-body">${Core.renderMarkdownSafe(m.markdown)}</div>
+          </div>
+        `;
+      }).join("");
+      $("chatInner").querySelectorAll("[data-lb]").forEach((el) => el.onclick = () => widgets.openLightbox(el.dataset.lb, el.dataset.cap));
+      $("chatInner").querySelectorAll("[data-job]").forEach((el) => el.onclick = (e) => { e.preventDefault(); e.stopPropagation(); widgets.openJobModal(el.dataset.job); });
+    }
+
+    // Composer attachments & selects
+    $("attachRow").hidden = !state.pendingImages.length;
+    $("attachRow").innerHTML = state.pendingImages.map((im, i) => `
+      <span class="chip"><img src="${Core.escapeHtml(im.url)}" style="width:20px;height:16px;border-radius:3px;object-fit:cover">${Core.escapeHtml(im.name)} <button class="mini-icon" data-rm="${i}">×</button></span>
+    `).join("");
+    $("attachRow").querySelectorAll("[data-rm]").forEach((b) => b.onclick = () => store.removePendingImage(Number(b.dataset.rm)));
+
+    $("cModel").innerHTML = state.models.map((m) => `<option value="${m.id}" ${m.id === model.id ? "selected" : ""}>${Core.escapeHtml(m.name)}</option>`).join("");
+    $("cEffort").innerHTML = model.efforts.map((ef) => `<option value="${ef}" ${ef === effort ? "selected" : ""}>EFFORT: ${ef.toUpperCase()}</option>`).join("");
+    $("cModel").disabled = state.isRunning;
+    $("cEffort").disabled = state.isRunning;
+    $("stopBtn").hidden = !state.isRunning;
+
+    // Console telemetry
+    $("cStage").textContent = state.isRunning ? state.runStage.toUpperCase() : "IDLE";
+    $("cTools").textContent = "TOOLS: " + state.runToolCount;
+    $("cElapsed").textContent = "TIME: " + Core.formatDuration(state.runElapsed);
+    $("cGw").textContent = "MAGPIE: " + state.gateway.count;
+
+    $("consoleJobList").innerHTML = state.jobs.map((j) => `
+      <div class="c-job-item ${j.id === selectedJobId ? "active" : ""}" data-cj="${j.id}">
+        <div style="display:flex;justify-content:space-between;margin-bottom:3px">
+          <span style="color:${j.status === "running" ? "var(--green)" : "var(--fg-2)"}">${j.status === "running" ? "●" : "✓"} ${j.id}</span>
+          <span>${Core.formatDuration(j.elapsed)}</span>
+        </div>
+        <div style="color:var(--fg-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${Core.escapeHtml(j.command)}</div>
+        <div style="margin-top:5px;display:flex;gap:6px">
+          <button class="mini-icon" style="color:var(--accent)" data-modal-j="${j.id}">弹窗全屏</button>
+          ${j.status === "running" ? `<button class="mini-icon" style="color:var(--red)" data-stop-j="${j.id}">终止进程</button>` : ""}
+        </div>
+      </div>
+    `).join("");
+    $("consoleJobList").querySelectorAll("[data-cj]").forEach((el) => el.onclick = (e) => {
+      if (e.target.closest("button")) return;
+      selectedJobId = el.dataset.cj;
+      render(store.state);
+    });
+    $("consoleJobList").querySelectorAll("[data-modal-j]").forEach((el) => el.onclick = () => widgets.openJobModal(el.dataset.modalJ));
+    $("consoleJobList").querySelectorAll("[data-stop-j]").forEach((el) => el.onclick = () => store.stopJob(el.dataset.stopJ));
+
+    const activeJob = state.jobs.find((j) => j.id === selectedJobId) || state.jobs[0];
+    $("consoleLogTail").textContent = activeJob ? activeJob.log : "暂无后台任务输出";
+  }
+
+  store.subscribe(render);
+  render(store.state);
+</script>
+</body>
+</html>

@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MyAgent Demo 06 · OpenAI Codex 指挥中心风格</title>
+<link rel="stylesheet" href="../../static/vendor/katex/katex.min.css">
+<style>
+  :root {
+    --bg: #FFFFFF;
+    --sidebar: #F9F9F9;
+    --surface: #F4F4F5;
+    --border: #E5E5E5;
+    --border-2: #D4D4D8;
+    --ink: #0D0D0D;
+    --ink-2: #525252;
+    --ink-3: #8E8E93;
+    --black: #0D0D0D;
+    --green: #16A34A;
+    --green-soft: #DCFCE7;
+    --red: #DC2626;
+    --accent: #0D0D0D;
+    --modal-bg: #FFFFFF;
+    --modal-fg: #0D0D0D;
+    --modal-border: #E5E5E5;
+    --code-inline-bg: #F3F4F6;
+    --code-block-bg: #0D0D0D;
+    --code-block-fg: #F4F4F5;
+    --code-block-border: #262626;
+    --table-border: #E5E5E5;
+    --table-head-bg: #F9F9F9;
+    --sans: "Inter", -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    --mono: "JetBrains Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; margin: 0; background: var(--bg); color: var(--ink); font-family: var(--sans); overflow: hidden; }
+  button, input, select, textarea { font-family: inherit; }
+
+  .codex { display: flex; height: 100vh; width: 100vw; }
+
+  /* Left Task Threads Sidebar */
+  .threads {
+    width: 276px; flex-shrink: 0; background: var(--sidebar); border-right: 1px solid var(--border);
+    display: flex; flex-direction: column;
+  }
+  .th-head { padding: 14px 14px 10px; display: flex; align-items: center; justify-content: space-between; }
+  .th-brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14.5px; letter-spacing: -0.02em; }
+  .th-logo { width: 24px; height: 24px; border-radius: 6px; background: var(--black); color: #fff; display: grid; place-items: center; font-size: 12px; }
+  .black-btn {
+    border: 0; background: var(--black); color: #fff; padding: 6px 12px; border-radius: 99px;
+    font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+  .black-btn:hover { opacity: 0.86; }
+  .ghost-btn {
+    border: 1px solid var(--border); background: var(--bg); color: var(--ink); padding: 5px 10px;
+    border-radius: 8px; font-size: 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+  }
+  .ghost-btn:hover { background: var(--surface); border-color: var(--border-2); }
+
+  .th-scroll { flex: 1; overflow-y: auto; padding: 4px 10px 12px; }
+  .repo-hdr {
+    display: flex; align-items: center; justify-content: space-between; padding: 8px 6px 5px;
+    font-size: 11px; font-weight: 650; color: var(--ink-3); text-transform: uppercase; letter-spacing: 0.04em; cursor: pointer;
+  }
+  .thread-card {
+    padding: 9px 10px; border-radius: 10px; border: 1px solid transparent; cursor: pointer; margin-bottom: 3px;
+  }
+  .thread-card:hover { background: #EFEFEF; }
+  .thread-card.active { background: var(--bg); border-color: var(--border); box-shadow: 0 1px 3px rgba(0,0,0,0.04); }
+  .tc-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 13px; font-weight: 550; }
+  .tc-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tc-sub { display: flex; align-items: center; justify-content: space-between; margin-top: 4px; font-size: 11px; color: var(--ink-3); font-family: var(--mono); }
+  .st-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+  .st-dot.bg { background: var(--green); box-shadow: 0 0 0 3px var(--green-soft); }
+  .st-dot.done { background: #A3A3A3; }
+
+  .th-foot { padding: 12px 14px; border-top: 1px solid var(--border); font-size: 11.5px; color: var(--ink-2); display: flex; justify-content: space-between; align-items: center; }
+
+  /* Center Execution Thread */
+  .center { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .c-bar {
+    height: 50px; padding: 0 20px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-shrink: 0;
+  }
+  .c-title-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .c-title-wrap strong { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge { padding: 2px 8px; border-radius: 99px; font-size: 11px; font-weight: 600; background: var(--surface); color: var(--ink-2); }
+  .badge.live { background: var(--green-soft); color: var(--green); }
+
+  .thread-body { flex: 1; overflow-y: auto; padding: 22px 26px; }
+  .thread-in { max-width: 760px; margin: 0 auto; }
+
+  .codex-empty { padding: 54px 0 20px; }
+  .codex-empty h1 { font-size: 28px; font-weight: 650; letter-spacing: -0.03em; margin: 0 0 8px; }
+  .codex-empty p { color: var(--ink-2); font-size: 14px; margin: 0 0 22px; }
+  .task-starters { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+  .starter-row {
+    width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--border);
+    background: var(--bg); padding: 12px 15px; font-size: 13.5px; color: var(--ink);
+    cursor: pointer; display: flex; justify-content: space-between; align-items: center;
+  }
+  .starter-row:last-child { border-bottom: 0; }
+  .starter-row:hover { background: var(--sidebar); }
+
+  .step-turn { margin-bottom: 24px; }
+  .user-card {
+    border: 1px solid var(--border); background: var(--sidebar); border-radius: 12px;
+    padding: 13px 16px; font-size: 14px; line-height: 1.6;
+  }
+  .thumbs { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 9px; }
+  .thumb { width: 120px; height: 72px; border-radius: 8px; overflow: hidden; border: 1px solid var(--border-2); cursor: zoom-in; }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; }
+
+  /* Timeline execution steps */
+  .timeline { margin: 14px 0; padding-left: 16px; border-left: 1.5px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
+  .tl-item { border: 1px solid var(--border); border-radius: 10px; background: var(--bg); overflow: hidden; }
+  .tl-item summary {
+    padding: 8px 12px; cursor: pointer; list-style: none; display: flex; align-items: center;
+    justify-content: space-between; font-size: 12.5px; gap: 8px;
+  }
+  .tl-item summary::-webkit-details-marker { display: none; }
+  .tl-cmd { font-family: var(--mono); font-size: 12px; font-weight: 600; }
+  .tl-body { border-top: 1px solid var(--border); background: var(--sidebar); padding: 9px 12px; font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; color: var(--ink-2); }
+
+  /* Composer */
+  .comp-wrap { padding: 10px 26px 18px; flex-shrink: 0; }
+  .comp-card { max-width: 760px; margin: 0 auto; border: 1px solid var(--border-2); border-radius: 16px; padding: 10px 14px; background: var(--bg); }
+  .comp-card:focus-within { border-color: var(--black); }
+  .comp-card textarea { width: 100%; border: 0; outline: 0; resize: none; font-size: 14px; min-height: 40px; }
+  .comp-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+  .mono-sel { border: 1px solid var(--border); background: var(--sidebar); border-radius: 99px; padding: 4px 10px; font-size: 12px; color: var(--ink); outline: 0; }
+
+  /* Right Codex Review & Terminal Panel */
+  .review-pane {
+    width: 344px; flex-shrink: 0; border-left: 1px solid var(--border); background: var(--sidebar);
+    display: flex; flex-direction: column; min-height: 0;
+  }
+  .review-pane.collapsed { display: none; }
+  .rp-tabs { display: flex; padding: 8px 10px; gap: 4px; border-bottom: 1px solid var(--border); background: var(--bg); }
+  .rp-tab { flex: 1; border: 0; background: transparent; padding: 6px 4px; border-radius: 7px; font-size: 11.5px; font-weight: 550; color: var(--ink-2); cursor: pointer; }
+  .rp-tab.active { background: var(--black); color: #fff; }
+  .rp-body { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+  .rp-box { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 11px; }
+  .diff-line { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 11.5px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+  .diff-line:last-child { border-bottom: 0; }
+  .d-add { color: var(--green); font-weight: 600; }
+  .d-del { color: var(--red); font-weight: 600; }
+  .term-out { margin: 8px 0 0; background: #0D0D0D; color: #E5E5E5; border-radius: 8px; padding: 10px; font-family: var(--mono); font-size: 11px; line-height: 1.55; max-height: 210px; overflow: auto; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div class="codex">
+  <aside class="threads">
+    <div class="th-head">
+      <div class="th-brand"><div class="th-logo">⌘</div>MyAgent Codex</div>
+      <button class="black-btn" id="newBtn">＋ Task</button>
+    </div>
+    <div class="th-scroll" id="threadList"></div>
+    <div class="th-foot">
+      <span>● 127.0.0.1 本地隔离</span>
+      <span id="footCount" style="font-family:var(--mono)"></span>
+    </div>
+  </aside>
+
+  <main class="center">
+    <header class="c-bar">
+      <div class="c-title-wrap">
+        <strong id="topTitle">新任务</strong>
+        <button class="ghost-btn" id="rnBtn" style="padding:2px 7px;font-size:11px">✎</button>
+        <span class="badge" id="stateBadge">空闲</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px">
+        <button class="ghost-btn" id="wsBtn">📁 <span id="wsText"></span></button>
+        <button class="ghost-btn" id="toggleReview">审阅面板</button>
+      </div>
+    </header>
+
+    <div class="thread-body"><div class="thread-in" id="threadIn"></div></div>
+
+    <div class="comp-wrap">
+      <div class="comp-card">
+        <div id="attBar" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px" hidden></div>
+        <textarea id="inp" placeholder="向本地工作区下发工程任务，例如：排查测试失败、重构模块或启动后台训练…"></textarea>
+        <input type="file" id="fIn" accept="image/*" multiple hidden>
+        <div class="comp-foot">
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <button class="ghost-btn" id="upBtn">＋ 图片</button>
+            <button class="ghost-btn" id="smpBtn">示例图</button>
+            <select class="mono-sel" id="cModel"></select>
+            <select class="mono-sel" id="cEffort"></select>
+          </div>
+          <div style="display:flex;gap:6px">
+            <button class="ghost-btn" id="stopBtn" style="border-color:var(--red);color:var(--red)" hidden>停止</button>
+            <button class="black-btn" id="sendBtn">运行任务 →</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <aside class="review-pane" id="reviewPane">
+    <div class="rp-tabs">
+      <button class="rp-tab active" data-rt="terminal">终端与后台</button>
+      <button class="rp-tab" data-rt="files">变更文件</button>
+      <button class="rp-tab" data-rt="config">模型与工具</button>
+    </div>
+    <div class="rp-body" id="rpBody"></div>
+  </aside>
+</div>
+
+<script src="../../static/vendor/katex/katex.min.js"></script>
+<script src="../../static/markdown.js"></script>
+<script src="./demo-core.js"></script>
+<script src="./demo-widgets.js"></script>
+<script>
+  const Core = window.MyAgentDemoCore;
+  const store = Core.createDemoStore();
+  const widgets = window.MyAgentDemoWidgets.createWidgets(store);
+  const $ = (id) => document.getElementById(id);
+
+  let rpTab = "terminal";
+  let reviewOpen = true;
+
+  document.querySelectorAll(".rp-tab").forEach((b) => b.onclick = () => {
+    rpTab = b.dataset.rt;
+    document.querySelectorAll(".rp-tab").forEach((x) => x.classList.toggle("active", x === b));
+    render(store.state);
+  });
+  $("toggleReview").onclick = () => { reviewOpen = !reviewOpen; $("reviewPane").classList.toggle("collapsed", !reviewOpen); };
+  $("newBtn").onclick = () => store.newTask();
+  $("rnBtn").onclick = () => widgets.promptRename(store.getActiveSession());
+  $("wsBtn").onclick = () => widgets.promptWorkspace();
+  $("upBtn").onclick = () => $("fIn").click();
+  $("smpBtn").onclick = () => store.addSampleImage();
+  $("fIn").onchange = (e) => { Array.from(e.target.files || []).forEach((f) => store.addUploadedFile(f)); e.target.value = ""; };
+  $("cModel").onchange = (e) => store.setModel(e.target.value);
+  $("cEffort").onchange = (e) => store.setEffort(e.target.value);
+
+  function go() {
+    const v = $("inp").value;
+    if (!v.trim() && !store.state.pendingImages.length) return;
+    $("inp").value = "";
+    store.sendMessage(v);
+  }
+  $("sendBtn").onclick = go;
+  $("stopBtn").onclick = () => store.stopRun();
+  $("inp").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); go(); } });
+
+  function render(state) {
+    const sess = store.getActiveSession();
+    const model = store.getSelectedModel();
+    const effort = store.getSelectedEffort();
+    const runningJobs = state.jobs.filter((j) => j.status === "running").length;
+
+    $("topTitle").textContent = sess ? sess.title : "New Task";
+    $("rnBtn").style.display = sess ? "inline-flex" : "none";
+    $("wsText").textContent = Core.shortDirName(state.activeWorkspace);
+    $("stateBadge").textContent = state.isRunning ? `${state.runStage} · ${Core.formatDuration(state.runElapsed)}` : runningJobs ? `${runningJobs} 后台运行中` : "空闲";
+    $("stateBadge").className = "badge" + (state.isRunning || runningJobs ? " live" : "");
+    $("footCount").textContent = `${state.sessions.length} threads`;
+
+    // Left Task Threads
+    const groups = {};
+    state.sessions.forEach((s) => (groups[s.workspace] = groups[s.workspace] || []).push(s));
+    $("threadList").innerHTML = Object.keys(groups).map((ws) => `
+      <div class="repo-hdr" data-ws="${Core.escapeHtml(ws)}">
+        <span>${state.collapsedGroups[ws] ? "▸" : "▾"} ${Core.escapeHtml(Core.shortDirName(ws))}</span>
+        <span>${groups[ws].length}</span>
+      </div>
+      ${state.collapsedGroups[ws] ? "" : groups[ws].map((s) => `
+        <div class="thread-card ${s.id === state.activeSessionId ? "active" : ""}" data-s="${s.id}">
+          <div class="tc-top">
+            <span class="st-dot ${s.status === "running-bg" ? "bg" : "done"}"></span>
+            <span class="tc-title">${Core.escapeHtml(s.title)}</span>
+            <button style="border:0;background:transparent;color:var(--ink-3);cursor:pointer;font-size:11px" data-dl="${s.id}" title="删除">✕</button>
+          </div>
+          <div class="tc-sub">
+            <span>${s.toolCount || 0} tools · ${Core.formatDuration(s.elapsed || 0)}</span>
+            <span>${Core.escapeHtml(s.updatedAt)}</span>
+          </div>
+        </div>
+      `).join("")}
+    `).join("");
+    $("threadList").querySelectorAll("[data-ws]").forEach((el) => el.onclick = () => store.toggleGroup(el.dataset.ws));
+    $("threadList").querySelectorAll("[data-s]").forEach((el) => el.onclick = (e) => {
+      if (e.target.closest("[data-dl]")) return;
+      store.selectSession(el.dataset.s);
+    });
+    $("threadList").querySelectorAll("[data-dl]").forEach((el) => el.onclick = () => store.deleteSession(el.dataset.dl));
+
+    // Thread Body
+    if (!sess) {
+      $("threadIn").innerHTML = `
+        <div class="codex-empty">
+          <h1>向工作区下达任务</h1>
+          <p>借鉴 OpenAI Codex 桌面端指挥中心：左侧多线程任务队列（带状态与工具统计），中央结构化执行时间轴，右侧终端/变更/配置审阅三栏切换。</p>
+          <div class="task-starters">
+            ${Core.QUICK_PROMPTS.map((p) => `<button class="starter-row" data-q="${Core.escapeHtml(p)}"><span>${Core.escapeHtml(p)}</span><span style="color:var(--ink-3)">→</span></button>`).join("")}
+          </div>
+        </div>
+      `;
+      $("threadIn").querySelectorAll("[data-q]").forEach((b) => b.onclick = () => store.sendMessage(b.dataset.q));
+    } else {
+      $("threadIn").innerHTML = sess.messages.map((m) => {
+        if (m.role === "user") {
+          return `
+            <div class="step-turn">
+              <div class="user-card">
+                <div style="font-size:11px;font-weight:650;color:var(--ink-3);margin-bottom:5px">TASK PROMPT · ${m.time}</div>
+                <div>${Core.escapeHtml(m.text)}</div>
+                ${m.images && m.images.length ? `<div class="thumbs">${m.images.map((im) => `<div class="thumb" data-lb="${Core.escapeHtml(im.url)}" data-cap="${Core.escapeHtml(im.name)}"><img src="${Core.escapeHtml(im.url)}"></div>`).join("")}</div>` : ""}
+              </div>
+            </div>
+          `;
+        }
+        return `
+          <div class="step-turn">
+            <div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink-3)">
+              <b style="color:var(--ink)">${Core.escapeHtml(m.model)}</b>
+              ${m.effort ? `<span class="badge">${Core.escapeHtml(m.effort)}</span>` : ""}
+              <span>${m.streaming ? "● Running…" : m.time}</span>
+            </div>
+            ${(m.thinkingSummary || (m.tools && m.tools.length)) ? `
+              <div class="timeline">
+                ${m.thinkingSummary ? `
+                  <details class="tl-item">
+                    <summary><span><b>Reasoning</b> · ${Core.escapeHtml(m.thinkingSummary)}</span><span style="color:var(--ink-3)">▾</span></summary>
+                    <div class="tl-body">${Core.escapeHtml(m.thinkingFull)}</div>
+                  </details>
+                ` : ""}
+                ${(m.tools || []).map((t) => `
+                  <details class="tl-item">
+                    <summary>
+                      <span><span class="tl-cmd">${t.name}</span> · ${Core.escapeHtml(t.summary)}</span>
+                      <span style="font-family:var(--mono);font-size:11px;color:var(--ink-3)">${Core.escapeHtml(t.duration)} ${t.jobId ? `<button class="ghost-btn" style="padding:1px 6px;font-size:10.5px" data-job="${t.jobId}" type="button">日志</button>` : ""}</span>
+                    </summary>
+                    <div class="tl-body">Args: ${Core.escapeHtml(t.args)}\n\nOutput:\n${Core.escapeHtml(t.output)}</div>
+                    ${t.image ? `<div style="padding:0 12px 10px"><div class="thumb" data-lb="${Core.escapeHtml(t.image.url)}" data-cap="${Core.escapeHtml(t.image.name)}"><img src="${Core.escapeHtml(t.image.url)}"></div></div>` : ""}
+                  </details>
+                `).join("")}
+              </div>
+            ` : ""}
+            <div class="md-body">${Core.renderMarkdownSafe(m.markdown)}</div>
+          </div>
+        `;
+      }).join("");
+      $("threadIn").querySelectorAll("[data-lb]").forEach((el) => el.onclick = () => widgets.openLightbox(el.dataset.lb, el.dataset.cap));
+      $("threadIn").querySelectorAll("[data-job]").forEach((el) => el.onclick = (e) => { e.preventDefault(); e.stopPropagation(); widgets.openJobModal(el.dataset.job); });
+    }
+
+    // Composer controls
+    $("attBar").hidden = !state.pendingImages.length;
+    $("attBar").innerHTML = state.pendingImages.map((im, i) => `
+      <span class="ghost-btn" style="padding:2px 8px"><img src="${Core.escapeHtml(im.url)}" style="width:18px;height:14px;object-fit:cover;border-radius:3px">${Core.escapeHtml(im.name)} <b data-rm="${i}">×</b></span>
+    `).join("");
+    $("attBar").querySelectorAll("[data-rm]").forEach((el) => el.onclick = () => store.removePendingImage(Number(el.dataset.rm)));
+    $("cModel").innerHTML = state.models.map((m) => `<option value="${m.id}" ${m.id === model.id ? "selected" : ""}>${Core.escapeHtml(m.name)}</option>`).join("");
+    $("cEffort").innerHTML = model.efforts.map((ef) => `<option value="${ef}" ${ef === effort ? "selected" : ""}>Effort: ${ef.toUpperCase()}</option>`).join("");
+    $("cModel").disabled = state.isRunning;
+    $("cEffort").disabled = state.isRunning;
+    $("stopBtn").hidden = !state.isRunning;
+
+    // Right Codex Review Pane
+    if (rpTab === "terminal") {
+      $("rpBody").innerHTML = state.jobs.map((j) => `
+        <div class="rp-box">
+          <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:650">
+            <span>${j.status === "running" ? "🟢 RUNNING" : j.status === "completed" ? "✓ DONE" : "■ STOPPED"} · ${j.id}</span>
+            <span style="font-family:var(--mono);color:var(--ink-3)">${Core.formatDuration(j.elapsed)}</span>
+          </div>
+          <div style="font-family:var(--mono);font-size:11px;color:var(--ink-2);margin-top:4px;word-break:break-all">${Core.escapeHtml(j.command)}</div>
+          <pre class="term-out">${Core.escapeHtml(j.log)}</pre>
+          <div style="display:flex;gap:6px;margin-top:8px">
+            <button class="ghost-btn" data-openj="${j.id}">全屏日志</button>
+            <button class="ghost-btn" data-refj="${j.id}">刷新</button>
+            ${j.status === "running" ? `<button class="ghost-btn" style="color:var(--red);border-color:var(--red)" data-stopj="${j.id}">终止</button>` : ""}
+          </div>
+        </div>
+      `).join("");
+      $("rpBody").querySelectorAll("[data-openj]").forEach((el) => el.onclick = () => widgets.openJobModal(el.dataset.openj));
+      $("rpBody").querySelectorAll("[data-refj]").forEach((el) => el.onclick = () => store.refreshJobLog(el.dataset.refj));
+      $("rpBody").querySelectorAll("[data-stopj]").forEach((el) => el.onclick = () => store.stopJob(el.dataset.stopj));
+    } else if (rpTab === "files") {
+      const files = Core.WORKSPACE_FILES[state.activeWorkspace] || Core.WORKSPACE_FILES[Core.WORKSPACES[0]];
+      $("rpBody").innerHTML = `
+        <div class="rp-box">
+          <div style="font-size:12px;font-weight:650;margin-bottom:6px">工作区文件概览</div>
+          <div style="font-family:var(--mono);font-size:11px;color:var(--ink-3);margin-bottom:8px;word-break:break-all">${Core.escapeHtml(state.activeWorkspace)}</div>
+          ${files.map((f) => {
+            const parts = f.diff.split(" ");
+            return `<div class="diff-line"><span>${f.status ? `[${f.status}] ` : ""}${Core.escapeHtml(f.path)}</span><span>${parts[0] ? `<span class="d-add">${parts[0]}</span>` : ""} ${parts[1] ? `<span class="d-del">${parts[1]}</span>` : ""}</span></div>`;
+          }).join("")}
+        </div>
+      `;
+    } else {
+      $("rpBody").innerHTML = `
+        <div class="rp-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+            <b style="font-size:12px">Magpie 模型网关</b>
+            <button class="ghost-btn" id="rpGw" style="padding:3px 8px;font-size:11px">↻ ${state.gateway.refreshing ? "…" : "Magpie·" + state.gateway.count}</button>
+          </div>
+          <div style="margin-bottom:8px"><div style="font-size:11px;color:var(--ink-3);margin-bottom:3px">主对话模型</div><select id="rpM" class="mono-sel" style="width:100%;border-radius:8px;padding:6px 8px"></select></div>
+          <div style="margin-bottom:8px"><div style="font-size:11px;color:var(--ink-3);margin-bottom:3px">思考强度</div><select id="rpE" class="mono-sel" style="width:100%;border-radius:8px;padding:6px 8px"></select></div>
+          <div><div style="font-size:11px;color:var(--ink-3);margin-bottom:3px">摘要模型</div><select id="rpS" class="mono-sel" style="width:100%;border-radius:8px;padding:6px 8px"></select></div>
+        </div>
+        <div class="rp-box">
+          <div style="font-size:12px;font-weight:650;margin-bottom:8px">可用工具 (${state.tools.length})</div>
+          ${state.tools.map((t) => `<div class="diff-line"><span>${t.name}</span><span style="color:var(--ink-2)">${t.desc}</span></div>`).join("")}
+        </div>
+      `;
+      $("rpM").innerHTML = state.models.map((m) => `<option value="${m.id}" ${m.id === model.id ? "selected" : ""}>${Core.escapeHtml(m.name)}</option>`).join("");
+      $("rpE").innerHTML = model.efforts.map((ef) => `<option value="${ef}" ${ef === effort ? "selected" : ""}>${ef.toUpperCase()}</option>`).join("");
+      $("rpS").innerHTML = state.summaryModels.map((s) => `<option value="${Core.escapeHtml(s)}" ${s === state.selectedSummaryModel ? "selected" : ""}>${Core.escapeHtml(s)}</option>`).join("");
+      $("rpM").disabled = state.isRunning;
+      $("rpE").disabled = state.isRunning;
+      $("rpS").disabled = state.isRunning;
+      $("rpM").onchange = (e) => store.setModel(e.target.value);
+      $("rpE").onchange = (e) => store.setEffort(e.target.value);
+      $("rpS").onchange = (e) => store.setSummaryModel(e.target.value);
+      $("rpGw").onclick = () => store.refreshGateway();
+    }
+  }
+
+  store.subscribe(render);
+  render(store.state);
+</script>
+</body>
+</html>

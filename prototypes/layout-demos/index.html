@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MyAgent 布局与审美风格 Demo 选型台（8 套方案）</title>
+<style>
+  :root {
+    --bar-bg: #111318;
+    --bar-surface: #1B1F2A;
+    --bar-border: rgba(255,255,255,0.12);
+    --bar-fg: #F1F5F9;
+    --bar-muted: #94A3B8;
+    --accent: #38BDF8;
+    --accent-bg: rgba(56,189,248,0.16);
+    --sans: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; font-family: var(--sans); background: #0B0D12; color: var(--bar-fg); overflow: hidden; }
+
+  .shell { display: flex; flex-direction: column; height: 100vh; width: 100vw; }
+  .switcher {
+    background: var(--bar-bg); border-bottom: 1px solid var(--bar-border);
+    padding: 8px 14px; display: flex; flex-direction: column; gap: 7px; flex-shrink: 0;
+  }
+  .sw-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .sw-tabs { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .grp-label { font-size: 11px; color: var(--bar-muted); font-weight: 700; margin: 0 4px 0 6px; letter-spacing: 0.04em; }
+  .tab {
+    border: 1px solid var(--bar-border); background: var(--bar-surface); color: var(--bar-muted);
+    padding: 5px 10px; border-radius: 8px; font-size: 12px; cursor: pointer; transition: all 0.14s;
+    display: inline-flex; align-items: center; gap: 5px;
+  }
+  .tab:hover { color: #fff; border-color: rgba(255,255,255,0.28); }
+  .tab.active { background: var(--accent-bg); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .sw-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+
+  .sw-controls { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .ctl-btn {
+    border: 1px solid var(--bar-border); background: var(--bar-surface); color: var(--bar-fg);
+    padding: 5px 10px; border-radius: 7px; font-size: 11.5px; cursor: pointer; text-decoration: none;
+  }
+  .ctl-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .ctl-btn.on { background: #2563EB; border-color: #3B82F6; color: #fff; font-weight: 600; }
+  .desc-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    font-size: 12px; color: var(--bar-muted); padding: 2px 4px 0;
+  }
+  .desc-bar strong { color: #E2E8F0; }
+
+  .frame-wrap { flex: 1; min-height: 0; position: relative; background: #fff; }
+  iframe { width: 100%; height: 100%; border: 0; display: block; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="switcher">
+    <div class="sw-row">
+      <div class="sw-tabs" id="tabList"></div>
+      <div class="sw-controls">
+        <button class="ctl-btn on" id="scActive">场景：丰富对话</button>
+        <button class="ctl-btn" id="scEmpty">场景：空状态首页</button>
+        <button class="ctl-btn" id="simRunBtn">▶ 模拟流式运行</button>
+        <a class="ctl-btn" id="openStandalone" target="_blank" rel="noopener">↗ 新窗口全屏</a>
+      </div>
+    </div>
+    <div class="desc-bar">
+      <div id="demoDesc"></div>
+      <div style="font-size:11px">提示：全部 Demo 均含真实可点交互（切换会话/目录/模型、折叠思考与工具、图片灯箱、后台任务日志与停止）</div>
+    </div>
+  </header>
+  <div class="frame-wrap">
+    <iframe id="demoFrame" title="MyAgent Demo Preview"></iframe>
+  </div>
+</div>
+
+<script>
+  const DEMOS = [
+    {
+      id: "01-editorial",
+      group: "原创 4 套",
+      label: "01 暖调书房",
+      color: "#B85D3B",
+      file: "./01-editorial.html",
+      summary: "暖米白纸感 + 衬线排版；默认隐藏右侧冗余栏专注对话，运行状态与后台任务收纳至右上角按需滑出抽屉。",
+    },
+    {
+      id: "02-obsidian",
+      group: "原创 4 套",
+      label: "02 极客终端",
+      color: "#22D3EE",
+      file: "./02-obsidian.html",
+      summary: "深黑曜石暗色 IDE；左侧活动条切换面板，底部常驻可折叠实时遥测与后台日志控制台，支持 Ctrl+K 命令面板。",
+    },
+    {
+      id: "03-swiss",
+      group: "原创 4 套",
+      label: "03 瑞士工业",
+      color: "#EA580C",
+      file: "./03-swiss.html",
+      summary: "冷白网格 + 信号橙精密仪器风；顶部一体化参数控制带（含分段思考强度按钮）彻底消除右侧重复配置与长滚动。",
+    },
+    {
+      id: "04-spatial",
+      group: "原创 4 套",
+      label: "04 流体浮岛",
+      color: "#6366F1",
+      file: "./04-spatial.html",
+      summary: "浅蓝雾面画布 + 大圆角毛玻璃悬浮岛屿；左右双岛均可折叠，右侧浮岛按空闲与后台运行态自适应轻重呈现。",
+    },
+    {
+      id: "05-claude",
+      group: "标杆参考 4 套",
+      label: "05 Claude Code",
+      color: "#D97757",
+      file: "./05-claude.html",
+      summary: "致敬 Claude Code Desktop：暖白双栏 + 左侧实时文件列表 + 输入框下方独立环境配置行 + 顶部专注/分屏工作区切换。",
+    },
+    {
+      id: "06-codex",
+      group: "标杆参考 4 套",
+      label: "06 OpenAI Codex",
+      color: "#18181B",
+      file: "./06-codex.html",
+      summary: "致敬 OpenAI Codex 指挥中心：极简高对比黑白美学 + 左侧多线程任务队列（含状态与工具数）+ 右侧终端/变更/配置审阅三栏。",
+    },
+    {
+      id: "07-gemini",
+      group: "标杆参考 4 套",
+      label: "07 Gemini Canvas",
+      color: "#4285F4",
+      file: "./07-gemini.html",
+      summary: "致敬 Google Gemini Canvas：Material You 冰蓝无框色块分层 + 可折叠抽屉 + 「显示思路」手风琴 + 右侧双屏 Canvas 画布。",
+    },
+    {
+      id: "08-kimicode",
+      group: "标杆参考 4 套",
+      label: "08 Kimi Code",
+      color: "#3B82F6",
+      file: "./08-kimicode.html",
+      summary: "致敬 Kimi Code Web：深空蓝暗色且支持一键切换深/浅双主题 + 侧栏 Ctrl+K 实时搜索 + 连续工具聚合折叠栈 + Agent/Plan/Shell 模式切换。",
+    },
+  ];
+
+  const params = new URLSearchParams(location.search);
+  let activeId = params.get("demo") || DEMOS[0].id;
+  let scenario = params.get("scenario") || "active";
+
+  const tabList = document.getElementById("tabList");
+  const frame = document.getElementById("demoFrame");
+  const descEl = document.getElementById("demoDesc");
+  const standaloneEl = document.getElementById("openStandalone");
+
+  function renderTabs() {
+    let lastGroup = "";
+    tabList.innerHTML = DEMOS.map((d) => {
+      const grp = d.group !== lastGroup ? `<span class="grp-label">${d.group}</span>` : "";
+      lastGroup = d.group;
+      return `${grp}<button class="tab ${d.id === activeId ? "active" : ""}" data-id="${d.id}"><span class="sw-dot" style="background:${d.color}"></span>${d.label}</button>`;
+    }).join("");
+    tabList.querySelectorAll("[data-id]").forEach((btn) => {
+      btn.onclick = () => selectDemo(btn.dataset.id);
+    });
+  }
+
+  function selectDemo(id) {
+    const target = DEMOS.find((d) => d.id === id) || DEMOS[0];
+    activeId = target.id;
+    const src = `${target.file}?scenario=${encodeURIComponent(scenario)}`;
+    frame.src = src;
+    standaloneEl.href = src;
+    descEl.innerHTML = `<strong>${target.label}</strong>：${target.summary}`;
+    renderTabs();
+    try {
+      const u = new URL(location.href);
+      u.searchParams.set("demo", activeId);
+      u.searchParams.set("scenario", scenario);
+      history.replaceState(null, "", u.toString());
+    } catch (_) {}
+  }
+
+  function setScenario(next) {
+    scenario = next;
+    document.getElementById("scActive").classList.toggle("on", scenario === "active");
+    document.getElementById("scEmpty").classList.toggle("on", scenario === "empty");
+    if (frame.contentWindow) {
+      frame.contentWindow.postMessage({ type: "myagent-demo-cmd", action: "scenario", value: scenario }, "*");
+    }
+    standaloneEl.href = `${(DEMOS.find((d) => d.id === activeId) || DEMOS[0]).file}?scenario=${encodeURIComponent(scenario)}`;
+  }
+
+  document.getElementById("scActive").onclick = () => setScenario("active");
+  document.getElementById("scEmpty").onclick = () => setScenario("empty");
+  document.getElementById("simRunBtn").onclick = () => {
+    if (frame.contentWindow) {
+      frame.contentWindow.postMessage({ type: "myagent-demo-cmd", action: "simulate-run" }, "*");
+    }
+  };
+
+  document.getElementById("scActive").classList.toggle("on", scenario === "active");
+  document.getElementById("scEmpty").classList.toggle("on", scenario === "empty");
+  selectDemo(activeId);
+</script>
+</body>
+</html>

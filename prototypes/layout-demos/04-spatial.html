@@ -1,0 +1,448 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MyAgent Demo 04 · 通透流体悬浮岛</title>
+<link rel="stylesheet" href="../../static/vendor/katex/katex.min.css">
+<style>
+  :root {
+    --canvas: #E8EEF7;
+    --island: rgba(255, 255, 255, 0.88);
+    --island-solid: #FFFFFF;
+    --glass: rgba(255, 255, 255, 0.72);
+    --border: rgba(148, 163, 184, 0.25);
+    --ink: #0F172A;
+    --ink-2: #475569;
+    --ink-3: #94A3B8;
+    --accent: #4F46E5;
+    --accent-2: #6366F1;
+    --accent-soft: #EEF2FF;
+    --green: #10B981;
+    --green-soft: #ECFDF5;
+    --shadow: 0 12px 36px rgba(15, 23, 42, 0.06), 0 2px 6px rgba(15, 23, 42, 0.04);
+    --modal-bg: #FFFFFF;
+    --modal-fg: #0F172A;
+    --modal-border: #E2E8F0;
+    --code-inline-bg: #EEF2FF;
+    --code-block-bg: #0F172A;
+    --code-block-fg: #E2E8F0;
+    --code-block-border: #1E293B;
+    --table-border: #E2E8F0;
+    --table-head-bg: #F8FAFC;
+    --sans: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    --mono: ui-monospace, "Cascadia Code", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body {
+    height: 100%; margin: 0; font-family: var(--sans); color: var(--ink); overflow: hidden;
+    background: radial-gradient(circle at 12% 12%, #DCE7FA 0%, transparent 40%),
+                radial-gradient(circle at 88% 82%, #E5E0FA 0%, transparent 42%),
+                var(--canvas);
+  }
+  button, input, select, textarea { font-family: inherit; }
+
+  .stage { display: flex; gap: 14px; padding: 14px; height: 100vh; width: 100vw; }
+
+  .island {
+    background: var(--island); backdrop-filter: blur(18px);
+    border: 1px solid rgba(255,255,255,0.85); border-radius: 22px;
+    box-shadow: var(--shadow); display: flex; flex-direction: column; min-height: 0;
+    transition: width 0.24s cubic-bezier(.2,.8,.2,1);
+  }
+
+  /* Left Nav Island */
+  .nav-island { width: 258px; flex-shrink: 0; overflow: hidden; }
+  .nav-island.mini { width: 66px; }
+  .nav-top { padding: 16px 14px 12px; display: flex; align-items: center; justify-content: space-between; }
+  .logo-wrap { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; white-space: nowrap; }
+  .logo-orb {
+    width: 34px; height: 34px; border-radius: 12px; flex-shrink: 0;
+    background: linear-gradient(135deg, var(--accent), #8B5CF6); color: #fff;
+    display: grid; place-items: center; box-shadow: 0 6px 14px rgba(79,70,229,0.28);
+  }
+  .nav-island.mini .hide-mini { display: none; }
+  .round-btn {
+    border: 0; background: rgba(15,23,42,0.05); color: var(--ink-2); width: 32px; height: 32px;
+    border-radius: 10px; cursor: pointer; display: grid; place-items: center; flex-shrink: 0;
+  }
+  .round-btn:hover { background: var(--accent-soft); color: var(--accent); }
+
+  .new-pill {
+    margin: 2px 12px 12px; padding: 10px 14px; border-radius: 14px; border: 0;
+    background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff;
+    font-weight: 600; font-size: 13px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 7px;
+    box-shadow: 0 6px 16px rgba(79,70,229,0.24);
+  }
+  .new-pill:hover { filter: brightness(1.06); }
+  .nav-island.mini .new-pill { margin: 2px 12px 12px; padding: 10px 0; }
+
+  .nav-list { flex: 1; overflow-y: auto; padding: 0 10px 10px; }
+  .ws-tag {
+    padding: 7px 9px 4px; font-size: 11px; font-weight: 700; color: var(--ink-3);
+    display: flex; justify-content: space-between; cursor: pointer;
+  }
+  .sess-pill {
+    display: flex; align-items: center; gap: 8px; padding: 9px 11px; border-radius: 13px;
+    font-size: 13px; color: var(--ink-2); cursor: pointer; margin-bottom: 3px; transition: all 0.14s;
+  }
+  .sess-pill:hover { background: rgba(79,70,229,0.06); color: var(--ink); }
+  .sess-pill.active { background: var(--island-solid); color: var(--accent); font-weight: 600; box-shadow: 0 3px 10px rgba(15,23,42,0.06); }
+  .sess-pill .t { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sess-pill .ops { display: none; gap: 2px; }
+  .sess-pill:hover .ops { display: flex; }
+  .mini-ic { border: 0; background: transparent; cursor: pointer; color: var(--ink-3); padding: 2px 4px; border-radius: 6px; font-size: 11.5px; }
+  .mini-ic:hover { background: rgba(15,23,42,0.08); color: var(--ink); }
+  .nav-foot { padding: 12px 14px; border-top: 1px solid var(--border); font-size: 11.5px; color: var(--ink-2); }
+
+  /* Center Chat Island */
+  .chat-island { flex: 1; min-width: 0; overflow: hidden; }
+  .chat-head {
+    padding: 12px 18px; border-bottom: 1px solid var(--border); background: var(--glass);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-shrink: 0;
+  }
+  .head-title { display: flex; align-items: center; gap: 8px; min-width: 0; font-weight: 650; font-size: 14.5px; }
+  .head-title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .glass-pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 99px;
+    background: rgba(255,255,255,0.9); border: 1px solid var(--border); font-size: 12px; color: var(--ink-2);
+    cursor: pointer; max-width: 260px;
+  }
+  .glass-pill:hover { border-color: var(--accent); color: var(--accent); }
+  .glass-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .chat-body { flex: 1; overflow-y: auto; padding: 22px 28px; }
+  .chat-wrap { max-width: 760px; margin: 0 auto; }
+
+  .hero { text-align: center; padding: 60px 10px 24px; }
+  .hero-orb {
+    width: 56px; height: 56px; border-radius: 18px; margin: 0 auto 16px;
+    background: linear-gradient(135deg, var(--accent), #A855F7); color: #fff; font-size: 24px;
+    display: grid; place-items: center; box-shadow: 0 14px 30px rgba(79,70,229,0.28);
+  }
+  .hero h1 { font-size: 30px; margin: 0 0 10px; letter-spacing: -0.025em; }
+  .hero p { color: var(--ink-2); font-size: 14.5px; margin: 0 auto 24px; max-width: 480px; line-height: 1.6; }
+  .hero-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 9px; }
+  .hero-chip {
+    padding: 9px 15px; border-radius: 99px; background: #fff; border: 1px solid var(--border);
+    font-size: 13px; color: var(--ink-2); cursor: pointer; box-shadow: 0 2px 8px rgba(15,23,42,0.04);
+  }
+  .hero-chip:hover { border-color: var(--accent); color: var(--accent); transform: translateY(-1px); }
+
+  .bubble-wrap { margin-bottom: 20px; }
+  .bubble-wrap.user { display: flex; flex-direction: column; align-items: flex-end; }
+  .u-bubble {
+    max-width: 80%; padding: 12px 17px; border-radius: 20px 20px 6px 20px;
+    background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff;
+    font-size: 14px; line-height: 1.6; box-shadow: 0 8px 20px rgba(79,70,229,0.2);
+  }
+  .thumbs { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 9px; }
+  .thumb { width: 120px; height: 74px; border-radius: 12px; overflow: hidden; border: 2px solid rgba(255,255,255,0.45); cursor: zoom-in; }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; }
+
+  .a-card {
+    background: #FFFFFF; border: 1px solid var(--border); border-radius: 20px; padding: 16px 18px;
+    box-shadow: 0 4px 16px rgba(15,23,42,0.03);
+  }
+  .a-top { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink-3); margin-bottom: 10px; }
+  .a-badge { padding: 2px 9px; border-radius: 99px; background: var(--accent-soft); color: var(--accent); font-weight: 600; font-size: 11.5px; }
+
+  .soft-det { background: #F8FAFC; border: 1px solid var(--border); border-radius: 13px; margin-bottom: 8px; overflow: hidden; }
+  .soft-det summary { padding: 8px 12px; cursor: pointer; list-style: none; display: flex; justify-content: space-between; font-size: 12.5px; color: var(--ink-2); gap: 8px; }
+  .soft-det summary::-webkit-details-marker { display: none; }
+  .soft-det-in { padding: 9px 12px; border-top: 1px solid var(--border); font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; color: var(--ink-2); background: #fff; }
+
+  .dock { padding: 12px 24px 18px; flex-shrink: 0; }
+  .dock-pill {
+    max-width: 760px; margin: 0 auto; background: #fff; border: 1px solid var(--border);
+    border-radius: 22px; padding: 10px 14px; box-shadow: 0 10px 28px rgba(15,23,42,0.07);
+  }
+  .dock-pill:focus-within { border-color: var(--accent); box-shadow: 0 10px 30px rgba(79,70,229,0.14); }
+  .dock-pill textarea { width: 100%; border: 0; outline: 0; resize: none; font-size: 14px; min-height: 40px; background: transparent; color: var(--ink); }
+  .dock-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+  .soft-sel { border: 1px solid var(--border); background: #F8FAFC; border-radius: 99px; padding: 5px 10px; font-size: 12px; color: var(--ink); outline: 0; }
+  .btn-grad {
+    border: 0; border-radius: 99px; padding: 7px 18px; font-size: 13px; font-weight: 600; color: #fff;
+    background: linear-gradient(135deg, var(--accent), var(--accent-2)); cursor: pointer;
+  }
+  .btn-halt { border: 1px solid #EF4444; background: #FEF2F2; color: #DC2626; border-radius: 99px; padding: 6px 14px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+
+  /* Right Adaptive Inspector Island */
+  .right-island { width: 296px; flex-shrink: 0; overflow: hidden; }
+  .right-island.hidden-island { width: 0; opacity: 0; pointer-events: none; margin-left: -14px; border: 0; }
+  .r-scroll { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+  .r-card { background: #FFFFFF; border: 1px solid var(--border); border-radius: 16px; padding: 13px; }
+  .r-title { font-size: 11.5px; font-weight: 700; color: var(--ink-3); margin-bottom: 9px; display: flex; justify-content: space-between; align-items: center; }
+  .status-banner {
+    display: flex; align-items: center; justify-content: space-between; padding: 10px 12px;
+    border-radius: 12px; background: #F8FAFC;
+  }
+  .status-banner.live { background: var(--accent-soft); color: var(--accent); }
+  .prog-bar { height: 5px; border-radius: 99px; background: #E2E8F0; overflow: hidden; margin-top: 8px; }
+  .prog-fill { height: 100%; width: 52%; border-radius: 99px; background: linear-gradient(90deg, var(--green), #34D399); }
+  .r-field { margin-bottom: 9px; }
+  .r-field:last-child { margin-bottom: 0; }
+  .r-field label { display: block; font-size: 11px; color: var(--ink-2); margin-bottom: 4px; }
+  .r-field select { width: 100%; border: 1px solid var(--border); background: #F8FAFC; border-radius: 10px; padding: 6px 9px; font-size: 12px; }
+  .tools-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+  .t-pill { padding: 4px 9px; border-radius: 99px; background: #F1F5F9; font-family: var(--mono); font-size: 11px; color: var(--ink-2); }
+</style>
+</head>
+<body>
+<div class="stage">
+  <aside class="island nav-island" id="navIsland">
+    <div class="nav-top">
+      <div class="logo-wrap"><div class="logo-orb">✦</div><span class="hide-mini">MyAgent</span></div>
+      <button class="round-btn" id="miniToggle" title="折叠/展开导航岛">⇆</button>
+    </div>
+    <button class="new-pill" id="newBtn"><span>＋</span><span class="hide-mini">新建任务</span></button>
+    <div class="nav-list hide-mini" id="navList"></div>
+    <div class="nav-foot hide-mini">
+      <div style="color:var(--green);font-weight:600;margin-bottom:3px">● 本地安全运行</div>
+      <div id="navModelNote" style="color:var(--ink-3);font-size:11px"></div>
+    </div>
+  </aside>
+
+  <main class="island chat-island">
+    <header class="chat-head">
+      <div class="head-title">
+        <span id="cTitle">新任务</span>
+        <button class="round-btn" id="renameBtn" style="width:28px;height:28px;font-size:12px" title="修改标题">✎</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px">
+        <button class="glass-pill" id="wsBtn">📁 <span id="wsText"></span></button>
+        <button class="glass-pill" id="toggleRight">🎛 浮岛面板</button>
+      </div>
+    </header>
+
+    <div class="chat-body"><div class="chat-wrap" id="chatWrap"></div></div>
+
+    <div class="dock">
+      <div class="dock-pill">
+        <div id="attRow" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:7px" hidden></div>
+        <textarea id="inp" placeholder="告诉 MyAgent 你想做什么，或拖入 / 粘贴图片…"></textarea>
+        <input type="file" id="fUp" accept="image/*" multiple hidden>
+        <div class="dock-bar">
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <button class="round-btn" id="imgBtn" title="上传图片">🖼</button>
+            <button class="glass-pill" id="sampleBtn" style="padding:5px 10px">＋ 示例图</button>
+            <select class="soft-sel" id="qModel"></select>
+            <select class="soft-sel" id="qEffort"></select>
+          </div>
+          <div style="display:flex;gap:7px">
+            <button class="btn-halt" id="stopBtn" hidden>停止</button>
+            <button class="btn-grad" id="sendBtn">发送</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <aside class="island right-island" id="rightIsland">
+    <div class="r-scroll" id="rightScroll"></div>
+  </aside>
+</div>
+
+<script src="../../static/vendor/katex/katex.min.js"></script>
+<script src="../../static/markdown.js"></script>
+<script src="./demo-core.js"></script>
+<script src="./demo-widgets.js"></script>
+<script>
+  const Core = window.MyAgentDemoCore;
+  const store = Core.createDemoStore();
+  const widgets = window.MyAgentDemoWidgets.createWidgets(store);
+  const $ = (id) => document.getElementById(id);
+
+  let navMini = false;
+  let rightOpen = true;
+
+  $("miniToggle").onclick = () => { navMini = !navMini; $("navIsland").classList.toggle("mini", navMini); };
+  $("toggleRight").onclick = () => { rightOpen = !rightOpen; $("rightIsland").classList.toggle("hidden-island", !rightOpen); };
+  $("newBtn").onclick = () => store.newTask();
+  $("renameBtn").onclick = () => widgets.promptRename(store.getActiveSession());
+  $("wsBtn").onclick = () => widgets.promptWorkspace();
+  $("imgBtn").onclick = () => $("fUp").click();
+  $("sampleBtn").onclick = () => store.addSampleImage();
+  $("fUp").onchange = (e) => { Array.from(e.target.files || []).forEach((f) => store.addUploadedFile(f)); e.target.value = ""; };
+  $("qModel").onchange = (e) => store.setModel(e.target.value);
+  $("qEffort").onchange = (e) => store.setEffort(e.target.value);
+
+  function goSend() {
+    const v = $("inp").value;
+    if (!v.trim() && !store.state.pendingImages.length) return;
+    $("inp").value = "";
+    store.sendMessage(v);
+  }
+  $("sendBtn").onclick = goSend;
+  $("stopBtn").onclick = () => store.stopRun();
+  $("inp").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); goSend(); } });
+
+  function render(state) {
+    const sess = store.getActiveSession();
+    const model = store.getSelectedModel();
+    const effort = store.getSelectedEffort();
+    const runningJobs = state.jobs.filter((j) => j.status === "running");
+
+    $("cTitle").textContent = sess ? sess.title : "新任务";
+    $("renameBtn").style.display = sess ? "grid" : "none";
+    $("wsText").textContent = Core.shortDirName(state.activeWorkspace);
+    $("navModelNote").textContent = `${model.name} · ${effort.toUpperCase()}`;
+
+    // Nav list
+    const groups = {};
+    state.sessions.forEach((s) => (groups[s.workspace] = groups[s.workspace] || []).push(s));
+    $("navList").innerHTML = Object.keys(groups).map((ws) => `
+      <div class="ws-tag" data-ws="${Core.escapeHtml(ws)}">
+        <span>${state.collapsedGroups[ws] ? "▸" : "▾"} ${Core.escapeHtml(Core.shortDirName(ws))}</span>
+        <span>${groups[ws].length}</span>
+      </div>
+      ${state.collapsedGroups[ws] ? "" : groups[ws].map((s) => `
+        <div class="sess-pill ${s.id === state.activeSessionId ? "active" : ""}" data-s="${s.id}">
+          <span class="t">${Core.escapeHtml(s.title)}</span>
+          <span class="ops">
+            <button class="mini-ic" data-rn="${s.id}">✎</button>
+            <button class="mini-ic" data-dl="${s.id}">✕</button>
+          </span>
+        </div>
+      `).join("")}
+    `).join("");
+    $("navList").querySelectorAll("[data-ws]").forEach((el) => el.onclick = () => store.toggleGroup(el.dataset.ws));
+    $("navList").querySelectorAll("[data-s]").forEach((el) => el.onclick = (e) => {
+      if (e.target.closest("[data-rn]") || e.target.closest("[data-dl]")) return;
+      store.selectSession(el.dataset.s);
+    });
+    $("navList").querySelectorAll("[data-rn]").forEach((el) => el.onclick = () => widgets.promptRename(state.sessions.find((s) => s.id === el.dataset.rn)));
+    $("navList").querySelectorAll("[data-dl]").forEach((el) => el.onclick = () => store.deleteSession(el.dataset.dl));
+
+    // Chat
+    if (!sess) {
+      $("chatWrap").innerHTML = `
+        <div class="hero">
+          <div class="hero-orb">✦</div>
+          <h1>轻盈掌控你的本地 Agent</h1>
+          <p>采用空间悬浮岛屿布局，左右双岛均可一键收起，右侧状态岛随空闲与运行态自适应轻重呈现。</p>
+          <div class="hero-chips">
+            ${Core.QUICK_PROMPTS.map((p) => `<button class="hero-chip" data-q="${Core.escapeHtml(p)}">${Core.escapeHtml(p)}</button>`).join("")}
+          </div>
+        </div>
+      `;
+      $("chatWrap").querySelectorAll("[data-q]").forEach((b) => b.onclick = () => store.sendMessage(b.dataset.q));
+    } else {
+      $("chatWrap").innerHTML = sess.messages.map((m) => {
+        if (m.role === "user") {
+          return `
+            <div class="bubble-wrap user">
+              <div class="u-bubble">
+                <div>${Core.escapeHtml(m.text)}</div>
+                ${m.images && m.images.length ? `<div class="thumbs">${m.images.map((im) => `<div class="thumb" data-lb="${Core.escapeHtml(im.url)}" data-cap="${Core.escapeHtml(im.name)}"><img src="${Core.escapeHtml(im.url)}"></div>`).join("")}</div>` : ""}
+              </div>
+            </div>
+          `;
+        }
+        return `
+          <div class="bubble-wrap">
+            <div class="a-card">
+              <div class="a-top">
+                <span class="a-badge">${Core.escapeHtml(m.model)}</span>
+                ${m.effort ? `<span>${Core.escapeHtml(m.effort)}</span>` : ""}
+                <span>· ${m.time}</span>
+                ${m.streaming ? '<span style="color:var(--accent)">● 生成中…</span>' : ""}
+              </div>
+              ${m.thinkingSummary ? `
+                <details class="soft-det">
+                  <summary><span>💭 <b>思考摘要</b> · ${Core.escapeHtml(m.thinkingSummary)}</span><span>▾</span></summary>
+                  <div class="soft-det-in">${Core.escapeHtml(m.thinkingFull)}</div>
+                </details>
+              ` : ""}
+              ${(m.tools || []).map((t) => `
+                <details class="soft-det">
+                  <summary>
+                    <span>🔧 <b>${t.name}</b> · ${Core.escapeHtml(t.summary)}</span>
+                    <span>${Core.escapeHtml(t.duration)} ${t.jobId ? `<button class="glass-pill" style="padding:1px 8px;font-size:11px" data-job="${t.jobId}" type="button">日志</button>` : ""}</span>
+                  </summary>
+                  <div class="soft-det-in">参数: ${Core.escapeHtml(t.args)}\n\n结果:\n${Core.escapeHtml(t.output)}</div>
+                  ${t.image ? `<div style="padding:0 12px 10px"><div class="thumb" style="border-color:var(--border)" data-lb="${Core.escapeHtml(t.image.url)}" data-cap="${Core.escapeHtml(t.image.name)}"><img src="${Core.escapeHtml(t.image.url)}"></div></div>` : ""}
+                </details>
+              `).join("")}
+              <div class="md-body">${Core.renderMarkdownSafe(m.markdown)}</div>
+            </div>
+          </div>
+        `;
+      }).join("");
+      $("chatWrap").querySelectorAll("[data-lb]").forEach((el) => el.onclick = () => widgets.openLightbox(el.dataset.lb, el.dataset.cap));
+      $("chatWrap").querySelectorAll("[data-job]").forEach((el) => el.onclick = (e) => { e.preventDefault(); e.stopPropagation(); widgets.openJobModal(el.dataset.job); });
+    }
+
+    // Attachments + selects
+    $("attRow").hidden = !state.pendingImages.length;
+    $("attRow").innerHTML = state.pendingImages.map((im, i) => `
+      <span class="glass-pill" style="padding:3px 9px"><img src="${Core.escapeHtml(im.url)}" style="width:20px;height:16px;border-radius:4px;object-fit:cover">${Core.escapeHtml(im.name)} <b data-rm="${i}" style="cursor:pointer">×</b></span>
+    `).join("");
+    $("attRow").querySelectorAll("[data-rm]").forEach((el) => el.onclick = () => store.removePendingImage(Number(el.dataset.rm)));
+    $("qModel").innerHTML = state.models.map((m) => `<option value="${m.id}" ${m.id === model.id ? "selected" : ""}>${Core.escapeHtml(m.name)}</option>`).join("");
+    $("qEffort").innerHTML = model.efforts.map((ef) => `<option value="${ef}" ${ef === effort ? "selected" : ""}>思考: ${ef.toUpperCase()}</option>`).join("");
+    $("qModel").disabled = state.isRunning;
+    $("qEffort").disabled = state.isRunning;
+    $("stopBtn").hidden = !state.isRunning;
+
+    // Right Adaptive Island
+    $("rightScroll").innerHTML = `
+      <div class="r-card">
+        <div class="r-title"><span>实时状态</span><span>${Core.formatDuration(state.runElapsed)} · ${state.runToolCount} 工具</span></div>
+        <div class="status-banner ${state.isRunning ? "live" : ""}">
+          <b>${state.isRunning ? "● " + state.runStage : "○ 空闲就绪"}</b>
+          <span style="font-size:11.5px;color:var(--ink-2)">${runningJobs.length} 后台</span>
+        </div>
+      </div>
+
+      ${state.jobs.length ? `
+      <div class="r-card">
+        <div class="r-title"><span>后台长任务</span><button class="mini-ic" id="rRefJob">↻ 刷新</button></div>
+        ${state.jobs.map((j) => `
+          <div style="padding:9px;border-radius:12px;background:#F8FAFC;margin-bottom:7px;cursor:pointer" data-rj="${j.id}">
+            <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:600">
+              <span>${j.status === "running" ? "🟢" : j.status === "completed" ? "✓" : "■"} ${j.id}</span>
+              <span style="color:var(--ink-3)">${Core.formatDuration(j.elapsed)}</span>
+            </div>
+            <div style="font-family:var(--mono);font-size:10.5px;color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:3px">${Core.escapeHtml(j.command)}</div>
+            ${j.status === "running" ? '<div class="prog-bar"><div class="prog-fill"></div></div>' : ""}
+          </div>
+        `).join("")}
+      </div>` : ""}
+
+      <div class="r-card">
+        <div class="r-title">
+          <span>模型配置</span>
+          <button class="mini-ic" id="rRefGw" style="color:var(--accent)">↻ ${state.gateway.refreshing ? "…" : "Magpie·" + state.gateway.count}</button>
+        </div>
+        <div class="r-field"><label>主对话模型</label><select id="rModel"></select></div>
+        <div class="r-field"><label>思考强度</label><select id="rEffort"></select></div>
+        <div class="r-field"><label>思考摘要模型</label><select id="rSummary"></select></div>
+      </div>
+
+      <div class="r-card">
+        <div class="r-title"><span>可用工具 (${state.tools.length})</span><span style="color:var(--green)">127.0.0.1</span></div>
+        <div class="tools-pills">${state.tools.map((t) => `<span class="t-pill" title="${t.desc}">${t.name}</span>`).join("")}</div>
+      </div>
+    `;
+
+    $("rModel").innerHTML = state.models.map((m) => `<option value="${m.id}" ${m.id === model.id ? "selected" : ""}>${Core.escapeHtml(m.name)}</option>`).join("");
+    $("rEffort").innerHTML = model.efforts.map((ef) => `<option value="${ef}" ${ef === effort ? "selected" : ""}>${ef.toUpperCase()}</option>`).join("");
+    $("rSummary").innerHTML = state.summaryModels.map((s) => `<option value="${Core.escapeHtml(s)}" ${s === state.selectedSummaryModel ? "selected" : ""}>${Core.escapeHtml(s)}</option>`).join("");
+    $("rModel").disabled = state.isRunning;
+    $("rEffort").disabled = state.isRunning;
+    $("rSummary").disabled = state.isRunning;
+    $("rModel").onchange = (e) => store.setModel(e.target.value);
+    $("rEffort").onchange = (e) => store.setEffort(e.target.value);
+    $("rSummary").onchange = (e) => store.setSummaryModel(e.target.value);
+    $("rRefGw").onclick = () => store.refreshGateway();
+    if ($("rRefJob")) $("rRefJob").onclick = () => store.refreshJobLog("job-8a21");
+    $("rightScroll").querySelectorAll("[data-rj]").forEach((el) => el.onclick = () => widgets.openJobModal(el.dataset.rj));
+  }
+
+  store.subscribe(render);
+  render(store.state);
+</script>
+</body>
+</html>
