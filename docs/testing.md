@@ -36,6 +36,7 @@
 - 达成目标与通过标准：
   - 自动发现 `~/.config/magpie/gateway.json`（或 `MAGPIE_BASE_URL`）拉取 `/v1/models`，过滤非对话模型；Magpie 离线时平滑回退 `.env` 直连配置。
   - 主模型、按模型思考强度（`reasoning_effort` / `model_efforts`）与思考摘要模型可独立选择（含“跟随主模型”与指定具体模型）并持久化至 `config.json`（与桌面工作目录互不覆盖），实际请求准确路由至对应模型并透传所选 `reasoning_effort`（选 `none` 时关闭思考）；任务运行中切换返回 `409`，非法模型或模型不支持的 effort 返回 `422`。
+  - 同一会话多轮对话与连续工具调用的主对话请求稳定携带一致的 `prompt_cache_key`、粘性会话请求头（`session_id` / `x-session-id` / `x-session-affinity` / `x-conversation-id`）以及字节级一致的前缀消息与工具 Schema，新建/切换会话自动更新缓存键，摘要/标题辅助请求不污染主会话缓存键，且上游拒收 `prompt_cache_key` / `stream_options` 时自动回退重试成功。
   - AI 正文通过 `model.message.started` / `model.message.delta` / `model.message` 流式推送并实时 Markdown 渲染，中途停止保留已输出文本。
   - 单轮回复、多工具调用、工具失败回传与模型异常降级均正常进入对应终态，应用不崩溃。
   - 带工具的多轮请求每轮 `assistant` 消息均回传 `reasoning_content`（空思考传 `""`），摘要绝不写入 `session.messages`。

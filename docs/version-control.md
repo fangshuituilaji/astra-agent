@@ -1,6 +1,6 @@
 # MyAgent 版本控制文档
 
-> 当前最新发布版本：`v0.4.1`（与 `app/__init__.py` 中的 `__version__` 保持一致）
+> 当前最新发布版本：`v0.4.2`（与 `app/__init__.py` 中的 `__version__` 保持一致）
 
 ## 1. 版本号与文档联动规则
 
@@ -18,6 +18,7 @@
 
 | 版本 | 日期 | 状态 | 核心主题 |
 |---|---|---|---|
+| `v0.4.2` | 2026-12-12 | 已发布 | 修复多轮对话与连续工具调用的 Prompt 缓存命中率波动（粘性会话与 `prompt_cache_key`） |
 | `v0.4.1` | 2026-12-12 | 已发布 | 支持离线 KaTeX 数学公式与 LaTeX 数学符号渲染 |
 | `v0.4.0` | 2026-12-12 | 已发布 | 支持后台长时间指令（模型训练等）、`read_file` 读取图片与会话框发送/预览图片 |
 | `v0.3.1` | 2026-12-12 | 已发布 | 新增按模型思考强度（Thinking effort）级联弹出菜单与按模型持久化记忆 |
@@ -25,6 +26,14 @@
 | `v0.2.1` | 2026-12-12 | 已发布 | 修复桌面端命令工具弹出黑框窗口与 AI 输出文本无法选择复制的问题 |
 | `v0.2.0` | 2026-12-12 | 已发布 | Markdown 安全渲染、静态资源防缓存、多目录持久化会话、自动/手动标题、`.myagent` 统一与 Windows 安装包 |
 | `v0.1.0` | 2026-12-10 | 已发布 | 本地工作台闭环、思考流式分段摘要与原生桌面启动器 |
+
+---
+
+### v0.4.2（2026-12-12 · 已发布）
+
+修复多轮会话与连续工具调用场景下的 Prompt 缓存命中率掉零问题：
+- 会话级 `prompt_cache_key` 与 Magpie 粘性路由头：`AgentRunner` 将持久化会话标识 `myagent-<session_id>` 透传至 `OpenAICompatClient.stream()`，主对话请求稳定携带 `prompt_cache_key` 以及 Magpie/网关识别的粘性会话请求头（`session_id`、`x-session-id`、`x-session-affinity`、`x-conversation-id`），同时隔离摘要与标题等辅助请求，避免干扰主会话缓存槽位；对拒收 `prompt_cache_key` 或 `stream_options` 的严格上游自动回退重试。
+- 前缀字节级确定性与缓存命中观测：`ToolRegistry.definitions()` 缓存并按规范键序输出工具 JSON Schema，保持系统提示词、工具定义与历史消息前缀在同会话内严格只增不改；流式请求附加 `stream_options={"include_usage": True}` 并在后端日志记录 `prompt_tokens`、`cached_tokens` 与实时缓存命中率。
 
 ---
 

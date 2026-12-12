@@ -28,6 +28,8 @@ from app.model import (
     ModelReply,
     OpenAICompatClient,
     _build_auxiliary_kwargs,
+    _extract_usage_metrics,
+    build_session_cache_headers,
 )
 from app.schemas import TaskState
 from app.tasks import TaskManager
@@ -71,6 +73,9 @@ class _RecordedGatewayServer:
             },
         ]
         self.requests: list[dict[str, Any]] = []
+        self.request_headers: list[dict[str, str]] = []
+        self.reject_prompt_cache_key: bool = False
+        self.reject_stream_options: bool = False
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
@@ -91,6 +96,15 @@ class _RecordedGatewayServer:
                 length = int(self.headers.get("content-length", "0"))
                 body = json.loads(self.rfile.read(length) or b"{}")
                 owner.requests.append(body)
+                owner.request_headers.append(
+                    {k.lower(): v for k, v in self.headers.items()}
+                )
+                if owner.reject_prompt_cache_key and "prompt_cache_key" in body:
+                    self._send_error_json(400, "unknown field: prompt_cache_key")
+                    return
+                if owner.reject_stream_options and "stream_options" in body:
+                    self._send_error_json(400, "unknown field: stream_options")
+                    return
 
                 messages = body.get("messages") or []
                 system_text = "\n".join(
@@ -190,6 +204,12 @@ class _RecordedGatewayServer:
                     "created": 0,
                     "model": req_model,
                     "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                    "usage": {
+                        "prompt_tokens": 2000,
+                        "completion_tokens": 50,
+                        "total_tokens": 2050,
+                        "prompt_tokens_details": {"cached_tokens": 1800},
+                    },
                 }
                 self.wfile.write(
                     f"data: {json.dumps(done_chunk, ensure_ascii=False)}\n\n".encode("utf-8")
@@ -200,6 +220,17 @@ class _RecordedGatewayServer:
             def _send_json(self, payload: dict[str, Any]) -> None:
                 raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                 self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def _send_error_json(self, status: int, message: str) -> None:
+                raw = json.dumps(
+                    {"error": {"message": message, "type": "invalid_request_error"}},
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                self.send_response(status)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
@@ -704,6 +735,184 @@ class StreamingInterruptTests(unittest.IsolatedAsyncioTestCase):
             ]
             self.assertEqual(len(assistants), 1)
             self.assertIn("前半段已流式输出", assistants[0]["content"])
+
+
+class PromptCacheAffinityTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.gateway = _RecordedGatewayServer()
+        self.addr, self.port = self.gateway.start()
+        self.base_url = f"http://{self.addr}/v1"
+
+    def tearDown(self):
+        self.gateway.stop()
+
+    def test_session_cache_headers_and_usage_extraction(self):
+        self.assertEqual(build_session_cache_headers(""), {})
+        headers = build_session_cache_headers("myagent-abc123")
+        self.assertEqual(
+            headers,
+            {
+                "session_id": "myagent-abc123",
+                "x-session-id": "myagent-abc123",
+                "x-session-affinity": "myagent-abc123",
+                "x-conversation-id": "myagent-abc123",
+            },
+        )
+        openai_usage = _extract_usage_metrics(
+            {
+                "prompt_tokens": 2000,
+                "completion_tokens": 100,
+                "total_tokens": 2100,
+                "prompt_tokens_details": {"cached_tokens": 1600},
+            }
+        )
+        self.assertIsNotNone(openai_usage)
+        assert openai_usage is not None
+        self.assertEqual(openai_usage["cached_tokens"], 1600)
+        self.assertAlmostEqual(openai_usage["cache_hit_rate"], 0.8)
+
+        deepseek_usage = _extract_usage_metrics(
+            {
+                "prompt_tokens": 1000,
+                "completion_tokens": 50,
+                "prompt_cache_hit_tokens": 850,
+            }
+        )
+        self.assertIsNotNone(deepseek_usage)
+        assert deepseek_usage is not None
+        self.assertEqual(deepseek_usage["cached_tokens"], 850)
+        self.assertAlmostEqual(deepseek_usage["cache_hit_rate"], 0.85)
+
+    def test_tool_registry_definitions_are_cached_and_canonical(self):
+        registry = build_default_registry()
+        first = registry.definitions()
+        second = registry.definitions()
+        self.assertEqual(json.dumps(first, ensure_ascii=False), json.dumps(second, ensure_ascii=False))
+        # 修改返回副本不得污染内部缓存
+        first[0]["function"]["name"] = "mutated"
+        third = registry.definitions()
+        self.assertEqual(json.dumps(second, ensure_ascii=False), json.dumps(third, ensure_ascii=False))
+
+    async def test_multi_turn_session_sends_consistent_cache_key_and_headers_without_polluting_aux(self):
+        endpoint = EndpointConfig(
+            base_url=self.base_url,
+            api_key="magpie",
+            model="auto/step-5",
+            source="magpie",
+            owned_by="science",
+            reasoning=True,
+            reasoning_levels=("low", "medium", "high", "xhigh", "max"),
+        )
+        client = OpenAICompatClient(main_endpoint=endpoint, reasoning_effort="high")
+        registry = build_default_registry()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = TaskManager()
+            session_id_1 = manager.session.id
+            expected_key_1 = f"myagent-{session_id_1}"
+
+            # 同一会话连续两轮任务
+            for prompt in ("第一轮任务", "第二轮追问"):
+                task = manager.create_task(prompt, tmp)
+                runner = AgentRunner(
+                    task=task,
+                    session=manager.session,
+                    model=client,
+                    registry=registry,
+                )
+                await runner.run()
+                self.assertEqual(task.state, TaskState.COMPLETED)
+
+            # 切换新建会话，缓存键应随之变更
+            manager.reset_session()
+            session_id_2 = manager.session.id
+            expected_key_2 = f"myagent-{session_id_2}"
+            self.assertNotEqual(expected_key_1, expected_key_2)
+
+            task3 = manager.create_task("新会话首轮", tmp)
+            runner3 = AgentRunner(
+                task=task3,
+                session=manager.session,
+                model=client,
+                registry=registry,
+            )
+            await runner3.run()
+            self.assertEqual(task3.state, TaskState.COMPLETED)
+
+        main_pairs = [
+            (body, hdrs)
+            for body, hdrs in zip(self.gateway.requests, self.gateway.request_headers)
+            if body.get("stream") is True
+        ]
+        aux_pairs = [
+            (body, hdrs)
+            for body, hdrs in zip(self.gateway.requests, self.gateway.request_headers)
+            if body.get("stream") is not True
+        ]
+        self.assertEqual(len(main_pairs), 3)
+        self.assertGreaterEqual(len(aux_pairs), 1)
+
+        # 前两轮同会话：prompt_cache_key、粘性头、tools 与前缀 messages 必须严格一致
+        for body, hdrs in main_pairs[:2]:
+            self.assertEqual(body.get("prompt_cache_key"), expected_key_1)
+            self.assertEqual(hdrs.get("session_id"), expected_key_1)
+            self.assertEqual(hdrs.get("x-session-id"), expected_key_1)
+            self.assertEqual(hdrs.get("x-session-affinity"), expected_key_1)
+            self.assertEqual(hdrs.get("x-conversation-id"), expected_key_1)
+
+        self.assertEqual(
+            json.dumps(main_pairs[0][0]["tools"], ensure_ascii=False),
+            json.dumps(main_pairs[1][0]["tools"], ensure_ascii=False),
+        )
+        prefix_len = len(main_pairs[0][0]["messages"])
+        self.assertEqual(
+            json.dumps(main_pairs[0][0]["messages"], ensure_ascii=False),
+            json.dumps(main_pairs[1][0]["messages"][:prefix_len], ensure_ascii=False),
+        )
+
+        # 第三轮新会话使用新的缓存键
+        self.assertEqual(main_pairs[2][0].get("prompt_cache_key"), expected_key_2)
+        self.assertEqual(main_pairs[2][1].get("x-session-affinity"), expected_key_2)
+
+        # 摘要与标题辅助请求不携带主会话 prompt_cache_key 与粘性头
+        for body, hdrs in aux_pairs:
+            self.assertNotIn("prompt_cache_key", body)
+            self.assertNotIn("x-session-affinity", hdrs)
+
+    async def test_bad_request_on_prompt_cache_key_and_stream_options_falls_back_cleanly(self):
+        self.gateway.reject_prompt_cache_key = True
+        self.gateway.reject_stream_options = True
+        endpoint = EndpointConfig(
+            base_url=self.base_url,
+            api_key="test-key",
+            model="deepseek-flash",
+            source="direct",
+            owned_by="deepseek",
+            reasoning=True,
+            reasoning_levels=("none", "low", "high", "max"),
+        )
+        client = OpenAICompatClient(main_endpoint=endpoint, reasoning_effort="low")
+        reply = await client.stream(
+            [{"role": "user", "content": "测试兼容回退"}],
+            [],
+            cache_key="myagent-fallback-1",
+        )
+        self.assertIn("流式回复", reply.content or "")
+        self.assertIsNotNone(reply.usage)
+        assert reply.usage is not None
+        self.assertEqual(reply.usage["cached_tokens"], 1800)
+        # 经历 400(prompt_cache_key) -> 400(stream_options) -> 200 成功
+        self.assertEqual(len(self.gateway.requests), 3)
+        self.assertIn("prompt_cache_key", self.gateway.requests[0])
+        self.assertNotIn("prompt_cache_key", self.gateway.requests[1])
+        self.assertIn("stream_options", self.gateway.requests[1])
+        self.assertNotIn("prompt_cache_key", self.gateway.requests[2])
+        self.assertNotIn("stream_options", self.gateway.requests[2])
+        # 回退重试依然保留会话粘性请求头
+        self.assertEqual(
+            self.gateway.request_headers[2].get("x-session-affinity"),
+            "myagent-fallback-1",
+        )
 
 
 if __name__ == "__main__":

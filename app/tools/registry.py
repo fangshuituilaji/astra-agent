@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import time
@@ -33,9 +34,19 @@ class ToolSpec:
         return self.args_model.model_json_schema()
 
 
+def _canonicalize_json(value: Any) -> Any:
+    """递归按字典键排序，保证工具 JSON Schema 在多轮请求中字节级稳定。"""
+    if isinstance(value, dict):
+        return {k: _canonicalize_json(value[k]) for k in sorted(value)}
+    if isinstance(value, list):
+        return [_canonicalize_json(item) for item in value]
+    return value
+
+
 class ToolRegistry:
     def __init__(self, specs: Iterable[ToolSpec] = ()) -> None:
         self._specs: dict[str, ToolSpec] = {}
+        self._cached_definitions: list[dict[str, Any]] | None = None
         for spec in specs:
             self.register(spec)
 
@@ -43,6 +54,7 @@ class ToolRegistry:
         if spec.name in self._specs:
             raise ValueError(f"工具已注册：{spec.name}")
         self._specs[spec.name] = spec
+        self._cached_definitions = None
 
     @property
     def names(self) -> list[str]:
@@ -52,18 +64,20 @@ class ToolRegistry:
         return self._specs.get(name)
 
     def definitions(self) -> list[dict[str, Any]]:
-        """转换为 OpenAI 兼容的 tools 参数。"""
-        return [
-            {
-                "type": "function",
-                "function": {
-                    "name": spec.name,
-                    "description": spec.description,
-                    "parameters": spec.parameters,
-                },
-            }
-            for spec in self._specs.values()
-        ]
+        """转换为 OpenAI 兼容的 tools 参数（缓存并固定键序以稳定前缀缓存）。"""
+        if self._cached_definitions is None:
+            self._cached_definitions = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": spec.name,
+                        "description": spec.description,
+                        "parameters": _canonicalize_json(spec.parameters),
+                    },
+                }
+                for spec in self._specs.values()
+            ]
+        return copy.deepcopy(self._cached_definitions)
 
     def describe(self) -> list[dict[str, str]]:
         return [

@@ -89,6 +89,56 @@ class ModelReply:
     content: str | None = None
     reasoning_content: str | None = None
     tool_calls: list[ToolCallRequest] = field(default_factory=list)
+    usage: dict[str, Any] | None = None
+
+
+def build_session_cache_headers(cache_key: str | None) -> dict[str, str]:
+    """构造 Magpie 及 OpenAI 兼容网关识别的会话粘性请求头。"""
+    cleaned = (cache_key or "").strip()
+    if not cleaned:
+        return {}
+    return {
+        "session_id": cleaned,
+        "x-session-id": cleaned,
+        "x-session-affinity": cleaned,
+        "x-conversation-id": cleaned,
+    }
+
+
+def _extract_usage_metrics(usage_obj: Any) -> dict[str, Any] | None:
+    """从流式 usage 对象提取输入/输出/缓存命中统计（兼容 OpenAI 与 DeepSeek 字段）。"""
+    if usage_obj is None:
+        return None
+
+    def _get(obj: Any, key: str) -> Any:
+        if obj is None:
+            return None
+        if isinstance(obj, dict):
+            return obj.get(key)
+        return getattr(obj, key, None)
+
+    prompt_tokens = _get(usage_obj, "prompt_tokens")
+    completion_tokens = _get(usage_obj, "completion_tokens")
+    total_tokens = _get(usage_obj, "total_tokens")
+    details = _get(usage_obj, "prompt_tokens_details")
+    cached_tokens = _get(details, "cached_tokens")
+    if cached_tokens is None:
+        cached_tokens = _get(usage_obj, "prompt_cache_hit_tokens")
+    if prompt_tokens is None and completion_tokens is None and cached_tokens is None:
+        return None
+
+    prompt_int = int(prompt_tokens or 0)
+    cached_int = int(cached_tokens or 0)
+    completion_int = int(completion_tokens or 0)
+    total_int = int(total_tokens or (prompt_int + completion_int))
+    hit_rate = round(cached_int / prompt_int, 4) if prompt_int > 0 else 0.0
+    return {
+        "prompt_tokens": prompt_int,
+        "completion_tokens": completion_int,
+        "total_tokens": total_int,
+        "cached_tokens": cached_int,
+        "cache_hit_rate": hit_rate,
+    }
 
 
 class ModelError(Exception):
@@ -106,6 +156,8 @@ class ModelClient(Protocol):
         tools: list[dict[str, Any]],
         on_reasoning_delta: ReasoningCallback | None = None,
         on_content_delta: ContentCallback | None = None,
+        *,
+        cache_key: str | None = None,
     ) -> ModelReply: ...
 
     async def summarize(self, text: str, max_chars: int) -> str: ...
@@ -226,13 +278,20 @@ class OpenAICompatClient:
         tools: list[dict[str, Any]],
         on_reasoning_delta: ReasoningCallback | None = None,
         on_content_delta: ContentCallback | None = None,
+        *,
+        cache_key: str | None = None,
     ) -> ModelReply:
         endpoint = self._main_endpoint
+        cleaned_cache_key = (cache_key or "").strip() or None
         kwargs: dict[str, Any] = {
             "model": endpoint.model,
             "messages": messages,
             "stream": True,
+            "stream_options": {"include_usage": True},
         }
+        if cleaned_cache_key:
+            kwargs["prompt_cache_key"] = cleaned_cache_key
+            kwargs["extra_headers"] = build_session_cache_headers(cleaned_cache_key)
         if endpoint.source == "direct":
             effort = (self._reasoning_effort or "high").strip().lower()
             kwargs["reasoning_effort"] = effort
@@ -252,15 +311,19 @@ class OpenAICompatClient:
             kwargs["tool_choice"] = "auto"
 
         try:
-            stream = await self._client.chat.completions.create(**kwargs)
+            stream = await self._open_stream_with_fallback(kwargs)
         except Exception as exc:  # noqa: BLE001 - 模型边界必须兜底
             raise self._translate_error(exc, endpoint.source) from exc
 
         reasoning_parts: list[str] = []
         content_parts: list[str] = []
         tool_calls: dict[int, dict[str, str]] = {}
+        usage_metrics: dict[str, Any] | None = None
         try:
             async for chunk in stream:
+                chunk_usage = _extract_usage_metrics(getattr(chunk, "usage", None))
+                if chunk_usage is not None:
+                    usage_metrics = chunk_usage
                 if not chunk.choices:
                     continue
                 delta = chunk.choices[0].delta
@@ -296,6 +359,16 @@ class OpenAICompatClient:
             except Exception:  # noqa: BLE001 - 关闭失败不覆盖原始结果
                 logger.debug("关闭模型流失败", exc_info=True)
 
+        if usage_metrics is not None:
+            logger.info(
+                "模型响应完成 model=%s prompt=%s cached=%s hit=%.1f%% completion=%s",
+                endpoint.model,
+                usage_metrics["prompt_tokens"],
+                usage_metrics["cached_tokens"],
+                usage_metrics["cache_hit_rate"] * 100.0,
+                usage_metrics["completion_tokens"],
+            )
+
         calls = [
             ToolCallRequest(
                 id=item["id"] or f"call_{index}",
@@ -313,7 +386,28 @@ class OpenAICompatClient:
             content=content,
             reasoning_content=reasoning,
             tool_calls=calls,
+            usage=usage_metrics,
         )
+
+    async def _open_stream_with_fallback(self, kwargs: dict[str, Any]) -> Any:
+        """发起流式请求；若严格上游拒收 prompt_cache_key 或 stream_options 则自动剥离重试。"""
+        attempt = dict(kwargs)
+        try:
+            return await self._client.chat.completions.create(**attempt)
+        except BadRequestError:
+            if "prompt_cache_key" in attempt:
+                attempt = {k: v for k, v in attempt.items() if k != "prompt_cache_key"}
+                try:
+                    return await self._client.chat.completions.create(**attempt)
+                except BadRequestError:
+                    if "stream_options" not in attempt:
+                        raise
+                    attempt = {k: v for k, v in attempt.items() if k != "stream_options"}
+                    return await self._client.chat.completions.create(**attempt)
+            if "stream_options" in attempt:
+                attempt = {k: v for k, v in attempt.items() if k != "stream_options"}
+                return await self._client.chat.completions.create(**attempt)
+            raise
 
     async def _create_auxiliary_completion(
         self,

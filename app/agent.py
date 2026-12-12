@@ -74,16 +74,20 @@ class AgentRunner:
         self._finished = False
 
     @staticmethod
-    def _supports_content_delta(stream_fn: Any) -> bool:
+    def _supports_stream_param(stream_fn: Any, param_name: str) -> bool:
         try:
             params = inspect.signature(stream_fn).parameters
         except (TypeError, ValueError):
             return False
-        if "on_content_delta" in params:
+        if param_name in params:
             return True
         return any(
             param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()
         )
+
+    @classmethod
+    def _supports_content_delta(cls, stream_fn: Any) -> bool:
+        return cls._supports_stream_param(stream_fn, "on_content_delta")
 
     async def run(self) -> None:
         task = self.task
@@ -127,18 +131,23 @@ class AgentRunner:
                         {"message_id": stream_message_id, "delta": delta},
                     )
 
+                stream_kwargs: dict[str, Any] = {}
+                if self._supports_stream_param(self.model.stream, "cache_key"):
+                    stream_kwargs["cache_key"] = f"myagent-{self.session.id}"
                 if self._supports_content_delta(self.model.stream):
                     stream_coro = self.model.stream(
                         self._chat_messages(),
                         self.registry.definitions(),
                         tracker.on_reasoning_delta,
                         on_content_delta,
+                        **stream_kwargs,
                     )
                 else:
                     stream_coro = self.model.stream(
                         self._chat_messages(),
                         self.registry.definitions(),
                         tracker.on_reasoning_delta,
+                        **stream_kwargs,
                     )
                 reply = await self._await_or_stop(stream_coro)
                 await tracker.finish()
