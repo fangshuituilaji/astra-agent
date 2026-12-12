@@ -507,7 +507,11 @@ def launch_installed_app(target_dir: Path) -> None:
     subprocess.Popen([str(exe)], cwd=str(target_dir), close_fds=True)
 
 
-def run_install_gui(initial_dir: Path | None = None) -> int:
+def run_install_gui(
+    initial_dir: Path | None = None,
+    *,
+    auto_close_ms: int | None = None,
+) -> int:
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
 
@@ -523,7 +527,6 @@ def run_install_gui(initial_dir: Path | None = None) -> int:
 
     root = tk.Tk()
     root.title(f"{APP_NAME} v{APP_VERSION} {'更新安装程序' if is_upgrade else '安装程序'}")
-    root.geometry("540x390")
     root.resizable(False, False)
     root.configure(bg="#f5f6f8")
     icon_file = default_icon_path()
@@ -532,11 +535,6 @@ def run_install_gui(initial_dir: Path | None = None) -> int:
             root.iconbitmap(str(icon_file))
         except Exception:  # noqa: BLE001
             pass
-
-    # 居中窗口
-    root.update_idletasks()
-    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-    root.geometry(f"540x390+{(sw - 540) // 2}+{(sh - 390) // 2}")
 
     header = tk.Frame(root, bg="#ffffff", padx=24, pady=18)
     header.pack(fill="x")
@@ -565,7 +563,7 @@ def run_install_gui(initial_dir: Path | None = None) -> int:
         fg="#667085",
         font=("Microsoft YaHei UI", 9),
         anchor="w",
-        wraplength=490,
+        wraplength=500,
         justify="left",
     ).pack(fill="x", pady=(4, 0))
 
@@ -610,7 +608,7 @@ def run_install_gui(initial_dir: Path | None = None) -> int:
         text=f"配置与会话保存路径：{user_home}",
         bg="#f5f6f8",
         fg="#6b7280",
-        font=("Microsoft YaHei UI", 8.5),
+        font=("Microsoft YaHei UI", 9),
         anchor="w",
     ).pack(fill="x", pady=(10, 8))
 
@@ -700,23 +698,38 @@ def run_install_gui(initial_dir: Path | None = None) -> int:
         threading.Thread(target=worker, daemon=True).start()
 
     install_btn.configure(command=on_install)
+
+    # 根据所有控件在高 DPI 下实际所需高度自适应尺寸并居中，防止底部按钮被裁切。
+    root.update_idletasks()
+    win_w = max(560, root.winfo_reqwidth() + 16)
+    win_h = max(430, root.winfo_reqheight() + 16)
+    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+    root.geometry(f"{win_w}x{win_h}+{max(0, (sw - win_w) // 2)}+{max(0, (sh - win_h) // 2)}")
+    if auto_close_ms is not None:
+        root.after(auto_close_ms, root.destroy)
     root.mainloop()
     return 0
 
 
-def run_uninstall_gui(target_dir: Path) -> int:
+def run_uninstall_gui(
+    target_dir: Path,
+    *,
+    auto_close_ms: int | None = None,
+) -> int:
     import tkinter as tk
     from tkinter import messagebox, ttk
 
     user_home = default_user_home()
     root = tk.Tk()
     root.title(f"卸载 {APP_NAME}")
-    root.geometry("480x270")
     root.resizable(False, False)
     root.configure(bg="#f5f6f8")
-    root.update_idletasks()
-    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-    root.geometry(f"480x270+{(sw - 480) // 2}+{(sh - 270) // 2}")
+    icon_file = default_icon_path()
+    if icon_file and os.name == "nt":
+        try:
+            root.iconbitmap(str(icon_file))
+        except Exception:  # noqa: BLE001
+            pass
 
     body = tk.Frame(root, bg="#f5f6f8", padx=24, pady=20)
     body.pack(fill="both", expand=True)
@@ -759,6 +772,7 @@ def run_uninstall_gui(target_dir: Path) -> int:
 
     footer = tk.Frame(root, bg="#ffffff", padx=24, pady=12)
     footer.pack(fill="x", side="bottom")
+    tk.Frame(root, height=1, bg="#e7e9ee").pack(fill="x", side="bottom")
     cancel_btn = ttk.Button(footer, text="取消", command=root.destroy)
     cancel_btn.pack(side="right")
     action_btn = ttk.Button(footer, text="开始卸载")
@@ -802,6 +816,14 @@ def run_uninstall_gui(target_dir: Path) -> int:
         threading.Thread(target=worker, daemon=True).start()
 
     action_btn.configure(command=on_uninstall)
+
+    root.update_idletasks()
+    win_w = max(500, root.winfo_reqwidth() + 16)
+    win_h = max(290, root.winfo_reqheight() + 16)
+    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+    root.geometry(f"{win_w}x{win_h}+{max(0, (sw - win_w) // 2)}+{max(0, (sh - win_h) // 2)}")
+    if auto_close_ms is not None:
+        root.after(auto_close_ms, root.destroy)
     root.mainloop()
     return 0
 

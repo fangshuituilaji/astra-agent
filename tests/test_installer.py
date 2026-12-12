@@ -15,6 +15,8 @@ from tools.installer_app import (
     ensure_user_home_initialized,
     install_application,
     read_install_registry,
+    run_install_gui,
+    run_uninstall_gui,
     uninstall_application,
 )
 
@@ -162,6 +164,13 @@ class InstallerTests(unittest.TestCase):
         ensure_user_home_initialized(home, migrate_legacy=True, legacy_dir=legacy)
         migrated = json.loads((home / "config.json").read_text(encoding="utf-8"))
         self.assertEqual(migrated["workspace"], "C:/LegacyDir")
+
+    def test_install_and_uninstall_gui_render_without_tcl_errors(self):
+        # 真实实例化 tkinter 安装与卸载向导并自动关闭，拦截字号/属性等 TclError。
+        install_rc = run_install_gui(initial_dir=self.root / "gui_target", auto_close_ms=80)
+        self.assertEqual(install_rc, 0)
+        uninstall_rc = run_uninstall_gui(target_dir=self.root / "gui_target", auto_close_ms=80)
+        self.assertEqual(uninstall_rc, 0)
 
 
 if __name__ == "__main__":
