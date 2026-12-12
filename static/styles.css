@@ -558,7 +558,7 @@ button { cursor: pointer; }
 .meta { display: flex; gap: 9px; align-items: center; margin: 3px 0 8px; font-size: 12px; }
 .meta strong { font-weight: 650; }
 .meta time { color: #a4a9b2; font-size: 11px; }
-.text { color: #444b57; white-space: pre-wrap; overflow-wrap: anywhere; }
+.text { color: #444b57; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .text p { margin: 0 0 8px; }
 
 /* ---------- 模型输出 Markdown 排版 ---------- */
@@ -803,6 +803,8 @@ button { cursor: pointer; }
   overflow-wrap: anywhere;
   max-height: 240px;
   overflow: auto;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .tool-body.error { color: #a84c4c; background: #fffafa; }
@@ -871,6 +873,8 @@ button { cursor: pointer; }
   overflow-wrap: anywhere;
   max-height: 240px;
   overflow: auto;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .typing { display: inline-flex; gap: 4px; padding: 8px 0; }

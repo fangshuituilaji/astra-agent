@@ -264,6 +264,7 @@ class DesktopMainTests(unittest.TestCase):
         self.assertEqual(fake.window_kwargs["width"], 1536)
         self.assertEqual(fake.window_kwargs["height"], 825)
         self.assertEqual(fake.window_kwargs["min_size"], (1024, 640))
+        self.assertTrue(fake.window_kwargs["text_select"])
         self.assertEqual(fake.start_kwargs["gui"], "edgechromium")
         self.assertFalse(fake.start_kwargs["private_mode"])
         self.assertEqual(fake.http_status, 200)

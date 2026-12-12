@@ -198,6 +198,56 @@ class CommandToolTests(ToolTestCase):
         self.assertFalse(result.ok)
         self.assertEqual(result.error.code, "invalid_arguments")
 
+    @unittest.skipUnless(os.name == "nt", "仅在 Windows 验证 CREATE_NO_WINDOW")
+    def test_windows_command_and_taskkill_hide_console_window(self):
+        import subprocess
+        from unittest import mock
+
+        from app.tools.commands import terminate_process
+
+        recorded_kwargs: list[dict] = []
+        real_exec = asyncio.create_subprocess_exec
+
+        async def spy_exec(*args, **kwargs):
+            recorded_kwargs.append(dict(kwargs))
+            return await real_exec(*args, **kwargs)
+
+        with mock.patch("app.tools.commands.asyncio.create_subprocess_exec", side_effect=spy_exec):
+            result = self.execute("run_command", {"command": "echo silent"})
+            self.assertTrue(result.ok)
+            self.assertEqual(len(recorded_kwargs), 1)
+            self.assertEqual(
+                recorded_kwargs[0].get("creationflags"),
+                subprocess.CREATE_NO_WINDOW,
+            )
+
+        # 同时验证 terminate_process 调用 taskkill 时同样传递 CREATE_NO_WINDOW
+        kill_kwargs: list[dict] = []
+
+        class DummyKiller:
+            async def wait(self):
+                return 0
+
+        class DummyTarget:
+            pid = 999999
+            returncode = None
+
+            async def wait(self):
+                self.returncode = 0
+                return 0
+
+        async def fake_kill_exec(*args, **kwargs):
+            kill_kwargs.append(dict(kwargs))
+            return DummyKiller()
+
+        with mock.patch("app.tools.commands.asyncio.create_subprocess_exec", side_effect=fake_kill_exec):
+            asyncio.run(terminate_process(DummyTarget()))
+        self.assertEqual(len(kill_kwargs), 1)
+        self.assertEqual(
+            kill_kwargs[0].get("creationflags"),
+            subprocess.CREATE_NO_WINDOW,
+        )
+
 
 class StreamReaderTests(unittest.IsolatedAsyncioTestCase):
     async def test_read_stream_keeps_prefix_and_marks_truncation(self):

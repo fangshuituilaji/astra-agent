@@ -336,6 +336,7 @@ def main(
             height=height,
             min_size=(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT),
             background_color=WINDOW_BACKGROUND,
+            text_select=True,
             js_api=bridge,
         )
         holder["window"] = window

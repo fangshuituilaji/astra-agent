@@ -103,6 +103,9 @@ class MarkdownStaticIntegrationTests(unittest.TestCase):
             self.assertEqual(css_resp.headers.get("cache-control"), "no-store")
             self.assertIn(".text.markdown", css_resp.text)
             self.assertIn(".md-table-wrap", css_resp.text)
+            self.assertRegex(css_resp.text, r"\.text\s*\{[^}]*user-select:\s*text")
+            self.assertRegex(css_resp.text, r"\.tool-body\s*\{[^}]*user-select:\s*text")
+            self.assertRegex(css_resp.text, r"\.thinking-body\s*\{[^}]*user-select:\s*text")
 
 
 @unittest.skipUnless(NODE_BIN, "未检测到 node，跳过 JS 渲染单元测试")

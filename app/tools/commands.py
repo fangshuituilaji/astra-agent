@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import subprocess
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -16,6 +18,15 @@ from app.tools.registry import ToolSpec
 MAX_COMMAND_OUTPUT_BYTES = 64 * 1024
 DEFAULT_TIMEOUT_SECONDS = 60.0
 MAX_TIMEOUT_SECONDS = 600.0
+
+
+def _windows_no_window_kwargs() -> dict[str, Any]:
+    """Windows 下隐藏控制台窗口，避免无控制台桌面版执行命令时弹出黑框。"""
+    if os.name == "nt":
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if flags:
+            return {"creationflags": flags}
+    return {}
 
 
 class RunCommandArgs(BaseModel):
@@ -78,6 +89,7 @@ async def terminate_process(process: asyncio.subprocess.Process) -> None:
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
+                **_windows_no_window_kwargs(),
             )
             try:
                 await asyncio.wait_for(killer.wait(), timeout=5)
@@ -121,6 +133,7 @@ async def run_command(params: RunCommandArgs, ctx: ToolContext) -> dict:
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            **_windows_no_window_kwargs(),
         )
     except OSError as exc:
         raise ToolError(

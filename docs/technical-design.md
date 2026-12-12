@@ -1,6 +1,6 @@
 # MyAgent 技术文档
 
-> 当前基线版本：`v0.2.0`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
+> 当前基线版本：`v0.2.1`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
 >
 > 写作约定：本文件是 MyAgent 的唯一详尽技术参考，完整记录系统架构、数据格式、协议约定、安全边界与构建机制。已落地实现的内容使用正常字重；后续版本新增或计划变更的技术设计使用**粗体**标注，并与版本控制文档中的对应版本条目相呼应；版本发布后转为正常字重。
 
@@ -75,7 +75,7 @@ FastAPI（app/main.py）
 ```text
 myagent/
 ├─ app/
-│  ├─ __init__.py             # 版本号 __version__（当前 0.2.0）
+│  ├─ __init__.py             # 版本号 __version__（当前 0.2.1）
 │  ├─ main.py                 # FastAPI 入口、防缓存静态服务、HTTP API 与 SSE
 │  ├─ config.py               # 环境变量、~/.myagent 路径分层与旧配置迁移
 │  ├─ desktop.py              # 桌面启动器、后台 Uvicorn 服务与 pywebview 原生窗口
@@ -257,7 +257,7 @@ pending → running → completed
 ```
 
 - 停止操作幂等；终态不可逆。
-- 命令在 Windows 通过 `cmd.exe /c`、POSIX 通过 `/bin/sh -c` 启动异步子进程；超时或手动停止时在 Windows 通过 `taskkill /F /T /PID` 终止整个进程树，防止子进程孤儿残留。
+- 命令在 Windows 通过 `cmd.exe /d /s /c`、POSIX 通过 `/bin/sh -c` 启动异步子进程；Windows 平台在启动命令及调用 `taskkill /F /T /PID` 终止进程树时统一传递 `creationflags=subprocess.CREATE_NO_WINDOW`，确保无控制台桌面版后台静默执行不弹出黑框窗口。
 
 ## 9. HTTP API 与 SSE 约定
 
@@ -372,7 +372,7 @@ pending → running → completed
 
 ### 13.1 桌面窗口与服务生命周期（`app/desktop.py`）
 
-- 窗口后端固定为 `pywebview` 的 `edgechromium`（WebView2），无浏览器地址栏、标签页或控制台。
+- 窗口后端固定为 `pywebview` 的 `edgechromium`（WebView2），无浏览器地址栏、标签页或控制台；创建窗口时显式传入 `text_select=True`（覆盖 pywebview 默认禁用选择的策略），配合前端 `.text` / `.tool-body` / `.thinking-body` 的 `user-select: text`，确保 AI 输出与执行内容均可自由选中复制。
 - 窗口标题 `MyAgent`，默认尺寸取主屏可用区域约 80%（最小 1024×640），背景色 `#f5f6f8`，带 `assets/icon.ico` 图标。
 - 在导入 `app.main` 前先配置落盘日志写入 `%USERPROFILE%\.myagent\logs\myagent.log`，Uvicorn 传 `log_config=None` 复用根日志器，避免 `console=False` 下 `stderr` 报错。
 - `pick_port` 优先尝试 `MYAGENT_PORT`，占用时自动分配空闲端口；后台线程运行 `uvicorn.Server` 并轮询 `GET /api/state` 返回 200 后才打开窗口；关闭窗口后 `Server.should_exit = True` 并等待后台线程退出。
