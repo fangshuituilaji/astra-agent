@@ -169,6 +169,7 @@ class ApiTestCase(unittest.TestCase):
                 'id="crumbTitleInput"',
                 'id="subagentsList"',
                 'id="subagentModal"',
+                'id="brain"',
             ):
                 self.assertIn(element_id, html)
             # 右上角应为空且左下角仅保留「内置工具与环境」
@@ -189,6 +190,7 @@ class ApiTestCase(unittest.TestCase):
                 ".step-dot",
                 ".tool-badge",
                 ".thinking-badge",
+                ".thinking-badge-icon",
                 ".step-spin",
                 ".step-ring",
                 "@keyframes sparkPulse",
@@ -205,7 +207,7 @@ class ApiTestCase(unittest.TestCase):
             for hook in ("setActiveView", "setSidebarCollapsed", "setToolsModalOpen", "syncHeroMode", "editCurrentSessionTitle"):
                 self.assertIn(hook, js)
             self.assertRegex(js, r"function addToolCard[\s\S]*tool-main[\s\S]*tool-badge")
-            self.assertRegex(js, r"function addThinkingCard[\s\S]*thinking-badge[^>]*>THINKING<")
+            self.assertRegex(js, r'function addThinkingCard[\s\S]*thinking-badge[\s\S]*icon\("brain"\)[\s\S]*THINKING')
             self.assertNotRegex(js, r"function addThinkingCard[\s\S]*?step-dot[\s\S]*?function appendThinkingDelta")
             # 确认 HTML 中不存在重复 id（如 SVG symbol 与按钮 id 冲突导致点击失效）
             ids = re.findall(r'\bid="([^"]+)"', html)

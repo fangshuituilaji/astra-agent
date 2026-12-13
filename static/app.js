@@ -1428,7 +1428,7 @@
       <div class="thinking-head">
         <span class="thinking-icon">${icon("spark")}</span>
         <div class="thinking-main">
-          <span class="thinking-badge thinking-title">THINKING</span>
+          <span class="thinking-badge thinking-title"><span class="thinking-badge-icon">${icon("brain")}</span><span>THINKING</span></span>
           <span class="thinking-text">思考中…</span>
           <span class="thinking-caret" hidden>${icon("chevronRight")}</span>
         </div>
