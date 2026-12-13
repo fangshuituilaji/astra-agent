@@ -910,7 +910,6 @@
     bodyBuilder(content);
     wrapper.append(avatar, content);
     messagesEl.appendChild(wrapper);
-    syncStepConnectors();
     scrollBottom(wasNearBottom);
     return wrapper;
   }
@@ -1129,17 +1128,6 @@
     return "";
   }
 
-  function syncStepConnectors() {
-    if (!messagesEl) return;
-    const children = Array.from(messagesEl.children);
-    children.forEach((el, idx) => {
-      if (!el.classList.contains("step-row")) return;
-      const next = children[idx + 1];
-      const hasNextStep = Boolean(next && next.classList.contains("step-row"));
-      el.classList.toggle("has-next-step", hasNextStep);
-    });
-  }
-
   function applyStepStatus(wrapper, status, animateFlip = false) {
     wrapper.classList.remove("status-running", "status-success", "status-error", "status-stopped", "status-flip");
     wrapper.classList.add(`status-${status || "running"}`);
@@ -1262,17 +1250,28 @@
     const iconName = toolIconName(call.name);
     wrapper.innerHTML = `
       <div class="tool-head">
-        <span class="step-dot"><i></i></span>
-        <span class="tool-icon">${icon(iconName)}</span>
-        <span class="tool-name"></span>
-        <span class="tool-path"></span>
-        <span class="tool-caret">${icon("chevronRight")}</span>
+        <span class="step-dot" aria-hidden="true">
+          <svg class="step-spin" viewBox="0 0 16 16">
+            <circle cx="8" cy="8" r="5.5" fill="none" stroke="rgba(217, 119, 6, 0.18)" stroke-width="2.1"/>
+            <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-dasharray="23 12"/>
+          </svg>
+          <i class="step-ring"></i>
+        </span>
+        <div class="tool-main">
+          <span class="tool-badge">
+            <span class="tool-icon">${icon(iconName)}</span>
+            <span class="tool-name"></span>
+          </span>
+          <span class="tool-path"></span>
+          <span class="tool-caret">${icon("chevronRight")}</span>
+        </div>
       </div>
       <div class="tool-meta"></div>
       <div class="step-body-wrap"><div class="step-body-inner"><div class="tool-body" hidden></div></div></div>`;
     wrapper.querySelector(".tool-name").textContent = call.name || "tool";
     wrapper.querySelector(".tool-path").textContent = toolSummary(call.name, call.arguments);
     const head = wrapper.querySelector(".tool-head");
+    const main = wrapper.querySelector(".tool-main");
     if (call.name === "run_subagent") {
       const jumpBtn = document.createElement("button");
       jumpBtn.type = "button";
@@ -1284,7 +1283,7 @@
         setActiveView("tasks");
         if (sid) openSubagentModal(sid);
       });
-      head.insertBefore(jumpBtn, head.querySelector(".tool-caret"));
+      main.insertBefore(jumpBtn, main.querySelector(".tool-caret"));
     }
     head.addEventListener("click", () => {
       const body = wrapper.querySelector(".tool-body");
@@ -1294,7 +1293,6 @@
       wrapper.classList.toggle("open", willOpen);
     });
     messagesEl.appendChild(wrapper);
-    syncStepConnectors();
     toolCards.set(key, wrapper);
     scrollBottom(wasNearBottom);
     if (call.status && call.status !== "running") {
@@ -1428,11 +1426,12 @@
     wrapper.dataset.thinkingId = id;
     wrapper.innerHTML = `
       <div class="thinking-head">
-        <span class="step-dot"><i></i></span>
         <span class="thinking-icon">${icon("spark")}</span>
-        <span class="thinking-title">思考</span>
-        <span class="thinking-text">思考中…</span>
-        <span class="thinking-caret" hidden>${icon("chevronRight")}</span>
+        <div class="thinking-main">
+          <span class="thinking-badge thinking-title">THINKING</span>
+          <span class="thinking-text">思考中…</span>
+          <span class="thinking-caret" hidden>${icon("chevronRight")}</span>
+        </div>
       </div>
       <div class="step-body-wrap"><div class="step-body-inner"><div class="thinking-body" hidden></div></div></div>`;
     wrapper._summaries = new Map();
@@ -1446,7 +1445,6 @@
       wrapper.classList.toggle("open", willOpen);
     });
     messagesEl.appendChild(wrapper);
-    syncStepConnectors();
     thinkingCards.set(id, wrapper);
     scrollBottom(wasNearBottom);
     return wrapper;

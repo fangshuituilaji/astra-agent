@@ -180,10 +180,33 @@ class ApiTestCase(unittest.TestCase):
                 'id="settingsPopover"',
             ):
                 self.assertNotIn(removed_id, html)
-            for selector in (".hero-mode", ".view-switch", ".tools-modal", ".tasks-view", ".step-row", ".step-dot"):
+            for selector in (
+                ".hero-mode",
+                ".view-switch",
+                ".tools-modal",
+                ".tasks-view",
+                ".step-row",
+                ".step-dot",
+                ".tool-badge",
+                ".thinking-badge",
+                ".step-spin",
+                ".step-ring",
+                "@keyframes sparkPulse",
+            ):
                 self.assertIn(selector, css)
+            self.assertNotIn(".has-next-step::before", css)
+            self.assertRegex(css, r"\.message\.user\s+\.text\s*\{[^}]*font-size:\s*16px")
+            self.assertRegex(css, r"\.text\s*\{[^}]*font-size:\s*16px")
+            self.assertRegex(css, r"\.composer\s+textarea\s*\{[^}]*font-size:\s*16px")
+            self.assertRegex(css, r"\.tool-name\s*\{[^}]*font-size:\s*15px")
+            self.assertRegex(css, r"\.tool-path\s*\{[^}]*font-size:\s*15px")
+            self.assertRegex(css, r"\.thinking-badge\s*\{[^}]*font-size:\s*15px")
+            self.assertRegex(css, r"\.thinking-text\s*\{[^}]*font-size:\s*15px")
             for hook in ("setActiveView", "setSidebarCollapsed", "setToolsModalOpen", "syncHeroMode", "editCurrentSessionTitle"):
                 self.assertIn(hook, js)
+            self.assertRegex(js, r"function addToolCard[\s\S]*tool-main[\s\S]*tool-badge")
+            self.assertRegex(js, r"function addThinkingCard[\s\S]*thinking-badge[^>]*>THINKING<")
+            self.assertNotRegex(js, r"function addThinkingCard[\s\S]*?step-dot[\s\S]*?function appendThinkingDelta")
             # 确认 HTML 中不存在重复 id（如 SVG symbol 与按钮 id 冲突导致点击失效）
             ids = re.findall(r'\bid="([^"]+)"', html)
             self.assertEqual(len(ids), len(set(ids)), f"发现重复 HTML id: {[i for i in ids if ids.count(i) > 1]}")
