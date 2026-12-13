@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import tempfile
 import time
@@ -592,6 +593,92 @@ class SubAgentApiReadOnlyTests(unittest.TestCase):
             self.assertEqual(client.delete(f"/api/subagents/{sub_id}").status_code, 405)
             self.assertEqual(client.post(f"/api/subagents/{sub_id}/stop").status_code, 404)
             self.assertEqual(client.get("/api/subagents/sub_not_exists").status_code, 404)
+
+    def test_subagent_five_minute_ttl_eviction_and_detail_retention(self) -> None:
+        now = datetime.now(timezone.utc)
+        old_ts = (now - timedelta(seconds=360)).isoformat(timespec="milliseconds")
+        fresh_ts = (now - timedelta(seconds=120)).isoformat(timespec="milliseconds")
+
+        store = SessionStore(Path(self.temp_dir.name) / "ttl_sessions")
+        manager = TaskManager(store=store)
+        session = manager.session
+        session.workspace = str(self.workspace)
+        session.subagents = [
+            {
+                "subagent_id": "sub_expired_1",
+                "parent_task_id": "t1",
+                "session_id": session.id,
+                "tool_call_id": "call_exp",
+                "name": "已超时子Agent",
+                "prompt": "old task",
+                "workspace": str(self.workspace),
+                "model": "kimi/k3.1-pro",
+                "model_display": "Kimi K3.1 Pro",
+                "status": "completed",
+                "created_at": old_ts,
+                "finished_at": old_ts,
+                "result": "old result",
+                "transcript": [],
+            },
+            {
+                "subagent_id": "sub_fresh_1",
+                "parent_task_id": "t1",
+                "session_id": session.id,
+                "tool_call_id": "call_fresh",
+                "name": "近期子Agent",
+                "prompt": "fresh task",
+                "workspace": str(self.workspace),
+                "model": "kimi/k3.1-pro",
+                "model_display": "Kimi K3.1 Pro",
+                "status": "completed",
+                "created_at": fresh_ts,
+                "finished_at": fresh_ts,
+                "result": "fresh result",
+                "transcript": [],
+            },
+            {
+                "subagent_id": "sub_running_1",
+                "parent_task_id": "t1",
+                "session_id": session.id,
+                "tool_call_id": "call_run",
+                "name": "运行中子Agent",
+                "prompt": "running task",
+                "workspace": str(self.workspace),
+                "model": "kimi/k3.1-pro",
+                "model_display": "Kimi K3.1 Pro",
+                "status": "running",
+                "created_at": old_ts,
+                "transcript": [],
+            },
+        ]
+        sub_mgr = SubAgentManager()
+        filtered = sub_mgr.list_for_session(session, now_ts=now.timestamp())
+        self.assertEqual(
+            [item["subagent_id"] for item in filtered],
+            ["sub_fresh_1", "sub_running_1"],
+        )
+        # 显式关闭 TTL 时仍可查到全部记录，且 get_detail 仍保留已超时任务的详情回看
+        unfiltered = sub_mgr.list_for_session(
+            session, max_finished_age_seconds=None, now_ts=now.timestamp()
+        )
+        self.assertEqual(len(unfiltered), 3)
+        detail = sub_mgr.get_detail("sub_expired_1", session=session)
+        self.assertIsNotNone(detail)
+        self.assertEqual(detail["result"], "old result")
+
+        # 验证通过 API /api/subagents 自动踢掉超 5 分钟任务而 /api/subagents/{id} 仍可查看详情
+        app = create_app(
+            settings=self.settings,
+            model=ScriptedSubAgentModel("deepseek-flash", [ModelReply(content="ok")]),
+            manager=manager,
+            default_workspace=self.workspace,
+        )
+        with TestClient(app) as client:
+            api_list = client.get("/api/subagents").json()["subagents"]
+            ids = [item["subagent_id"] for item in api_list]
+            self.assertNotIn("sub_expired_1", ids)
+            self.assertIn("sub_fresh_1", ids)
+            self.assertEqual(client.get("/api/subagents/sub_expired_1").status_code, 200)
 
 
 if __name__ == "__main__":

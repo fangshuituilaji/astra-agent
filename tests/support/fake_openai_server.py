@@ -465,6 +465,12 @@ class Handler(BaseHTTPRequestHandler):
                     },
                 )
             return SHORT_REASONING, text_response("文件已创建。")
+        if "出图" in prompt or "轨迹图" in prompt:
+            if tool_count == 0:
+                return SHORT_REASONING, tool_response("list_files", {"path": "."})
+            return SHORT_REASONING, text_response(
+                "已生成结果图：\n\n![测试轨迹图](demo_plot.png)"
+            )
         if "公式" in prompt or "math" in prompt.lower():
             return SHORT_REASONING, text_response(MATH_DEMO_REPLY)
         if "markdown" in prompt.lower() or "排版" in prompt:

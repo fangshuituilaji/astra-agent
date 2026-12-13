@@ -173,7 +173,7 @@ async def subagent_status_tool(
         raise ToolError("subagent_unavailable", "当前运行环境不支持查询子 Agent。")
 
     if not args.subagent_id:
-        items = manager.list_for_session(ctx.session)
+        items = manager.list_for_session(ctx.session, max_finished_age_seconds=None)
         return {
             "subagents": items,
             "total": len(items),

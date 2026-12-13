@@ -1,6 +1,6 @@
 # MyAgent 技术文档
 
-> 当前基线版本：`v0.5.1`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
+> 当前基线版本：`v0.5.2`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
 >
 > 写作约定：本文件是 MyAgent 的唯一详尽技术参考，完整记录系统架构、数据格式、协议约定、安全边界与构建机制。已落地实现的内容使用正常字重；后续版本新增或计划变更的技术设计使用**粗体**标注，并与版本控制文档中的对应版本条目相呼应；版本发布后转为正常字重。
 
@@ -80,7 +80,7 @@ FastAPI（app/main.py）
 ```text
 myagent/
 ├─ app/
-│  ├─ __init__.py             # 版本号 __version__（当前 0.5.1）
+│  ├─ __init__.py             # 版本号 __version__（当前 0.5.2）
 │  ├─ main.py                 # FastAPI 入口、防缓存静态服务、HTTP API（含附件、后台任务与只读子 Agent 观测）与 SSE
 │  ├─ config.py               # 环境变量、~/.myagent 路径分层、原子 config.json 读写与旧配置迁移
 │  ├─ attachments.py          # 图片魔数校验、宽高解析、~/.myagent/attachments 持久化与 Data URI 展开
@@ -291,7 +291,8 @@ myagent/
 - 模型定义与隔离：主 Agent 系统提示词动态注入当前可用模型清单（ID、展示名、支持的 `reasoning_levels`），主模型在调用 `run_subagent` 时可指定 `model` 与 `reasoning_effort`（支持精确 ID、`source::id`、展示名与唯一后缀解析，留空则沿用当前主模型），通过 `ModelManager.build_subagent_client` 构造独立客户端与独立 `cache_key=f"myagent-sub-{subagent_id}"`。
 - 工具能力对等与防递归：子 Agent 内部运行独立的多轮 OpenAI Function Calling 循环，复用与主 Agent 完全一致的 6 个基础工具（`read_file` 含图片多模态展开、`write_file`、`list_files`、`run_command` 含前台/后台、`command_status`、`stop_command`）、工作目录沙界校验、工具失败回传与 `reasoning_content` 上下文保留；子 Agent 工具集不含 `run_subagent` / `subagent_status` 防止嵌套递归。主模型在同一轮中发起多个 `run_subagent` 调用时，由 `AgentRunner._execute_parallel_subagent_tools` 并行执行并按原序回填结果。
 - 零思考摘要模型调用：子 Agent 运行时不创建 `ThinkingTracker` 也不调用 `summarize()` / `generate_title()`，直接将流式 `reasoning_content` 原文记录在 `SubAgentRecord.transcript` 中供上下文回传与「任务」视图只读展示。
-- 对用户只读与停止联动：后端仅暴露 `GET /api/subagents` 与 `GET /api/subagents/{subagent_id}` 只读查询接口（不提供任何用户修改模型、提示词、配置或发送消息的写接口），快照显式携带 `user_modifiable: false` 与 `uses_summary_model: false`；前端「任务」视图与详情弹窗不渲染任何可编辑控件。子 Agent 进展随会话原子持久化于 `session.subagents`（重启加载时经 `sanitize_loaded_subagents` 清理残留运行态），并在用户停止主任务或应用关闭时联动终止子 Agent 及其前台子进程树。
+- 对用户只读与停止联动：后端仅暴露 `GET /api/subagents` 与 `GET /api/subagents/{subagent_id}` 只读查询接口（不提供任何用户修改模型、提示词、配置或发送消息的写接口），快照显式携带 `user_modifiable: false` 与 `uses_summary_model: false`；前端「任务」视图与详情弹窗不渲染任何可编辑控件。子 Agent 进展随会话原子持久化于 `session.subagents`（重启加载时经 `sanitize_loaded_subagents` 清理残留运行态并补齐 `finished_at`），并在用户停止主任务或应用关闭时联动终止子 Agent 及其前台子进程树。
+- 超 5 分钟闲置自动清理：`SubAgentManager.list_for_session` 默认启用 `SUBAGENT_FINISHED_TTL_SECONDS = 300.0`，自动过滤已结束（`completed` / `failed` / `stopped`）且距 `finished_at` 超过 5 分钟的子 Agent（正在 `pending`/`running` 的任务永不剔除）；前端卡片同步展示环形倒计时并在超时后平滑折叠移出列表与角标；`SubAgentManager.get_detail`（`/api/subagents/{subagent_id}`）与主模型工具 `subagent_status`（传 `max_finished_age_seconds=None`）仍保留完整记录以供历史工具卡片回看。
 
 ### 8.2 多模态图片上下文协议（`app/attachments.py`、`app/agent.py`）
 
@@ -323,6 +324,7 @@ pending → running → completed
 | `PATCH` | `/api/models/selection` | 热切换主对话模型、思考强度（`reasoning_effort`）与思考摘要模型（支持 `follow` / `custom`）并持久化至 `config.json`（含 `model_efforts`）；任务运行中返回 `409`，模型或 effort 不支持返回 `422` |
 | `POST` | `/api/attachments` | 上传图片（支持原始二进制 `image/*` 或 JSON Base64，上限 10 MB，魔数校验），返回附件元数据与预览 `url` |
 | `GET` | `/api/attachments/{attachment_id}` | 返回已持久化图片文件（带 `Cache-Control: private, max-age=3600`），供输入区/消息气泡/工具卡片预览与灯箱展示 |
+| `GET` | `/api/workspace/file` | 受工作目录沙界约束的只读图片预览接口：经 `resolve_path` 防越界（`403`）、检查 10 MB 上限（`413`）及 `detect_image_info` 位图魔数校验（仅允许 PNG/JPEG/WEBP/GIF/BMP，拒绝 `.env`/`.svg` 等返回 `415`），返回 `Cache-Control: no-cache` 与 `X-Content-Type-Options: nosniff` |
 | `GET` | `/api/jobs` | 列出所有后台长时间命令状态、耗时、PID 与退出码 |
 | `GET` | `/api/jobs/{job_id}/log` | 获取指定后台任务的最新日志尾部或按 `offset` 增量读取 |
 | `POST` | `/api/jobs/{job_id}/stop` | 从工作台一键终止指定后台任务及其子进程树 |
@@ -367,17 +369,17 @@ pending → running → completed
 
 ### 10.1 界面布局与交互
 
-- 纯白可折叠左侧栏：顶部四芒星渐变图标与收起按钮（`#collapseSidebar`），收起后顶栏自动显示展开按钮（`#expandSidebar`）；上方提供“发起新对话”胶囊按钮；中部为独立滚动的按工作目录分组历史会话区（分组头支持折叠/展开、当前工作目录高亮、每条会话支持点击切换恢复、悬停编辑图标或双击内联改名、删除）；底部提供“模型与摘要设置”、“内置工具与环境”浮层入口、天蓝色 Magpie 网关刷新按钮（`#sidebarGatewayBtn`）及本地运行状态摘要。
-- 顶栏：当前会话标题面包屑（空状态自动隐去、有会话时带快捷编辑按钮）、运行状态徽章、工作目录圆角胶囊输入框（含桌面端原生“选择”按钮）及快捷“任务”切换胶囊（带后台任务数量角标）。
-- 对话区与悬浮胶囊输入：空状态（`.hero-mode`）采用柔和浅天蓝径向弥散光晕并居中展示欢迎语、快捷提示词与无硬边框悬浮胶囊输入区；进入对话后平滑切换为宽屏纯净阅读流（用户消息为右对齐浅蓝灰圆角气泡，左侧依次展示带四芒星头像的紧凑思考行、折叠工具行与 Markdown/KaTeX 回复）。输入胶囊保留图片上传/粘贴/拖拽、级联 Model / Thinking effort 弹出菜单、点击周边空白聚焦防长光标、`Enter` 发送与 `Shift+Enter` 换行。
-- 「对话 / 任务」分段切换与设置浮层：输入区下方居中提供 `[ 对话 | 任务 ]` 分段切换胶囊，切换至 `#tasksView` 展示当前任务运行状态、工具调用计数、实时耗时、环境摘要与后台长耗时任务列表（支持实时日志弹窗与一键停止）；点击侧栏底部设置按钮弹出 `#settingsPopover` 浮层，集中管理主模型/思考强度/摘要模型、Magpie 网关刷新、工具清单与本地安全提示。
+- 纯白可折叠左侧栏：顶部四芒星渐变图标与收起按钮（`#collapseSidebar`），收起后顶栏自动显示展开按钮（`#expandSidebar`）；上方提供“发起新对话”胶囊按钮；中部为独立滚动的按工作目录分组历史会话区（使用圆润 SVG 折叠箭头 `#chevronDown`，分组头支持展开/收起、当前工作目录高亮、每条会话支持点击切换恢复、悬停编辑图标或双击内联改名、删除）；左下角仅保留「内置工具与环境」入口（`#openToolsBtn`），点击弹出居中毛玻璃弹窗（`#toolsModal`）展示工具清单与本地安全边界。
+- 极简顶栏与原地实时重命名：右上角完全留空；左上角仅展示当前会话标题（`#crumbTitle`）与编辑按钮（`#editCrumbTitle`），无论侧栏展开或收起，点击编辑按钮或双击标题均可直接在顶栏原地展开下划线生长输入框（`#crumbTitleInput`），提交后通过 `PATCH /api/sessions/{session_id}` 持久化并双向实时同步至侧栏。
+- 对话区、无框时间线与悬浮胶囊输入：空状态（`.hero-mode`）采用柔和浅天蓝径向弥散光晕并居中展示欢迎语、快捷提示词与无硬边框悬浮胶囊输入区；进入对话后平滑切换为宽屏纯净阅读流，工具调用与思考行去除外框与耗时文本，以「前置动态状态圆点（黄色脉动=运行中、绿色=成功、红色=失败、灰色=已停止）+ 工具/思考图标 + 名称/思考 + 内容摘要 + SVG 展开箭头」串联成细时间线，展开态支持自由划词复制。输入胶囊集中承载图片上传/粘贴/拖拽、工作目录胶囊（`#workspaceChip` 仅显示末级文件夹名，支持最近目录与桌面原生选择框）以及统一模型弹层（`#modelPicker`，集中切换主对话模型、分段式思考强度、思考摘要模型与刷新列表）。
+- 「对话 / 任务」分段切换：输入区下方居中提供带平滑指示滑块的 `[ 对话 | 任务 ]` 分段切换胶囊，切换至 `#tasksView` 展示当前任务运行状态、工具调用计数、实时耗时、近 5 分钟内活跃/结束的子 Agent 任务卡片（带环形闲置倒计时与超时折叠清理）及后台长耗时任务列表（支持实时日志弹窗与一键停止）。
 
 ### 10.2 离线安全 Markdown 与数学公式渲染器（`static/markdown.js`）
 
 采用无占位符注入风险的逐行块级解析器 + 递归下降行内扫描器，并结合本地内置的 KaTeX 0.19.1（`static/vendor/katex/`）实现离线 LaTeX 数学公式渲染（同时支持浏览器 `window.MyAgentMarkdown` 与 Node.js `module.exports` 导出以便单元测试直接执行）：
-- 块级语法：ATX 标题（`h1`–`h6`）、段落（段内换行保留 `<br>`）、围栏代码块（```` ``` ```` / `~~~`，含语言标识白名单校验）、块级数学公式（单行/多行 `\[...\]`、`$$...$$` 及常见 `\begin{env}...\end{env}` 数学环境，支持嵌套在引用块与列表项中，以 `.md-math-block` 容器提供超宽横向滚动）、水平分割线、递归引用块（`>` 内支持列表/代码/公式/嵌套引用）、多级嵌套有序与无序列表（支持空格与 Tab 缩进及 `<ol start>`）、GFM 表格（支持对齐列、跳过行内代码与数学公式内 `|`/`\|`、转义 `\|`、列数补齐截断与 `.md-table-wrap` 横向滚动）。
-- 行内语法：多反引号行内代码（保留字面反斜杠如 Windows 路径且不触发公式渲染）、行内数学公式（`\(...\)`、`$...$` 以及嵌入行内的 `\[...\]`/`$$...$$`，在反斜杠转义与强调解析前优先识别，`$...$` 遵循非空白边界与后置非数字规则，避免误伤 `$100`、`$5-$10` 等货币文本）、反斜杠标点转义（含 `\$`）、粗斜体/粗体/斜体/删除线（`_` 与 `__` 严格词边界保护，避免误伤 `draw_framework.py` 等标识符；单 `~` 不误伤 `~$` 文件名；强调与链接扫描自动跳过公式区间）、安全外链 `[label](url)` 与自动链接 `<https://...>`。
-- XSS 安全防御与容错：所有原始 HTML 标签在 `<` 处全部转义为实体；KaTeX 强制配置 `trust: false`、`strict: false`、`maxSize: 100`、`maxExpand: 1000`、`throwOnError: true`，禁止公式内 `\href{javascript:...}` 等不安全指令，流式未闭合公式不吞噬后续块级结构，非法公式语法安全降级为 `.md-math-fallback` 转义文本；URL 经控制字符剥离与白名单正则 `^(https?:\/\/|mailto:)` 校验，非白名单协议（`javascript:`、`data:` 等）降级为转义纯文本，不生成 `<a>` 标签；安全链接强制附加 `target="_blank" rel="noopener noreferrer"`；块级与行内解析均设最大递归深度 16 防止恶意嵌套栈溢出。
+- 块级语法：ATX 标题（`h1`–`h6`）、段落（段内换行保留 `<br>`，并自动合并折行图片语法 `![alt]\n(path)`）、围栏代码块（```` ``` ```` / `~~~`，含语言标识白名单校验）、块级数学公式（单行/多行 `\[...\]`、`$$...$$` 及常见 `\begin{env}...\end{env}` 数学环境，支持嵌套在引用块与列表项中，以 `.md-math-block` 容器提供超宽横向滚动）、水平分割线、递归引用块（`>` 内支持列表/代码/公式/嵌套引用）、多级嵌套有序与无序列表（支持空格与 Tab 缩进及 `<ol start>`）、GFM 表格（支持对齐列、跳过行内代码与数学公式内 `|`/`\|`、转义 `\|`、列数补齐截断与 `.md-table-wrap` 横向滚动）。
+- 行内语法：多反引号行内代码（保留字面反斜杠如 Windows 路径且不触发公式渲染）、行内数学公式（`\(...\)`、`$...$` 以及嵌入行内的 `\[...\]`/`$$...$$`，在反斜杠转义与强调解析前优先识别，`$...$` 遵循非空白边界与后置非数字规则，避免误伤 `$100`、`$5-$10` 等货币文本）、反斜杠标点转义（含 `\$`）、图片 `![alt](src)`（经 `sanitizeImageUrl(raw, options)` 放行 `/api/attachments/...`、`/api/workspace/file?...`、`https://`/`http://` 及工作目录 PNG/JPEG/WEBP/GIF/BMP 路径并映射为 `/api/workspace/file`，前端按原图比例内嵌渲染并支持灯箱放大）、粗斜体/粗体/斜体/删除线（`_` 与 `__` 严格词边界保护，避免误伤 `draw_framework.py` 等标识符；单 `~` 不误伤 `~$` 文件名；强调与链接扫描自动跳过公式区间）、安全外链 `[label](url)` 与自动链接 `<https://...>`。
+- XSS 安全防御与容错：所有原始 HTML 标签在 `<` 处全部转义为实体；KaTeX 强制配置 `trust: false`、`strict: false`、`maxSize: 100`、`maxExpand: 1000`、`throwOnError: true`，禁止公式内 `\href{javascript:...}` 等不安全指令，流式未闭合公式不吞噬后续块级结构，非法公式语法安全降级为 `.md-math-fallback` 转义文本；URL 与图片地址经控制字符/引号剥离与白名单校验，拦截 `javascript:`、`vbscript:`、`data:`、`blob:` 与 `.svg` 等高危路径并降级为转义纯文本，不生成 `<a>` 或 `<img>` 标签；安全链接强制附加 `target="_blank" rel="noopener noreferrer"`；块级与行内解析均设最大递归深度 16 防止恶意嵌套栈溢出。
 - 仅 `addAssistantMessage` 与流式渲染共用入口 `renderAssistantMarkdown` 调用 Markdown 渲染，渲染器缺失时自动回退 `textContent`；用户消息、思考行与工具输出全部使用 `textContent` 纯文本展示。
 
 ### 10.3 静态资源防缓存（穿透 WebView2 磁盘缓存）

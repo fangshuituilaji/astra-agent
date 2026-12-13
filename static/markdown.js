@@ -11,6 +11,10 @@
   };
   const ESCAPABLE_PUNCT = /^[\\`*_{}\[\]()#+\-.!~|<>$]/;
   const SAFE_URL_RE = /^(https?:\/\/|mailto:)/i;
+  const SAFE_IMAGE_URL_RE = /^https?:\/\//i;
+  const SAFE_IMAGE_API_RE = /^\/api\/(attachments|workspace\/file)\b/;
+  const SAFE_IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp)(?:[?#].*)?$/i;
+  const DANGEROUS_SCHEME_RE = /^(?:javascript|vbscript|data|blob):/i;
   const SAFE_LANG_RE = /^[a-zA-Z0-9_+#.-]{1,32}$/;
   const MATH_ENV_NAMES = new Set([
     "equation",
@@ -216,6 +220,50 @@
     return cleaned;
   }
 
+  function sanitizeImageUrl(raw, options = null) {
+    let cleaned = String(raw || "").replace(/[\u0000-\u001F\u007F]+/g, "").trim();
+    if (!cleaned || /["'<>]/.test(cleaned)) return null;
+    if (DANGEROUS_SCHEME_RE.test(cleaned)) return null;
+
+    if (SAFE_IMAGE_API_RE.test(cleaned)) {
+      return /\s/.test(cleaned) ? null : cleaned;
+    }
+    if (SAFE_IMAGE_URL_RE.test(cleaned)) {
+      return /\s/.test(cleaned) ? null : cleaned;
+    }
+
+    if (/^file:\/\//i.test(cleaned)) {
+      cleaned = cleaned.replace(/^file:\/\/(?:localhost)?\/+/i, "");
+      if (!/^[a-zA-Z]:/.test(cleaned) && !cleaned.startsWith("/")) {
+        cleaned = "/" + cleaned;
+      }
+      try {
+        cleaned = decodeURIComponent(cleaned);
+      } catch (_err) {
+        return null;
+      }
+    }
+
+    // Reject unknown schemes (e.g. ftp:, custom:) while allowing Windows drive letters (C:\...)
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]{1,}:/.test(cleaned) && !/^[a-zA-Z]:[\\/]/.test(cleaned)) {
+      return null;
+    }
+
+    if (!SAFE_IMAGE_EXT_RE.test(cleaned)) return null;
+
+    if (options && typeof options.resolveImageUrl === "function") {
+      const resolved = options.resolveImageUrl(cleaned);
+      if (typeof resolved === "string" && (resolved.startsWith("/api/") || SAFE_IMAGE_URL_RE.test(resolved))) {
+        return resolved;
+      }
+      return null;
+    }
+
+    const ws = options && typeof options.workspace === "string" ? options.workspace.trim() : "";
+    const wsQuery = ws ? `&workspace=${encodeURIComponent(ws)}` : "";
+    return `/api/workspace/file?path=${encodeURIComponent(cleaned)}${wsQuery}`;
+  }
+
   function isWordChar(ch) {
     return Boolean(ch && /[A-Za-z0-9_]/.test(ch));
   }
@@ -352,7 +400,7 @@
     return { label, rawUrl, nextIndex: urlEnd + 1 };
   }
 
-  function renderInline(text, depth = 0) {
+  function renderInline(text, depth = 0, options = null) {
     if (!text) return "";
     if (depth > MAX_DEPTH) return escapeHtml(text);
 
@@ -402,13 +450,33 @@
         continue;
       }
 
-      // 3. 链接 [label](url)
+      // 4. 图片 ![alt](src)
+      if (ch === "!" && text[i + 1] === "[") {
+        const img = parseLinkAt(text, i + 1);
+        if (img) {
+          const safeImgUrl = sanitizeImageUrl(img.rawUrl, options);
+          if (safeImgUrl) {
+            const altText = String(img.label || "").trim() || "图片";
+            const escapedUrl = escapeHtml(safeImgUrl);
+            const escapedAlt = escapeHtml(altText);
+            const escapedRaw = escapeHtml(img.rawUrl);
+            out += `<span class="md-img-wrap" data-img-src="${escapedUrl}" data-img-alt="${escapedAlt}" data-img-raw="${escapedRaw}"><button type="button" class="md-img-btn" title="点击查看大图"><span class="md-img-skel" aria-hidden="true"></span><img class="md-img" src="${escapedUrl}" alt="${escapedAlt}" loading="lazy"></button><span class="md-img-caption">${escapedAlt}</span></span>`;
+            i = img.nextIndex;
+            continue;
+          }
+          out += escapeHtml(text.slice(i, img.nextIndex));
+          i = img.nextIndex;
+          continue;
+        }
+      }
+
+      // 5. 链接 [label](url)
       if (ch === "[") {
         const link = parseLinkAt(text, i);
         if (link) {
           const safeUrl = sanitizeUrl(link.rawUrl);
           if (safeUrl) {
-            out += `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">${renderInline(link.label, depth + 1)}</a>`;
+            out += `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">${renderInline(link.label, depth + 1, options)}</a>`;
             i = link.nextIndex;
             continue;
           }
@@ -439,17 +507,17 @@
         continue;
       }
 
-      // 5. 删除线 ~~text~~
+      // 6. 删除线 ~~text~~
       if (ch === "~" && text[i + 1] === "~" && text[i + 2] && !/\s/.test(text[i + 2])) {
         const close = findClosingDelimiter(text, i + 2, "~~", false);
         if (close !== -1) {
-          out += `<del>${renderInline(text.slice(i + 2, close), depth + 1)}</del>`;
+          out += `<del>${renderInline(text.slice(i + 2, close), depth + 1, options)}</del>`;
           i = close + 2;
           continue;
         }
       }
 
-      // 6. 粗斜体 ***text***
+      // 7. 粗斜体 ***text***
       if (
         ch === "*" &&
         text.startsWith("***", i) &&
@@ -458,13 +526,13 @@
       ) {
         const close = findClosingDelimiter(text, i + 3, "***", false);
         if (close !== -1) {
-          out += `<strong><em>${renderInline(text.slice(i + 3, close), depth + 1)}</em></strong>`;
+          out += `<strong><em>${renderInline(text.slice(i + 3, close), depth + 1, options)}</em></strong>`;
           i = close + 3;
           continue;
         }
       }
 
-      // 7. 粗体 **text** 或 词边界 __text__
+      // 8. 粗体 **text** 或 词边界 __text__
       if (
         (ch === "*" && text[i + 1] === "*") ||
         (ch === "_" && text[i + 1] === "_" && !isWordChar(text[i - 1]))
@@ -474,14 +542,14 @@
         if (text[i + 2] && !/\s/.test(text[i + 2])) {
           const close = findClosingDelimiter(text, i + 2, delim, requireBoundary);
           if (close !== -1) {
-            out += `<strong>${renderInline(text.slice(i + 2, close), depth + 1)}</strong>`;
+            out += `<strong>${renderInline(text.slice(i + 2, close), depth + 1, options)}</strong>`;
             i = close + 2;
             continue;
           }
         }
       }
 
-      // 8. 斜体 *text* 或 词边界 _text_
+      // 9. 斜体 *text* 或 词边界 _text_
       if (
         (ch === "*" && text[i + 1] !== "*") ||
         (ch === "_" && text[i + 1] !== "_" && !isWordChar(text[i - 1]))
@@ -490,7 +558,7 @@
         if (text[i + 1] && !/\s/.test(text[i + 1])) {
           const close = findClosingDelimiter(text, i + 1, ch, requireBoundary);
           if (close !== -1) {
-            out += `<em>${renderInline(text.slice(i + 1, close), depth + 1)}</em>`;
+            out += `<em>${renderInline(text.slice(i + 1, close), depth + 1, options)}</em>`;
             i = close + 1;
             continue;
           }
@@ -766,7 +834,7 @@
     return { html, nextIndex: i };
   }
 
-  function renderTable(lines, startIndex, depth) {
+  function renderTable(lines, startIndex, depth, options = null) {
     const headers = splitTableRow(lines[startIndex]);
     const aligns = parseTableAlignments(lines[startIndex + 1]);
     const colCount = headers.length;
@@ -774,7 +842,7 @@
       aligns[idx] ? ` style="text-align:${aligns[idx]}"` : "";
 
     const headCells = headers
-      .map((cell, idx) => `<th${alignAttr(idx)}>${renderInline(cell, depth + 1)}</th>`)
+      .map((cell, idx) => `<th${alignAttr(idx)}>${renderInline(cell, depth + 1, options)}</th>`)
       .join("");
 
     const bodyRows = [];
@@ -787,7 +855,7 @@
       if (!cells) break;
       const rowHtml = Array.from({ length: colCount }, (_, idx) => {
         const value = idx < cells.length ? cells[idx] : "";
-        return `<td${alignAttr(idx)}>${renderInline(value, depth + 1)}</td>`;
+        return `<td${alignAttr(idx)}>${renderInline(value, depth + 1, options)}</td>`;
       }).join("");
       bodyRows.push(`<tr>${rowHtml}</tr>`);
       i += 1;
@@ -815,7 +883,7 @@
     return line.slice(idx);
   }
 
-  function renderList(lines, startIndex, depth) {
+  function renderList(lines, startIndex, depth, options = null) {
     const first = matchListItem(lines[startIndex]);
     const listType = first.type;
     const baseIndent = first.indent;
@@ -866,7 +934,7 @@
         const subItem = matchListItem(nextLine);
         if (subItem) {
           if (subItem.indent > baseIndent) {
-            const nested = renderList(lines, i, depth + 1);
+            const nested = renderList(lines, i, depth + 1, options);
             subBlocks.push(nested.html);
             i = nested.nextIndex;
             continue;
@@ -910,7 +978,7 @@
       }
 
       const contentHtml = textLines
-        .map((part) => renderInline(part, depth + 1))
+        .map((part) => renderInline(part, depth + 1, options))
         .join("<br>");
       items.push(`<li>${contentHtml}${subBlocks.join("")}</li>`);
     }
@@ -919,7 +987,7 @@
     return { html, nextIndex: i };
   }
 
-  function renderBlocks(lines, depth = 0) {
+  function renderBlocks(lines, depth = 0, options = null) {
     if (depth > MAX_DEPTH) {
       return `<p>${lines.map((line) => escapeHtml(line)).join("<br>")}</p>`;
     }
@@ -955,7 +1023,7 @@
       if (heading) {
         const level = heading[1].length;
         const body = (heading[2] || "").replace(/\s+#+\s*$/, "").trim();
-        blocks.push(`<h${level}>${renderInline(body, depth + 1)}</h${level}>`);
+        blocks.push(`<h${level}>${renderInline(body, depth + 1, options)}</h${level}>`);
         i += 1;
         continue;
       }
@@ -976,13 +1044,13 @@
           quotedLines.push(match[1]);
           i += 1;
         }
-        blocks.push(`<blockquote>${renderBlocks(quotedLines, depth + 1)}</blockquote>`);
+        blocks.push(`<blockquote>${renderBlocks(quotedLines, depth + 1, options)}</blockquote>`);
         continue;
       }
 
       // 5. GFM 表格
       if (isTableStart(lines, i)) {
-        const res = renderTable(lines, i, depth);
+        const res = renderTable(lines, i, depth, options);
         blocks.push(res.html);
         i = res.nextIndex;
         continue;
@@ -990,24 +1058,33 @@
 
       // 6. 列表（无序 / 有序，支持嵌套）
       if (matchListItem(line)) {
-        const res = renderList(lines, i, depth);
+        const res = renderList(lines, i, depth, options);
         blocks.push(res.html);
         i = res.nextIndex;
         continue;
       }
 
-      // 7. 普通段落
+      // 7. 普通段落（合并折行图片语法 `![alt]\n(path)`）
       const paraLines = [];
       while (i < lines.length && !isBlockInterrupt(lines, i)) {
-        paraLines.push(lines[i]);
+        const current = lines[i].trimEnd();
+        if (
+          paraLines.length &&
+          /!\[[^\]]*\]$/.test(paraLines[paraLines.length - 1]) &&
+          /^\([^)\n]+\)$/.test(current.trim())
+        ) {
+          paraLines[paraLines.length - 1] += current.trim();
+        } else {
+          paraLines.push(current);
+        }
         i += 1;
       }
       if (!paraLines.length) {
-        paraLines.push(lines[i]);
+        paraLines.push(lines[i].trimEnd());
         i += 1;
       }
       const paraHtml = paraLines
-        .map((part) => renderInline(part.trimEnd(), depth + 1))
+        .map((part) => renderInline(part, depth + 1, options))
         .join("<br>");
       blocks.push(`<p>${paraHtml}</p>`);
     }
@@ -1015,10 +1092,10 @@
     return blocks.join("");
   }
 
-  function renderMarkdown(source) {
+  function renderMarkdown(source, options = null) {
     const normalized = String(source ?? "").replace(/\r\n?/g, "\n");
     if (!normalized.trim()) return "";
-    return renderBlocks(normalized.split("\n"), 0);
+    return renderBlocks(normalized.split("\n"), 0, options);
   }
 
   const api = {
@@ -1026,6 +1103,7 @@
     renderInline,
     escapeHtml,
     sanitizeUrl,
+    sanitizeImageUrl,
   };
 
   if (typeof module !== "undefined" && module.exports) {

@@ -7,6 +7,7 @@ import base64
 from contextlib import asynccontextmanager
 import hashlib
 import logging
+import os
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
@@ -22,6 +23,7 @@ from app.attachments import (
     MAX_IMAGE_BYTES,
     AttachmentError,
     AttachmentStore,
+    detect_image_info,
 )
 from app.background_jobs import BackgroundJobManager
 from app.config import (
@@ -54,7 +56,7 @@ from app.tasks import (
 )
 from app.thinking import ThinkingConfig
 from app.tools.base import ToolError
-from app.tools.files import resolve_workspace
+from app.tools.files import resolve_path, resolve_workspace
 from app.tools.registry import ToolRegistry, build_default_registry
 
 
@@ -346,6 +348,54 @@ def create_app(
             path=blob_path,
             media_type=info.mime_type,
             headers={"Cache-Control": "private, max-age=3600"},
+        )
+
+    @app.get("/api/workspace/file")
+    async def get_workspace_image_file(
+        path: str = Query(..., min_length=1, max_length=1000),
+        workspace: str | None = Query(default=None),
+    ) -> Any:
+        ws_root = (
+            (workspace or "").strip()
+            or (task_manager.session.workspace or "").strip()
+            or str(app.state.default_workspace)
+        )
+        try:
+            target = resolve_path(ws_root, path)
+        except ToolError as exc:
+            status_code = 403 if exc.code == "path_outside_workspace" else 400
+            return JSONResponse(status_code=status_code, content=_error_detail(exc.message))
+
+        if not os.path.isfile(target):
+            return JSONResponse(status_code=404, content=_error_detail("图片文件不存在。"))
+        try:
+            size = os.path.getsize(target)
+            if size > MAX_IMAGE_BYTES:
+                return JSONResponse(
+                    status_code=413,
+                    content=_error_detail(
+                        f"图片文件超过 {MAX_IMAGE_BYTES // (1024 * 1024)} MB 上限，无法预览。"
+                    ),
+                )
+            with open(target, "rb") as handle:
+                head = handle.read(64)
+        except OSError:
+            return JSONResponse(status_code=404, content=_error_detail("无法读取图片文件。"))
+
+        detected = detect_image_info(head)
+        if detected is None:
+            return JSONResponse(
+                status_code=415,
+                content=_error_detail("仅支持内嵌预览 PNG/JPEG/WEBP/GIF/BMP 格式的真实图片文件。"),
+            )
+        mime_type, _ext, _w, _h = detected
+        return FileResponse(
+            path=target,
+            media_type=mime_type,
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Content-Type-Options": "nosniff",
+            },
         )
 
     @app.get("/api/jobs")

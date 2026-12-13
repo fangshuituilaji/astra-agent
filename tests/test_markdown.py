@@ -21,18 +21,18 @@ MARKDOWN_JS = ROOT / "static" / "markdown.js"
 NODE_BIN = shutil.which("node")
 
 
-def run_markdown_js(cases: list[str]) -> list[str]:
+def run_markdown_js(cases: list[str], options: dict | None = None) -> list[str]:
     """通过 Node.js 直接执行 static/markdown.js 并返回渲染结果。"""
     script = (
         "const fs = require('fs');\n"
         f"const mod = require({json.dumps(str(MARKDOWN_JS))});\n"
-        "const inputs = JSON.parse(fs.readFileSync(0, 'utf8'));\n"
-        "const outputs = inputs.map((text) => mod.renderMarkdown(text));\n"
+        "const payload = JSON.parse(fs.readFileSync(0, 'utf8'));\n"
+        "const outputs = payload.cases.map((text) => mod.renderMarkdown(text, payload.options || null));\n"
         "process.stdout.write(JSON.stringify(outputs));\n"
     )
     proc = subprocess.run(
         [NODE_BIN, "-e", script],
-        input=json.dumps(cases, ensure_ascii=False),
+        input=json.dumps({"cases": cases, "options": options}, ensure_ascii=False),
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -433,6 +433,37 @@ class MarkdownRendererTests(unittest.TestCase):
         self.assertNotIn("<a ", results[5].lower())
         self.assertNotIn('href="javascript:', results[5].lower())
         self.assertNotIn("onerror=", results[5].lower())
+
+    def test_workspace_images_and_image_xss_safety(self):
+        cases = [
+            "![真值可辨识的实时修复轨迹图](experiment_outputs/status_plot/real_time_repair.png)",
+            "![折行图片]\n(experiment_outputs/status_plot/line_broken.png)",
+            "![附件图片](/api/attachments/att_12345678)",
+            "![安全外链](https://example.com/plot.webp)",
+            "![JS协议](javascript:alert(1))",
+            "![SVG图片](evil.svg)",
+            "![DataSVG](data:image/svg+xml,<svg onload=alert(1)>)",
+            '![属性注入](plot.png" onerror="alert(1))',
+        ]
+        results = run_markdown_js(cases, options={"workspace": r"C:\Users\demo\proj"})
+
+        self.assertIn('<img class="md-img" src="/api/workspace/file?path=experiment_outputs%2Fstatus_plot%2Freal_time_repair.png&amp;workspace=C%3A%5CUsers%5Cdemo%5Cproj"', results[0])
+        self.assertIn('alt="真值可辨识的实时修复轨迹图"', results[0])
+        self.assertIn('<img class="md-img" src="/api/workspace/file?path=experiment_outputs%2Fstatus_plot%2Fline_broken.png', results[1])
+        self.assertIn('<img class="md-img" src="/api/attachments/att_12345678"', results[2])
+        self.assertIn('<img class="md-img" src="https://example.com/plot.webp"', results[3])
+
+        for unsafe_html in results[4:]:
+            self.assertTrue(
+                unsafe_html.startswith("<p>") and unsafe_html.endswith("</p>"),
+                unsafe_html,
+            )
+            inner = unsafe_html[3:-4]
+            self.assertNotIn("<", inner)
+            self.assertNotIn(">", inner)
+            self.assertNotIn("<img", unsafe_html.lower())
+            self.assertNotIn('src="javascript:', unsafe_html.lower())
+            self.assertNotIn('src="data:', unsafe_html.lower())
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import copy
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 import inspect
 import json
 import logging
@@ -32,6 +33,7 @@ T = TypeVar("T")
 MAX_CONCURRENT_SUBAGENTS = 8
 MAX_SUBAGENT_WAIT_SECONDS = 60.0
 STREAM_PUBLISH_INTERVAL_SECONDS = 0.25
+SUBAGENT_FINISHED_TTL_SECONDS = 300.0
 
 SubAgentModelFactory = Callable[
     [str | None, str | None], tuple[ModelClient, dict[str, Any]]
@@ -80,6 +82,41 @@ def _tool_step_label(name: str, arguments: Any) -> str:
     return f"正在执行 {name}（{detail}）" if detail else f"正在执行 {name}"
 
 
+def _parse_iso_timestamp(value: str | None) -> float | None:
+    if not value or not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if cleaned.endswith("Z"):
+        cleaned = cleaned[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(cleaned)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def _is_subagent_expired(
+    item: dict[str, Any],
+    *,
+    now_ts: float,
+    max_finished_age_seconds: float,
+) -> bool:
+    if item.get("status") in ("pending", "running"):
+        return False
+    ts = (
+        _parse_iso_timestamp(item.get("finished_at"))
+        or _parse_iso_timestamp(item.get("started_at"))
+        or _parse_iso_timestamp(item.get("created_at"))
+    )
+    if ts is None:
+        return False
+    return (now_ts - ts) > max_finished_age_seconds
+
+
 def sanitize_loaded_subagents(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """加载历史会话时清理上次异常退出遗留的子 Agent 运行态。"""
     cleaned: list[dict[str, Any]] = []
@@ -93,6 +130,12 @@ def sanitize_loaded_subagents(records: list[dict[str, Any]]) -> list[dict[str, A
             item["status"] = "stopped"
             item["current_step"] = "上次运行已中断"
             item["error"] = item.get("error") or "上次运行已中断。"
+            item["finished_at"] = (
+                item.get("finished_at")
+                or item.get("started_at")
+                or item.get("created_at")
+                or utc_now_iso()
+            )
         transcript = item.get("transcript")
         if isinstance(transcript, list):
             fixed_transcript: list[dict[str, Any]] = []
@@ -427,8 +470,14 @@ class SubAgentManager:
     def get_record(self, subagent_id: str) -> SubAgentRecord | None:
         return self._records.get((subagent_id or "").strip())
 
-    def list_for_session(self, session: "Session | None") -> list[dict[str, Any]]:
-        """返回指定会话下的全部子 Agent 只读摘要（实时内存态优先，合并历史持久化记录）。"""
+    def list_for_session(
+        self,
+        session: "Session | None",
+        *,
+        max_finished_age_seconds: float | None = SUBAGENT_FINISHED_TTL_SECONDS,
+        now_ts: float | None = None,
+    ) -> list[dict[str, Any]]:
+        """返回指定会话下的子 Agent 只读摘要（默认过滤已结束超 5 分钟的任务）。"""
         merged: dict[str, dict[str, Any]] = {}
         if session is not None:
             for raw in session.subagents:
@@ -455,8 +504,21 @@ class SubAgentManager:
                 continue
             merged[record.subagent_id] = record.summary_snapshot()
 
+        items = list(merged.values())
+        if max_finished_age_seconds is not None:
+            current_ts = now_ts if now_ts is not None else time.time()
+            items = [
+                item
+                for item in items
+                if not _is_subagent_expired(
+                    item,
+                    now_ts=current_ts,
+                    max_finished_age_seconds=max_finished_age_seconds,
+                )
+            ]
+
         ordered = sorted(
-            merged.values(),
+            items,
             key=lambda item: str(item.get("created_at") or ""),
             reverse=True,
         )

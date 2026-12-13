@@ -147,7 +147,7 @@ class ApiTestCase(unittest.TestCase):
             self.assertRegex(css, r"\.composer textarea\s*\{[^}]*user-select:\s*text")
 
     def test_gemini_layout_controls_are_present(self):
-        """校验 Gemini 风格极简双栏布局的关键控件、视图切换与设置浮层均存在。"""
+        """校验 v0.5.2 晨雾时间线极简双栏布局、移除的冗余按钮与新配置控件。"""
         with self.make_client(ScriptedModel()) as client:
             html = client.get("/").text
             css = client.get("/static/styles.css").text
@@ -158,18 +158,31 @@ class ApiTestCase(unittest.TestCase):
                 'id="viewTabChat"',
                 'id="viewTabTasks"',
                 'id="tasksView"',
-                'id="settingsPopover"',
-                'id="openSettingsBtn"',
                 'id="openToolsBtn"',
-                'id="sidebarGatewayBtn"',
-                'id="topTasksBtn"',
+                'id="toolsModal"',
+                'id="workspacePicker"',
+                'id="workspaceChip"',
+                'id="modelPicker"',
+                'id="refreshModels"',
+                'id="modelEffortSeg"',
+                'id="summaryModelList"',
+                'id="crumbTitleInput"',
                 'id="subagentsList"',
                 'id="subagentModal"',
             ):
                 self.assertIn(element_id, html)
-            for selector in (".hero-mode", ".view-switch", ".settings-popover", ".tasks-view"):
+            # 右上角应为空且左下角仅保留「内置工具与环境」
+            for removed_id in (
+                'id="runBadge"',
+                'id="topTasksBtn"',
+                'id="openSettingsBtn"',
+                'id="sidebarGatewayBtn"',
+                'id="settingsPopover"',
+            ):
+                self.assertNotIn(removed_id, html)
+            for selector in (".hero-mode", ".view-switch", ".tools-modal", ".tasks-view", ".step-row", ".step-dot"):
                 self.assertIn(selector, css)
-            for hook in ("setActiveView", "setSidebarCollapsed", "setSettingsOpen", "syncHeroMode"):
+            for hook in ("setActiveView", "setSidebarCollapsed", "setToolsModalOpen", "syncHeroMode", "editCurrentSessionTitle"):
                 self.assertIn(hook, js)
             # 确认 HTML 中不存在重复 id（如 SVG symbol 与按钮 id 冲突导致点击失效）
             ids = re.findall(r'\bid="([^"]+)"', html)
@@ -463,6 +476,55 @@ class ApiTestCase(unittest.TestCase):
                         events.append(json.loads(line[len("data: "):]))
             self.assertEqual(events[-1]["type"], "task.completed")
             self.assertLessEqual(len(events), 2)
+
+    def test_workspace_image_file_endpoint_serves_images_and_blocks_escapes(self):
+        import base64
+
+        png_bytes = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        )
+        plots_dir = Path(self.workspace) / "experiment_outputs"
+        plots_dir.mkdir(parents=True, exist_ok=True)
+        img_path = plots_dir / "plot.png"
+        img_path.write_bytes(png_bytes)
+        (Path(self.workspace) / ".env").write_text("SECRET=1\n", encoding="utf-8")
+        (Path(self.workspace) / "evil.svg").write_text("<svg onload='alert(1)'/>", encoding="utf-8")
+        outside = Path(self._tmp.name) / "outside.png"
+        outside.write_bytes(png_bytes)
+
+        with self.make_client(ScriptedModel()) as client:
+            ok = client.get(
+                "/api/workspace/file",
+                params={"path": "experiment_outputs/plot.png", "workspace": self.workspace},
+            )
+            self.assertEqual(ok.status_code, 200)
+            self.assertEqual(ok.headers.get("content-type"), "image/png")
+            self.assertEqual(ok.headers.get("x-content-type-options"), "nosniff")
+            self.assertEqual(ok.content, png_bytes)
+
+            traversal = client.get(
+                "/api/workspace/file",
+                params={"path": "../outside.png", "workspace": self.workspace},
+            )
+            self.assertEqual(traversal.status_code, 403)
+
+            env_resp = client.get(
+                "/api/workspace/file",
+                params={"path": ".env", "workspace": self.workspace},
+            )
+            self.assertEqual(env_resp.status_code, 415)
+
+            svg_resp = client.get(
+                "/api/workspace/file",
+                params={"path": "evil.svg", "workspace": self.workspace},
+            )
+            self.assertEqual(svg_resp.status_code, 415)
+
+            missing = client.get(
+                "/api/workspace/file",
+                params={"path": "missing.png", "workspace": self.workspace},
+            )
+            self.assertEqual(missing.status_code, 404)
 
 
 if __name__ == "__main__":
