@@ -1,6 +1,6 @@
 # MyAgent 技术文档
 
-> 当前基线版本：`v0.4.3`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
+> 当前基线版本：`v0.5.0`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
 >
 > 写作约定：本文件是 MyAgent 的唯一详尽技术参考，完整记录系统架构、数据格式、协议约定、安全边界与构建机制。已落地实现的内容使用正常字重；后续版本新增或计划变更的技术设计使用**粗体**标注，并与版本控制文档中的对应版本条目相呼应；版本发布后转为正常字重。
 
@@ -48,10 +48,11 @@ pywebview 原生窗口（WebView2） / 本地浏览器
   ▼
 FastAPI（app/main.py）
   ├─ NoCacheStaticFiles + 首页内容哈希注入（/static/*）
-  ├─ REST 路由（/api/state、/api/models、/api/models/selection、/api/attachments/*、/api/jobs/*、/api/tasks、/api/sessions/*）
-  ├─ ModelManager（app/model_manager.py + app/magpie.py → ~/.config/magpie/gateway.json & ~/.myagent/config.json）
+  ├─ REST 路由（/api/state、/api/models、/api/models/selection、/api/attachments/*、/api/jobs/*、/api/subagents/*（只读）、/api/tasks、/api/sessions/*）
+  ├─ ModelManager（app/model_manager.py + app/magpie.py → ~/.config/magpie/gateway.json & ~/.myagent/config.json，支持主模型与子 Agent 动态模型解析）
   ├─ AttachmentStore（app/attachments.py → ~/.myagent/attachments/，魔数校验、宽高解析与按需 Data URI 展开）
   ├─ BackgroundJobManager（app/background_jobs.py → ~/.myagent/jobs/，跨轮次长耗时进程与落盘日志管理）
+  ├─ SubAgentManager（app/subagents.py → 子 Agent 多轮工具执行循环、零摘要模型调用、主任务停止联动与会话持久化只读观测）
   ├─ TaskManager（app/tasks.py）
   │    ├─ SessionStore（app/sessions.py → ~/.myagent/sessions/*.json）
   │    └─ TaskRecord（事件队列、停止信号、子进程句柄、图片附件元数据）
@@ -60,7 +61,8 @@ FastAPI（app/main.py）
        ├─ ThinkingTracker（app/thinking.py：累积、标点分段、并发摘要与降级）
        └─ ToolRegistry（app/tools/registry.py）
             ├─ 文件工具（app/tools/files.py：read_file（文本+图片）/ write_file / list_files）
-            └─ 命令工具（app/tools/commands.py：run_command 前台+后台 / command_status / stop_command）
+            ├─ 命令工具（app/tools/commands.py：run_command 前台+后台 / command_status / stop_command）
+            └─ 子 Agent 工具（app/tools/subagents.py：仅暴露给主模型的 run_subagent / subagent_status）
 ```
 
 各层职责边界：
@@ -78,26 +80,28 @@ FastAPI（app/main.py）
 ```text
 myagent/
 ├─ app/
-│  ├─ __init__.py             # 版本号 __version__（当前 0.4.3）
-│  ├─ main.py                 # FastAPI 入口、防缓存静态服务、HTTP API（含附件与后台任务）与 SSE
+│  ├─ __init__.py             # 版本号 __version__（当前 0.5.0）
+│  ├─ main.py                 # FastAPI 入口、防缓存静态服务、HTTP API（含附件、后台任务与只读子 Agent 观测）与 SSE
 │  ├─ config.py               # 环境变量、~/.myagent 路径分层、原子 config.json 读写与旧配置迁移
 │  ├─ attachments.py          # 图片魔数校验、宽高解析、~/.myagent/attachments 持久化与 Data URI 展开
 │  ├─ background_jobs.py      # 后台长耗时命令进程管理、~/.myagent/jobs 落盘日志与进程树终止
+│  ├─ subagents.py            # 子 Agent 执行引擎、实时进展追踪、零摘要模型思考原文记录与持久化清理
 │  ├─ magpie.py               # 本地 Magpie 网关自动发现（gateway.json）与 /v1/models 目录拉取
-│  ├─ model_manager.py        # 多模型目录统一管理、主/摘要模型选择校验与持久化
+│  ├─ model_manager.py        # 多模型目录统一管理、主/摘要模型选择持久化与子 Agent 动态模型构建
 │  ├─ desktop.py              # 桌面启动器、后台 Uvicorn 服务与 pywebview 原生窗口
 │  ├─ schemas.py              # Pydantic 请求体（任务、重命名、模型选择）与工具数据结构
 │  ├─ sessions.py             # ~/.myagent/sessions 独立 JSON 原子读写与目录分组
 │  ├─ tasks.py                # Session / TaskRecord / TaskManager 状态管理
-│  ├─ agent.py                # Agent 主循环、正文流式推送与并发标题任务编排
+│  ├─ agent.py                # Agent 主循环、正文流式推送、同轮子 Agent 并行执行与并发标题任务编排
 │  ├─ thinking.py             # 思考累积、标点分段、正文提前结算尾巴、并发摘要与降级
 │  ├─ model.py                # OpenAICompatClient / DeepSeekClient 流式调用与多厂商推理参数适配
 │  ├─ events.py               # SSE 事件模型与序列化
 │  └─ tools/
 │     ├─ base.py              # ToolContext、ToolError 与基础定义
-│     ├─ registry.py          # 工具注册、参数校验与分发
+│     ├─ registry.py          # 工具注册、参数校验与分发（区分主 Agent 注册表与子 Agent 基础注册表）
 │     ├─ files.py             # read_file / write_file / list_files 与路径沙界校验
-│     └─ commands.py          # run_command 非交互执行、超时与进程树终止
+│     ├─ commands.py          # run_command 非交互执行、超时与进程树终止
+│     └─ subagents.py         # run_subagent / subagent_status（仅暴露给主模型）
 ├─ static/
 │  ├─ index.html              # 单页工作台模板（含 SVG 图标雪碧图）
 │  ├─ styles.css              # 工作台、目录侧栏、思考/工具行与 Markdown 排版样式
@@ -127,6 +131,7 @@ myagent/
 │  ├─ test_markdown.py
 │  ├─ test_models.py
 │  ├─ test_multimodal_jobs.py
+│  ├─ test_subagents.py
 │  ├─ test_sessions.py
 │  ├─ test_desktop.py
 │  ├─ test_installer.py
@@ -269,6 +274,15 @@ myagent/
 | `run_command` | `command`、`timeout_seconds`、`background`、`initial_wait_seconds` | 前台返回退出码/stdout/stderr；`background=true` 立即返回 `job_id`、PID、状态、初始日志与落盘日志路径 | 工作目录固定为当前工作区；`stdin=DEVNULL` 禁交互；Windows 统一 `CREATE_NO_WINDOW`；后台模式不受单轮超时限制（并发上限 16） |
 | `command_status` | `job_id`（可选）、`tail_lines`、`offset`、`wait_seconds` | 单个后台任务状态、耗时、退出码、尾部或按字节偏移增量日志；不传 `job_id` 时返回全部后台任务列表 | 日志落盘于 `~/.myagent/jobs/<job_id>.log`，单次读取上限 64 KB；等待时间上限 30 秒 |
 | `stop_command` | `job_id` | 终止后的任务状态与末尾日志 | Windows 调用 `taskkill /F /T /PID`（带 `CREATE_NO_WINDOW`）终止完整进程树；服务关闭时自动清理所有运行中后台进程 |
+| `run_subagent` | `task`、`name`、`model`、`reasoning_effort`、`system_prompt`、`background` | 同步模式返回子 Agent 最终输出、所用模型、轮次、工具次数与耗时；`background=true` 立即返回 `subagent_id` 与初始状态 | 仅暴露给主模型（子 Agent 仅使用 `build_subagent_registry()` 6 个基础工具防止递归）；并发上限 8；动态按 `ModelManager.build_subagent_client` 路由至主模型指定的任意已注册模型；跳过 `ThinkingTracker` 不调用摘要模型；对用户严格只读不可修改 |
+| `subagent_status` | `subagent_id`（可选）、`wait_seconds` | 单个子 Agent 状态、当前步骤、最近工具与最终结果；不传 `subagent_id` 时返回当前会话全部子 Agent 列表 | 仅暴露给主模型；等待时间上限 60 秒 |
+
+### 8.4 自主子 Agent 编排与只读约束（`app/subagents.py`、`app/tools/subagents.py`）
+
+- 模型定义与隔离：主 Agent 系统提示词动态注入当前可用模型清单（ID、展示名、支持的 `reasoning_levels`），主模型在调用 `run_subagent` 时可指定 `model` 与 `reasoning_effort`（支持精确 ID、`source::id`、展示名与唯一后缀解析，留空则沿用当前主模型），通过 `ModelManager.build_subagent_client` 构造独立客户端与独立 `cache_key=f"myagent-sub-{subagent_id}"`。
+- 工具能力对等与防递归：子 Agent 内部运行独立的多轮 OpenAI Function Calling 循环，复用与主 Agent 完全一致的 6 个基础工具（`read_file` 含图片多模态展开、`write_file`、`list_files`、`run_command` 含前台/后台、`command_status`、`stop_command`）、工作目录沙界校验、工具失败回传与 `reasoning_content` 上下文保留；子 Agent 工具集不含 `run_subagent` / `subagent_status` 防止嵌套递归。主模型在同一轮中发起多个 `run_subagent` 调用时，由 `AgentRunner._execute_parallel_subagent_tools` 并行执行并按原序回填结果。
+- 零思考摘要模型调用：子 Agent 运行时不创建 `ThinkingTracker` 也不调用 `summarize()` / `generate_title()`，直接将流式 `reasoning_content` 原文记录在 `SubAgentRecord.transcript` 中供上下文回传与「任务」视图只读展示。
+- 对用户只读与停止联动：后端仅暴露 `GET /api/subagents` 与 `GET /api/subagents/{subagent_id}` 只读查询接口（不提供任何用户修改模型、提示词、配置或发送消息的写接口），快照显式携带 `user_modifiable: false` 与 `uses_summary_model: false`；前端「任务」视图与详情弹窗不渲染任何可编辑控件。子 Agent 进展随会话原子持久化于 `session.subagents`（重启加载时经 `sanitize_loaded_subagents` 清理残留运行态），并在用户停止主任务或应用关闭时联动终止子 Agent 及其前台子进程树。
 
 ### 8.2 多模态图片上下文协议（`app/attachments.py`、`app/agent.py`）
 
@@ -303,6 +317,8 @@ pending → running → completed
 | `GET` | `/api/jobs` | 列出所有后台长时间命令状态、耗时、PID 与退出码 |
 | `GET` | `/api/jobs/{job_id}/log` | 获取指定后台任务的最新日志尾部或按 `offset` 增量读取 |
 | `POST` | `/api/jobs/{job_id}/stop` | 从工作台一键终止指定后台任务及其子进程树 |
+| `GET` | `/api/subagents` | 只读列出当前会话全部子 Agent 的摘要状态、主模型定义的模型、当前步骤与工具统计 |
+| `GET` | `/api/subagents/{subagent_id}` | 只读获取指定子 Agent 的完整配置、思考原文、工具调用时间线与最终输出（无任何用户写接口） |
 | `POST` | `/api/tasks` | 提交任务（支持 `prompt` 与 `attachments` 列表，允许纯图或图文混发）并启动执行（`202`）；任务运行中返回 `409`，配置缺失返回 `503` |
 | `GET` | `/api/tasks/{task_id}/events` | 订阅任务 SSE 事件流，支持 `Last-Event-ID` 断点续传与 15 秒心跳 |
 | `POST` | `/api/tasks/{task_id}/stop` | 幂等请求停止当前任务并终止子进程 |
@@ -329,6 +345,9 @@ pending → running → completed
 | `model.message` | 模型中间文本或最终回复完成（含 `message_id` 时对流式消息定稿收尾） |
 | `tool.started` | 工具开始执行 |
 | `tool.finished` | 工具执行完成（成功或失败） |
+| `subagent.started` | 主模型派发的子 Agent 开始运行（携带名称、定义模型、思考强度与初始状态） |
+| `subagent.updated` | 子 Agent 执行进展更新（思考流、工具开始/完成、当前步骤或输出增量） |
+| `subagent.finished` | 子 Agent 进入终态（完成、失败或随主任务停止） |
 | `task.completed` | 任务正常完成 |
 | `task.failed` | 模型或运行异常导致任务失败 |
 | `task.stopped` | 用户手动停止任务 |

@@ -20,6 +20,7 @@ from app.tools.registry import ToolRegistry
 if TYPE_CHECKING:
     from app.attachments import AttachmentStore
     from app.background_jobs import BackgroundJobManager
+    from app.subagents import SubAgentManager, SubAgentModelFactory
 
 
 logger = logging.getLogger("myagent.agent")
@@ -33,8 +34,11 @@ class TaskStopped(Exception):
     """任务已被用户停止。"""
 
 
-def build_system_prompt(workspace: str) -> str:
-    return (
+def build_system_prompt(
+    workspace: str,
+    available_models: list[dict[str, Any]] | None = None,
+) -> str:
+    prompt = (
         "你是 MyAgent，一个在用户本地工作目录中执行任务的个人 Agent。\n"
         f"当前工作目录：{workspace}\n\n"
         "工作规则：\n"
@@ -42,10 +46,26 @@ def build_system_prompt(workspace: str) -> str:
         "2. 文件路径优先使用相对工作目录的路径；所有操作都限制在当前工作目录内。\n"
         "3. 普通短命令直接调用 run_command 执行；对于模型训练、长编译、持续构建等长时间运行的指令，"
         "使用 run_command(background=true) 在后台启动，并用 command_status 追踪日志进度或用 stop_command 终止；不要执行需要交互输入的命令。\n"
-        "4. 每次工具调用后，根据返回结果决定下一步：继续调用工具，或给出最终回复。\n"
-        "5. 工具失败时说明可读原因，并根据错误决定重试、调整方案或结束任务。\n"
-        "6. 任务完成后，用简洁的中文总结你做了什么、结果如何；不要输出与任务无关的内容。"
+        "4. 当任务可以拆分、并行调研或需要不同专长模型协作时，你可以自主调用 run_subagent 派发子 Agent，"
+        "并按需通过 model 和 reasoning_effort 参数为子 Agent 定义模型（留空则沿用当前主模型），用 subagent_status 查询后台子 Agent 进展。"
+        "子 Agent 具备与你相同的本地文件/命令工具能力，其进展会实时显示在「任务」视图中（只读不可被用户修改，也不调用思考摘要模型）。\n"
+        "5. 每次工具调用后，根据返回结果决定下一步：继续调用工具，或给出最终回复。\n"
+        "6. 工具失败时说明可读原因，并根据错误决定重试、调整方案或结束任务。\n"
+        "7. 任务完成后，用简洁的中文总结你做了什么、结果如何；不要输出与任务无关的内容。"
     )
+    if available_models:
+        lines = ["\n\n可用于定义子 Agent 的已注册模型列表（传入 run_subagent 的 model 参数）："]
+        for item in available_models:
+            model_id = str(item.get("id") or "").strip()
+            if not model_id:
+                continue
+            display = str(item.get("display_name") or item.get("label") or model_id)
+            levels = item.get("reasoning_levels") or []
+            effort_part = f"；支持思考强度：{', '.join(levels)}" if levels else ""
+            lines.append(f"- `{model_id}`（{display}{effort_part}）")
+        if len(lines) > 1:
+            prompt += "\n".join(lines)
+    return prompt
 
 
 class AgentRunner:
@@ -59,6 +79,9 @@ class AgentRunner:
         on_auto_title: TitleUpdateHandler | None = None,
         job_manager: "BackgroundJobManager | None" = None,
         attachment_store: "AttachmentStore | None" = None,
+        subagent_manager: "SubAgentManager | None" = None,
+        subagent_model_factory: "SubAgentModelFactory | None" = None,
+        available_models: list[dict[str, Any]] | None = None,
     ) -> None:
         self.task = task
         self.session = session
@@ -68,6 +91,9 @@ class AgentRunner:
         self._on_auto_title = on_auto_title
         self.job_manager = job_manager
         self.attachment_store = attachment_store
+        self.subagent_manager = subagent_manager
+        self.subagent_model_factory = subagent_model_factory
+        self._available_models = copy.deepcopy(available_models) if available_models else None
         self._thinking: ThinkingTracker | None = None
         self._title_task: asyncio.Task[None] | None = None
         self._active_stream: tuple[str, list[str]] | None = None
@@ -187,6 +213,7 @@ class AgentRunner:
                 )
                 return
         except TaskStopped:
+            await self._safe_stop_subagents()
             await self._finalize_partial_stream()
             await self._safe_cancel_thinking()
             await self._safe_cancel_title()
@@ -198,6 +225,7 @@ class AgentRunner:
                 {"message": "任务已停止。"},
             )
         except ModelError as exc:
+            await self._safe_stop_subagents()
             await self._finalize_partial_stream()
             await self._safe_cancel_thinking()
             await self._safe_cancel_title()
@@ -210,6 +238,7 @@ class AgentRunner:
                 {"message": exc.message},
             )
         except asyncio.CancelledError:
+            await self._safe_stop_subagents()
             await self._finalize_partial_stream()
             await self._safe_cancel_thinking()
             await self._safe_cancel_title()
@@ -224,6 +253,7 @@ class AgentRunner:
             raise
         except Exception as exc:  # noqa: BLE001 - 任务边界必须兜底，服务不能退出
             logger.warning("任务异常 task=%s type=%s", task.id, type(exc).__name__)
+            await self._safe_stop_subagents()
             await self._finalize_partial_stream()
             await self._safe_cancel_thinking()
             await self._safe_cancel_title()
@@ -278,7 +308,12 @@ class AgentRunner:
             self._hydrate_message_for_api(msg) for msg in self.session.messages
         ]
         return [
-            {"role": "system", "content": build_system_prompt(self.task.workspace)},
+            {
+                "role": "system",
+                "content": build_system_prompt(
+                    self.task.workspace, self._available_models
+                ),
+            },
             *hydrated,
         ]
 
@@ -340,11 +375,16 @@ class AgentRunner:
         self.session.save()
 
         read_images: list[dict[str, Any]] = []
-        for call in tool_calls:
-            self._raise_if_stopped()
-            image_meta = await self._execute_tool(call)
-            if image_meta is not None:
-                read_images.append(image_meta)
+        if len(tool_calls) > 1 and all(
+            call.name == "run_subagent" for call in tool_calls
+        ):
+            await self._execute_parallel_subagent_tools(tool_calls)
+        else:
+            for call in tool_calls:
+                self._raise_if_stopped()
+                image_meta = await self._execute_tool(call)
+                if image_meta is not None:
+                    read_images.append(image_meta)
 
         if read_images:
             paths = "、".join(
@@ -360,14 +400,107 @@ class AgentRunner:
             )
             self.session.save()
 
+    def _build_tool_context(self, tool_call_id: str) -> ToolContext:
+        return ToolContext(
+            workspace=self.task.workspace,
+            task=self.task,
+            session=self.session,
+            tool_call_id=tool_call_id,
+            job_manager=self.job_manager,
+            attachment_store=self.attachment_store,
+            subagent_manager=self.subagent_manager,
+            subagent_model_factory=self.subagent_model_factory,
+        )
+
+    @staticmethod
+    def _parse_display_arguments(raw: str) -> Any:
+        try:
+            return json.loads(raw) if raw.strip() else {}
+        except json.JSONDecodeError:
+            return raw
+
+    async def _execute_parallel_subagent_tools(
+        self, tool_calls: list[ToolCallRequest]
+    ) -> None:
+        """同轮发起多个 run_subagent 时并行执行，并按原始调用顺序回填结果。"""
+        task = self.task
+        display_args_list: list[Any] = []
+        for call in tool_calls:
+            self._raise_if_stopped()
+            display_arguments = self._parse_display_arguments(call.arguments)
+            display_args_list.append(display_arguments)
+            await task.publish(
+                "tool.started",
+                {
+                    "tool_call_id": call.id,
+                    "name": call.name,
+                    "arguments": display_arguments,
+                },
+            )
+            self.session.record_tool_started(
+                task.id, call.id, call.name, display_arguments
+            )
+            task.tool_count += 1
+
+        results = await self._await_or_stop(
+            asyncio.gather(
+                *(
+                    self.registry.execute(
+                        call.name,
+                        call.arguments,
+                        self._build_tool_context(call.id),
+                    )
+                    for call in tool_calls
+                )
+            )
+        )
+        for call, display_arguments, result in zip(
+            tool_calls, display_args_list, results
+        ):
+            error = result.error.model_dump() if result.error else None
+            logger.info(
+                "工具完成 task=%s tool=%s ok=%s duration_ms=%s",
+                task.id,
+                call.name,
+                result.ok,
+                result.duration_ms,
+            )
+            self.session.record_tool_finished(
+                task.id,
+                call.id,
+                call.name,
+                display_arguments,
+                result.ok,
+                result.data,
+                error,
+                result.duration_ms,
+            )
+            await task.publish(
+                "tool.finished",
+                {
+                    "tool_call_id": call.id,
+                    "name": call.name,
+                    "arguments": display_arguments,
+                    "ok": result.ok,
+                    "data": result.data,
+                    "error": error,
+                    "duration_ms": result.duration_ms,
+                },
+            )
+            self.session.messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": call.id,
+                    "content": json.dumps(
+                        result.model_dump(mode="json"), ensure_ascii=False
+                    ),
+                }
+            )
+        self.session.save()
+
     async def _execute_tool(self, call: ToolCallRequest) -> dict[str, Any] | None:
         task = self.task
-        display_arguments: Any
-        try:
-            parsed = json.loads(call.arguments) if call.arguments.strip() else {}
-            display_arguments = parsed
-        except json.JSONDecodeError:
-            display_arguments = call.arguments
+        display_arguments = self._parse_display_arguments(call.arguments)
 
         await task.publish(
             "tool.started",
@@ -386,12 +519,7 @@ class AgentRunner:
             self.registry.execute(
                 call.name,
                 call.arguments,
-                ToolContext(
-                    workspace=task.workspace,
-                    task=task,
-                    job_manager=self.job_manager,
-                    attachment_store=self.attachment_store,
-                ),
+                self._build_tool_context(call.id),
             )
         )
         error = result.error.model_dump() if result.error else None
@@ -562,6 +690,15 @@ class AgentRunner:
         try:
             await tracker.cancel()
         except asyncio.CancelledError:
+            pass
+
+    async def _safe_stop_subagents(self) -> None:
+        manager = self.subagent_manager
+        if manager is None:
+            return
+        try:
+            await manager.stop_for_task(self.task.id)
+        except (asyncio.CancelledError, Exception):  # noqa: BLE001
             pass
 
     async def _safe_cancel_title(self) -> None:

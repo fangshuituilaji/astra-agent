@@ -98,7 +98,8 @@ class ApiTestCase(unittest.TestCase):
             self.assertEqual(state.status_code, 200)
             payload = state.json()
             self.assertEqual(payload["model"], "deepseek-chat")
-            self.assertEqual(len(payload["tools"]), 6)
+            self.assertEqual(len(payload["tools"]), 8)
+            self.assertEqual(payload["subagents"], [])
             self.assertEqual(payload["session"]["transcript"], [])
             self.assertIsNone(payload["task"])
             self.assertNotIn("test-secret-key-value", state.text)
@@ -162,6 +163,8 @@ class ApiTestCase(unittest.TestCase):
                 'id="openToolsBtn"',
                 'id="sidebarGatewayBtn"',
                 'id="topTasksBtn"',
+                'id="subagentsList"',
+                'id="subagentModal"',
             ):
                 self.assertIn(element_id, html)
             for selector in (".hero-mode", ".view-switch", ".settings-popover", ".tasks-view"):

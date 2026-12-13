@@ -8,7 +8,8 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from app.attachments import AttachmentStore
     from app.background_jobs import BackgroundJobManager
-    from app.tasks import TaskRecord
+    from app.subagents import SubAgentManager, SubAgentModelFactory
+    from app.tasks import Session, TaskRecord
 
 
 @dataclass
@@ -17,8 +18,12 @@ class ToolContext:
 
     workspace: str
     task: "TaskRecord | None" = None
+    session: "Session | None" = None
+    tool_call_id: str = ""
     job_manager: "BackgroundJobManager | None" = None
     attachment_store: "AttachmentStore | None" = None
+    subagent_manager: "SubAgentManager | None" = None
+    subagent_model_factory: "SubAgentModelFactory | None" = None
 
 
 class ToolError(Exception):

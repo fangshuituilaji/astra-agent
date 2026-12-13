@@ -28,12 +28,13 @@
   - 参数非法、文件不存在、目录当文件读、超长写入均返回结构化错误，不抛出未捕获异常。
   - `run_command` 固定在工作目录非交互运行，Windows 下启动命令与 `taskkill` 均携带 `CREATE_NO_WINDOW` 后台静默不弹控制台窗口，前台超时必终止子进程树；`background=true` 后台命令在对话结束后持续存活、日志落盘可经 `command_status` / `/api/jobs/{id}/log` 追踪并可经 `stop_command` / `/api/jobs/{id}/stop` 终止进程树。
 
-### 2.2 Agent 主循环与思考分段摘要（含 Magpie 多模型与流式输出）
+### 2.2 Agent 主循环与思考分段摘要（含 Magpie 多模型、子 Agent 协作与流式输出）
 
-- 对应代码：`app/agent.py`、`app/model.py`、`app/magpie.py`、`app/model_manager.py`、`app/thinking.py`、`app/events.py`
-- 聚焦测试：`tests.test_agent`、`tests.test_thinking`、`tests.test_models`
-- 浏览器验证：涉及思考展示、模型切换、正文流式输出或停止中断时，用假 Magpie 网关验证模型列表拉取、主模型/思考摘要模型独立切换、刷新持久化、“流式”场景（确认 `.message.agent.streaming` 逐帧渲染与主/摘要模型分流）、“短思考”与“停止”场景
+- 对应代码：`app/agent.py`、`app/subagents.py`、`app/tools/subagents.py`、`app/model.py`、`app/magpie.py`、`app/model_manager.py`、`app/thinking.py`、`app/events.py`
+- 聚焦测试：`tests.test_agent`、`tests.test_subagents`、`tests.test_thinking`、`tests.test_models`
+- 浏览器验证：涉及思考展示、模型切换、正文流式输出、子 Agent 派发或停止中断时，用假 Magpie 网关验证模型列表拉取、主模型/思考摘要模型独立切换、刷新持久化、“流式”场景、“短思考”与“停止”场景，以及“子Agent”场景（确认主模型调用指定模型子 Agent、任务视图只读卡片与详情弹窗展示定义模型/思考原文/工具调用且零可编辑控件、刷新后恢复）
 - 达成目标与通过标准：
+  - 主模型可通过 `run_subagent` / `subagent_status` 自主派发并定义子 Agent 模型与思考强度（支持同步、同轮并行与后台模式）；子 Agent 复用 6 个基础工具（不含子 Agent 工具防递归），全程零思考摘要模型调用（长思考保留原文），所有子 Agent 接口严格只读（写方法返回 `405`），进展持久化于会话并在主任务停止时联动终止。
   - 自动发现 `~/.config/magpie/gateway.json`（或 `MAGPIE_BASE_URL`）拉取 `/v1/models`，过滤非对话模型；Magpie 离线时平滑回退 `.env` 直连配置。
   - 主模型、按模型思考强度（`reasoning_effort` / `model_efforts`）与思考摘要模型可独立选择（含“跟随主模型”与指定具体模型）并持久化至 `config.json`（与桌面工作目录互不覆盖），实际请求准确路由至对应模型并透传所选 `reasoning_effort`（选 `none` 时关闭思考）；任务运行中切换返回 `409`，非法模型或模型不支持的 effort 返回 `422`。
   - 同一会话多轮对话与连续工具调用的主对话请求稳定携带一致的 `prompt_cache_key`、粘性会话请求头（`session_id` / `x-session-id` / `x-session-affinity` / `x-conversation-id`）以及字节级一致的前缀消息与工具 Schema，新建/切换会话自动更新缓存键，摘要/标题辅助请求不污染主会话缓存键，且上游拒收 `prompt_cache_key` / `stream_options` 时自动回退重试成功。

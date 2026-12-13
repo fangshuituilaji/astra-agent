@@ -40,6 +40,7 @@ class Session:
     workspace: str = ""
     messages: list[dict[str, Any]] = field(default_factory=list)
     transcript: list[dict[str, Any]] = field(default_factory=list)
+    subagents: list[dict[str, Any]] = field(default_factory=list)
     tool_count: int = 0
     created_at: str = field(default_factory=utc_now_iso)
     updated_at: str = field(default_factory=utc_now_iso)
@@ -80,11 +81,15 @@ class Session:
             "tool_count": self.tool_count,
             "messages": copy.deepcopy(self.messages),
             "transcript": copy.deepcopy(self.transcript),
+            "subagents": copy.deepcopy(self.subagents),
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Session:
+        from app.subagents import sanitize_loaded_subagents
+
         transcript = sanitize_loaded_transcript(list(data.get("transcript") or []))
+        subagents = sanitize_loaded_subagents(list(data.get("subagents") or []))
         created_at = str(data.get("created_at") or utc_now_iso())
         updated_at = str(data.get("updated_at") or created_at)
         tool_count = data.get("tool_count")
@@ -99,6 +104,7 @@ class Session:
             workspace=str(data.get("workspace") or ""),
             messages=copy.deepcopy(list(data.get("messages") or [])),
             transcript=transcript,
+            subagents=subagents,
             tool_count=tool_count,
             created_at=created_at,
             updated_at=updated_at,
@@ -111,10 +117,24 @@ class Session:
         self.workspace = ""
         self.messages.clear()
         self.transcript.clear()
+        self.subagents.clear()
         self.tool_count = 0
         now = utc_now_iso()
         self.created_at = now
         self.updated_at = now
+
+    def upsert_subagent(self, record: dict[str, Any]) -> None:
+        subagent_id = str(record.get("subagent_id") or "")
+        if not subagent_id:
+            return
+        copied = copy.deepcopy(record)
+        for index, existing in enumerate(self.subagents):
+            if existing.get("subagent_id") == subagent_id:
+                self.subagents[index] = copied
+                self.save()
+                return
+        self.subagents.append(copied)
+        self.save()
 
     def record_user(
         self,

@@ -394,6 +394,126 @@ class ModelManager:
             )
         return None
 
+    def resolve_model_info(
+        self,
+        model: str | None = None,
+        source: str | None = None,
+    ) -> ModelInfo | None:
+        """为主模型或子 Agent 解析可用模型信息（支持 source::id、精确 ID、展示名与唯一后缀匹配）。"""
+        cleaned = (model or "").strip()
+        resolved_source = (source or "").strip().lower() or None
+        if not cleaned:
+            info = self._find_model(self.selection.main_model, self.selection.main_source)
+            return info or self._pick_default_main()
+
+        if "::" in cleaned and not resolved_source:
+            prefix, rest = cleaned.split("::", 1)
+            prefix_low = prefix.strip().lower()
+            if prefix_low in ("magpie", "direct") and rest.strip():
+                resolved_source = prefix_low
+                cleaned = rest.strip()
+
+        exact = self._find_model(cleaned, resolved_source)
+        if exact is not None:
+            return exact
+
+        candidates = [
+            item
+            for item in self.available_models()
+            if not resolved_source or item.source == resolved_source
+        ]
+        low = cleaned.lower()
+        for item in candidates:
+            if item.id.lower() == low:
+                return item
+        for item in candidates:
+            if item.display_name.lower() == low or item.label.lower() == low:
+                return item
+        suffix_matches = [
+            item
+            for item in candidates
+            if item.id.rsplit("/", 1)[-1].lower() == low
+        ]
+        if len(suffix_matches) == 1:
+            return suffix_matches[0]
+        return None
+
+    def describe_available_models(self) -> list[dict[str, Any]]:
+        """返回供主模型系统提示词参考的可用模型目录（顺序确定以稳定前缀缓存）。"""
+        entries: list[dict[str, Any]] = []
+        for item in self.available_models():
+            entries.append(
+                {
+                    "id": item.id,
+                    "source": item.source,
+                    "display_name": item.display_name,
+                    "label": item.label,
+                    "reasoning": item.reasoning,
+                    "reasoning_levels": list(item.reasoning_levels),
+                    "active_effort": self.effective_effort_for(item),
+                }
+            )
+        return entries
+
+    def build_subagent_client(
+        self,
+        model: str | None = None,
+        reasoning_effort: str | None = None,
+    ) -> tuple[OpenAICompatClient, dict[str, Any]]:
+        """按主模型指定的模型与思考强度构造子 Agent 客户端（子 Agent 不使用摘要模型）。"""
+        requested = (model or "").strip() or None
+        info = self.resolve_model_info(requested)
+        if info is None:
+            available_ids = [item.id for item in self.available_models()]
+            if requested:
+                avail_hint = (
+                    f"当前可用模型：{', '.join(available_ids)}"
+                    if available_ids
+                    else "当前没有可用的已注册模型。"
+                )
+                raise ValueError(f"子 Agent 指定的模型不可用或未注册：{requested}。{avail_hint}")
+            raise ModelError(self.config_error or "模型未配置，无法启动子 Agent。")
+
+        endpoint = self._endpoint_for(info.source, info.id)
+        if endpoint is None:
+            raise ModelError(self.config_error or f"模型端点不可用：{info.id}")
+
+        effort: str | None
+        if reasoning_effort is not None and reasoning_effort.strip():
+            cleaned_effort = reasoning_effort.strip().lower()
+            if not info.reasoning:
+                if cleaned_effort != "none":
+                    raise ValueError(f"模型 {info.id} 不支持设置思考强度。")
+                effort = None
+            else:
+                allowed = info.reasoning_levels or _FALLBACK_EFFORT_LEVELS
+                if cleaned_effort not in allowed:
+                    raise ValueError(
+                        f"思考强度 {cleaned_effort} 不受模型 {info.id} 支持"
+                        f"（可选：{' / '.join(allowed)}）。"
+                    )
+                effort = cleaned_effort
+        elif (
+            info.id == self.selection.main_model
+            and info.source == self.selection.main_source
+        ):
+            effort = self.selection.reasoning_effort
+        else:
+            effort = self.effective_effort_for(info)
+
+        client = OpenAICompatClient(
+            main_endpoint=endpoint,
+            summary_endpoint=endpoint,
+            reasoning_effort=effort,
+        )
+        meta = {
+            "model": info.id,
+            "model_display": info.label or info.display_name or info.id,
+            "model_source": info.source,
+            "reasoning_effort": effort,
+        }
+        return client, meta
+
     def build_client(self) -> OpenAICompatClient:
         """按当前激活的主模型、思考强度与摘要模型构造客户端。"""
         main_endpoint = self._endpoint_for(

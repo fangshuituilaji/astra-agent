@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 MODEL_NAME = "fake-deepseek"
 SUMMARY_MARKER = "思考摘要器"
 TITLE_MARKER = "会话标题生成器"
+SUBAGENT_MARKER = "你是 MyAgent 派发的子 Agent"
 
 FAKE_MAGPIE_MODELS = [
     {
@@ -300,8 +301,15 @@ class Handler(BaseHTTPRequestHandler):
         )
         total_tools = sum(1 for message in messages if message.get("role") == "tool")
 
+        is_subagent = SUBAGENT_MARKER in system_text
         reasoning, payload = self.pick_response(
-            prompt, tool_count, prompts, req_model, image_count, total_tools
+            prompt,
+            tool_count,
+            prompts,
+            req_model,
+            image_count,
+            total_tools,
+            is_subagent=is_subagent,
         )
         if body.get("stream"):
             slow_stream = "流式" in prompt
@@ -319,8 +327,43 @@ class Handler(BaseHTTPRequestHandler):
         req_model: str = MODEL_NAME,
         image_count: int = 0,
         total_tools: int = 0,
+        is_subagent: bool = False,
     ) -> tuple[str, dict]:
         history_text = "\n".join(all_prompts or [prompt])
+        if is_subagent:
+            if tool_count == 0:
+                return (
+                    f"[子Agent长思考原文 · 模型 {req_model}] " + LONG_REASONING_SENTENCE * 10,
+                    tool_response("list_files", {"path": "."}, call_id="call_sub_1"),
+                )
+            if tool_count == 1:
+                return (
+                    f"[子Agent二轮思考 · 模型 {req_model}] 已列出目录，继续读取 AGENTS.md。",
+                    tool_response("read_file", {"path": "AGENTS.md"}, call_id="call_sub_2"),
+                )
+            return (
+                f"[子Agent收尾思考 · 模型 {req_model}] 所有巡检已完成。",
+                text_response(
+                    f"子 Agent（模型 `{req_model}`）已完成目录巡检并读取 `AGENTS.md`："
+                    "确认每次改动需编写测试、提交中文 Git commit 并通过内置浏览器验证。"
+                ),
+            )
+        if "子agent" in prompt.lower() or "子代理" in prompt:
+            if tool_count == 0:
+                return SHORT_REASONING, tool_response(
+                    "run_subagent",
+                    {
+                        "name": "目录巡检子Agent",
+                        "model": "kimi/k3.1-pro",
+                        "reasoning_effort": "high",
+                        "task": "列出当前工作目录并读取 AGENTS.md，总结核心开发约束。",
+                    },
+                    call_id="call_main_sub_1",
+                )
+            return MEDIUM_REASONING, text_response(
+                "主 Agent 已派发由 `kimi/k3.1-pro` 驱动的 **目录巡检子Agent** 完成本地巡检。"
+                "你可以在「任务」视图中只读查看该子 Agent 的模型、思考原文与工具调用进展。"
+            )
         if "后台" in prompt:
             if tool_count == 0:
                 py = sys.executable

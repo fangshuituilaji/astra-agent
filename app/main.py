@@ -39,6 +39,7 @@ from app.model import ModelClient, ModelError
 from app.model_manager import ModelManager
 from app.schemas import ModelSelectionRequest, SessionRenameRequest, TaskCreateRequest
 from app.sessions import SessionStore
+from app.subagents import SubAgentManager, SubAgentModelFactory
 from app.tasks import (
     SessionNotFoundError,
     TaskConflictError,
@@ -146,6 +147,10 @@ def create_app(
     )
     attachment_store = AttachmentStore(resolved_attachments_dir)
     job_manager = BackgroundJobManager(resolved_jobs_dir)
+    subagent_manager = SubAgentManager(
+        job_manager=job_manager,
+        attachment_store=attachment_store,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> Any:
@@ -156,6 +161,7 @@ def create_app(
         try:
             yield
         finally:
+            await subagent_manager.stop_all()
             await job_manager.stop_all()
 
     app = FastAPI(
@@ -173,6 +179,7 @@ def create_app(
     app.state.model_manager = resolved_model_manager
     app.state.attachment_store = attachment_store
     app.state.job_manager = job_manager
+    app.state.subagent_manager = subagent_manager
     app.state.default_workspace = workspace_default
     thinking_config = ThinkingConfig.from_settings(resolved_settings)
 
@@ -246,6 +253,7 @@ def create_app(
                 **models_info,
                 "tools": tool_registry.describe(),
                 "jobs": job_manager.list_jobs(),
+                "subagents": subagent_manager.list_for_session(task_manager.session),
                 "default_workspace": str(app.state.default_workspace),
                 "user_home": str(user_home_dir()),
             }
@@ -364,6 +372,25 @@ def create_app(
             "jobs": job_manager.list_jobs(),
         }
 
+    # 子 Agent 仅提供只读观测接口：禁止用户修改模型、提示词、配置或发送消息。
+    @app.get("/api/subagents")
+    async def list_subagents() -> dict[str, Any]:
+        return {
+            "subagents": subagent_manager.list_for_session(task_manager.session),
+        }
+
+    @app.get("/api/subagents/{subagent_id}")
+    async def get_subagent_detail(subagent_id: str) -> Any:
+        detail = subagent_manager.get_detail(
+            subagent_id, session=task_manager.session
+        )
+        if detail is None:
+            return JSONResponse(
+                status_code=404,
+                content=_error_detail(f"子 Agent 不存在：{subagent_id}"),
+            )
+        return {"subagent": detail}
+
     @app.get("/api/sessions")
     async def list_sessions() -> dict[str, Any]:
         return task_manager.list_sessions_payload()
@@ -441,6 +468,33 @@ def create_app(
                 content=_error_detail(str(exc)),
             )
 
+        subagent_model_factory: SubAgentModelFactory
+        if app.state.model is not None:
+            injected_factory = getattr(app.state.model, "build_subagent_client", None)
+            if callable(injected_factory):
+                subagent_model_factory = injected_factory
+            else:
+                def _injected_subagent_factory(
+                    requested_model: str | None,
+                    requested_effort: str | None,
+                ) -> tuple[ModelClient, dict[str, Any]]:
+                    label = (
+                        (requested_model or "").strip()
+                        or resolved_model_manager.active_model_label()
+                    )
+                    return app.state.model, {
+                        "model": label,
+                        "model_display": label,
+                        "model_source": "direct",
+                        "reasoning_effort": (
+                            (requested_effort or "").strip().lower() or None
+                        ),
+                    }
+
+                subagent_model_factory = _injected_subagent_factory
+        else:
+            subagent_model_factory = resolved_model_manager.build_subagent_client
+
         runner = AgentRunner(
             task=task,
             session=task_manager.session,
@@ -450,6 +504,9 @@ def create_app(
             on_auto_title=task_manager.apply_auto_title,
             job_manager=job_manager,
             attachment_store=attachment_store,
+            subagent_manager=subagent_manager,
+            subagent_model_factory=subagent_model_factory,
+            available_models=resolved_model_manager.describe_available_models(),
         )
         task_manager.start_runner(task, runner.run())
         return {
@@ -513,6 +570,7 @@ def create_app(
             task = await task_manager.stop_task(task_id)
         except TaskNotFoundError as exc:
             return JSONResponse(status_code=404, content=_error_detail(str(exc)))
+        await subagent_manager.stop_for_task(task.id)
         return {
             "task_id": task.id,
             "status": task.state.value,

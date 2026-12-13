@@ -32,6 +32,7 @@
   <symbol id="menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
   <symbol id="sliders" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8M14 5v4M8 15v4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
   <symbol id="bolt" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+  <symbol id="subagent" viewBox="0 0 24 24"><circle cx="7" cy="7" r="3" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="17" cy="7" r="3" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="17" r="3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M9.5 8.8L11 14.2M14.5 8.8L13 14.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
   <symbol id="iconSend" viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 </svg>
 
@@ -191,8 +192,25 @@
               <div class="detail-row"><span>摘要模型</span><span id="summaryModelDetail">跟随主模型</span></div>
               <div class="detail-row"><span>运行模式</span><span>本地工作区</span></div>
               <div class="detail-row"><span>工作目录</span><span id="dirDetail" class="dir-detail" title="">—</span></div>
-              <div class="detail-row"><span>可用工具</span><span id="toolTotal">6 个</span></div>
+              <div class="detail-row"><span>可用工具</span><span id="toolTotal">8 个</span></div>
             </div>
+          </div>
+
+          <div class="gem-surface-card subagents-card-wrap">
+            <div class="section-head" id="subagentsSectionHead">
+              <div class="section-title-group">
+                <span class="section-title">子 Agent 任务</span>
+                <span class="readonly-pill" title="子 Agent 的模型与任务由主模型自主定义，用户仅可只读查看进展，且不调用思考摘要模型">主模型自主定义 · 只读</span>
+              </div>
+              <div class="model-panel-actions">
+                <span class="gateway-badge direct" id="subagentsCountBadge">共 0</span>
+                <button class="icon-btn" id="refreshSubagents" type="button" title="刷新子 Agent 进展" aria-label="刷新子 Agent 进展">
+                  <svg><use href="#refresh"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="jobs-empty-hint" id="subagentsEmptyHint">当前会话暂无子 Agent。主模型可自主调用 <code>run_subagent</code> 并为其定义模型，子 Agent 的工具调用、思考原文与结果将在此实时只读展示（不经过思考摘要模型）。</div>
+            <div class="subagents-list" id="subagentsList" hidden></div>
           </div>
 
           <div class="gem-surface-card jobs-card-wrap">
@@ -280,6 +298,24 @@
       </div>
     </div>
     <pre class="modal-log" id="jobLogBody"></pre>
+  </div>
+</div>
+
+<div class="modal" id="subagentModal" role="dialog" aria-modal="true" aria-label="子 Agent 任务进展（只读）" hidden>
+  <div class="modal-backdrop" id="subagentModalBackdrop"></div>
+  <div class="modal-card modal-card-wide">
+    <div class="modal-head">
+      <div class="modal-title-wrap">
+        <strong id="subagentModalTitle">子 Agent 进展</strong>
+        <span class="modal-sub" id="subagentModalMeta"></span>
+      </div>
+      <div class="modal-actions">
+        <span class="readonly-pill">只读 · 无摘要模型</span>
+        <button class="path-button" id="subagentModalRefresh" type="button">刷新</button>
+        <button class="modal-close" id="subagentModalClose" type="button" aria-label="关闭子 Agent 详情">×</button>
+      </div>
+    </div>
+    <div class="subagent-modal-body" id="subagentModalBody"></div>
   </div>
 </div>
 

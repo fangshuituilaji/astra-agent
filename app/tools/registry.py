@@ -161,7 +161,8 @@ class ToolRegistry:
         return "工具参数无效：" + "；".join(parts)
 
 
-def build_default_registry() -> ToolRegistry:
+def build_subagent_registry() -> ToolRegistry:
+    """构建子 Agent 专用的基础工具注册表（与主 Agent 工具能力一致，但不含子 Agent 派发工具以防递归）。"""
     from app.tools.commands import (
         COMMAND_STATUS_SPEC,
         RUN_COMMAND_SPEC,
@@ -177,5 +178,28 @@ def build_default_registry() -> ToolRegistry:
             RUN_COMMAND_SPEC,
             COMMAND_STATUS_SPEC,
             STOP_COMMAND_SPEC,
+        ]
+    )
+
+
+def build_default_registry() -> ToolRegistry:
+    from app.tools.commands import (
+        COMMAND_STATUS_SPEC,
+        RUN_COMMAND_SPEC,
+        STOP_COMMAND_SPEC,
+    )
+    from app.tools.files import LIST_FILES_SPEC, READ_FILE_SPEC, WRITE_FILE_SPEC
+    from app.tools.subagents import RUN_SUBAGENT_SPEC, SUBAGENT_STATUS_SPEC
+
+    return ToolRegistry(
+        [
+            READ_FILE_SPEC,
+            WRITE_FILE_SPEC,
+            LIST_FILES_SPEC,
+            RUN_COMMAND_SPEC,
+            COMMAND_STATUS_SPEC,
+            STOP_COMMAND_SPEC,
+            RUN_SUBAGENT_SPEC,
+            SUBAGENT_STATUS_SPEC,
         ]
     )

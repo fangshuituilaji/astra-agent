@@ -153,6 +153,12 @@ class SessionStore:
         if not isinstance(data.get("transcript"), list):
             data["transcript"] = []
         data["transcript"] = sanitize_loaded_transcript(data["transcript"])
+        if not isinstance(data.get("subagents"), list):
+            data["subagents"] = []
+        else:
+            from app.subagents import sanitize_loaded_subagents
+
+            data["subagents"] = sanitize_loaded_subagents(data["subagents"])
         return data
 
 

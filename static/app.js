@@ -54,6 +54,18 @@
   const jobsCountBadge = $("jobsCountBadge");
   const refreshJobsBtn = $("refreshJobs");
   const jobsListEl = $("jobsList");
+  const subagentsSectionHead = $("subagentsSectionHead");
+  const subagentsCountBadge = $("subagentsCountBadge");
+  const refreshSubagentsBtn = $("refreshSubagents");
+  const subagentsEmptyHint = $("subagentsEmptyHint");
+  const subagentsListEl = $("subagentsList");
+  const subagentModal = $("subagentModal");
+  const subagentModalBackdrop = $("subagentModalBackdrop");
+  const subagentModalClose = $("subagentModalClose");
+  const subagentModalRefresh = $("subagentModalRefresh");
+  const subagentModalTitle = $("subagentModalTitle");
+  const subagentModalMeta = $("subagentModalMeta");
+  const subagentModalBody = $("subagentModalBody");
   const jobLogModal = $("jobLogModal");
   const jobLogBackdrop = $("jobLogBackdrop");
   const jobLogClose = $("jobLogClose");
@@ -97,6 +109,8 @@
     run_command: "执行命令",
     command_status: "后台状态",
     stop_command: "停止后台",
+    run_subagent: "调用子 Agent",
+    subagent_status: "子 Agent 状态",
   };
   const INTRO_HTML = `
     <div class="intro">
@@ -139,6 +153,9 @@
   let backgroundJobs = [];
   let jobsPollTimer = null;
   let activeLogJobId = null;
+  let subagents = [];
+  let subagentsPollTimer = null;
+  let activeSubagentId = null;
   let activeView = "chat";
   let settingsOpen = false;
   let sidebarCollapsed = false;
@@ -543,6 +560,11 @@
       }
       setActiveView("chat");
       renderFromState(state);
+      if (Array.isArray(state.subagents)) {
+        renderSubagents(state.subagents);
+      } else {
+        renderSubagents([]);
+      }
       inputEl.focus();
     } catch (err) {
       addNotice("failed", err.message);
@@ -572,6 +594,7 @@
         thinkingCards.clear();
         messagesEl.innerHTML = "";
         renderFromState(state);
+        renderSubagents(Array.isArray(state.subagents) ? state.subagents : []);
       } else {
         renderSessionGroups(state.workspace_groups || []);
       }
@@ -647,6 +670,7 @@
     syncHeroMode();
     if (activeView === "tasks") {
       refreshJobs();
+      refreshSubagents();
     }
   }
 
@@ -868,6 +892,17 @@
     if (name === "command_status" || name === "stop_command") {
       return truncate(args.job_id || "全部后台任务", 90);
     }
+    if (name === "run_subagent") {
+      const parts = [];
+      if (args.name) parts.push(args.name);
+      if (args.model) parts.push(`模型: ${args.model}`);
+      if (args.background) parts.push("后台");
+      const prefix = parts.length ? `[${parts.join(" · ")}] ` : "";
+      return truncate(prefix + (args.task || ""), 96);
+    }
+    if (name === "subagent_status") {
+      return truncate(args.subagent_id || "全部子 Agent", 90);
+    }
     if (args.path) return truncate(args.path, 90);
     return "";
   }
@@ -926,6 +961,37 @@
         lines.push(`后台任务 ${payload.job_id || ""} · 状态 ${payload.status || ""} · 耗时 ${payload.elapsed_seconds ?? 0}s${typeof payload.exit_code === "number" ? ` · 退出码 ${payload.exit_code}` : ""}`);
         if (payload.output) lines.push(payload.output);
       }
+    } else if (name === "run_subagent") {
+      const modelLabel = payload.model_display || payload.model || "";
+      const effLabel = payload.reasoning_effort ? ` (${formatEffortLabel(payload.reasoning_effort)})` : "";
+      const stLabel = JOB_STATUS_TEXT[payload.status] || payload.status || "";
+      if (payload.subagent_id) {
+        lines.push(`子 Agent：${payload.name || "子 Agent"}（${payload.subagent_id}）`);
+      }
+      if (modelLabel) {
+        lines.push(`定义模型：${modelLabel}${effLabel} · 不使用思考摘要模型`);
+      }
+      if (stLabel) {
+        const meta = [`状态 ${stLabel}`];
+        if (typeof payload.turns === "number") meta.push(`${payload.turns} 轮`);
+        if (typeof payload.tool_count === "number") meta.push(`${payload.tool_count} 次工具`);
+        if (typeof payload.elapsed_seconds === "number") meta.push(`${payload.elapsed_seconds}s`);
+        lines.push(meta.join(" · "));
+      }
+      if (payload.note) lines.push(payload.note);
+      if (payload.result) lines.push(`\n${payload.result}`);
+    } else if (name === "subagent_status") {
+      if (Array.isArray(payload.subagents)) {
+        if (!payload.subagents.length) lines.push("(暂无子 Agent)");
+        else {
+          lines.push(payload.subagents.map((s) => `${s.subagent_id} [${s.status}] ${s.name} (${s.model}) · ${s.current_step || ""}`).join("\n"));
+        }
+      } else if (payload.subagent_id) {
+        const stLabel = JOB_STATUS_TEXT[payload.status] || payload.status || "";
+        lines.push(`子 Agent ${payload.name || ""}（${payload.subagent_id}）· 模型 ${payload.model_display || payload.model || ""} · 状态 ${stLabel} · 耗时 ${payload.elapsed_seconds ?? 0}s`);
+        if (payload.current_step) lines.push(`当前步骤：${payload.current_step}`);
+        if (payload.result) lines.push(`\n${payload.result}`);
+      }
     } else if (name === "run_command") {
       const stdout = (payload.stdout || "").replace(/\s+$/, "");
       const stderr = (payload.stderr || "").replace(/\s+$/, "");
@@ -955,11 +1021,13 @@
     const wrapper = document.createElement("div");
     wrapper.className = "tool";
     wrapper.dataset.callId = call.tool_call_id || "";
-    const iconName = (call.name === "run_command" || call.name === "command_status" || call.name === "stop_command")
-      ? "terminal"
-      : call.name === "list_files"
-        ? "folder"
-        : "file";
+    const iconName = (call.name === "run_subagent" || call.name === "subagent_status")
+      ? "subagent"
+      : (call.name === "run_command" || call.name === "command_status" || call.name === "stop_command")
+        ? "terminal"
+        : call.name === "list_files"
+          ? "folder"
+          : "file";
     wrapper.innerHTML = `
       <div class="tool-head">
         <span class="tool-icon">${icon(iconName)}</span>
@@ -973,6 +1041,19 @@
     wrapper.querySelector(".tool-name").textContent = call.name || "tool";
     wrapper.querySelector(".tool-path").textContent = toolSummary(call.name, call.arguments);
     const head = wrapper.querySelector(".tool-head");
+    if (call.name === "run_subagent") {
+      const jumpBtn = document.createElement("button");
+      jumpBtn.type = "button";
+      jumpBtn.className = "tool-jump-btn";
+      jumpBtn.textContent = "在任务中查看";
+      jumpBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const sid = wrapper.dataset.subagentId || "";
+        setActiveView("tasks");
+        if (sid) openSubagentModal(sid);
+      });
+      head.insertBefore(jumpBtn, head.querySelector(".status"));
+    }
     head.addEventListener("click", () => {
       const body = wrapper.querySelector(".tool-body");
       if (!body.textContent.trim()) return;
@@ -1023,6 +1104,9 @@
     wrapper.classList.remove("open");
     body.className = `tool-body${status === "error" ? " error" : ""}`;
     body.textContent = formatToolOutput(payload.name, payload.data, payload.error);
+    if (payload.name === "run_subagent" && payload.data && payload.data.subagent_id) {
+      wrapper.dataset.subagentId = payload.data.subagent_id;
+    }
     const oldStrip = wrapper.querySelector(".tool-image-strip");
     if (oldStrip) oldStrip.remove();
     if (
@@ -1341,7 +1425,16 @@
         if (["run_command", "command_status", "stop_command"].includes(data.name)) {
           refreshJobs();
         }
+        if (["run_subagent", "subagent_status"].includes(data.name)) {
+          refreshSubagents();
+        }
         showTyping();
+        break;
+      }
+      case "subagent.started":
+      case "subagent.updated":
+      case "subagent.finished": {
+        upsertSubagent(data);
         break;
       }
       case "session.title_updated": {
@@ -1382,6 +1475,7 @@
     sendBtn.textContent = "发送";
     closeEvents();
     refreshSessions();
+    refreshSubagents();
     focusInputIfIdle();
   }
 
@@ -1881,6 +1975,9 @@
     if (Array.isArray(state.jobs)) {
       renderBackgroundJobs(state.jobs);
     }
+    if (Array.isArray(state.subagents)) {
+      renderSubagents(state.subagents);
+    }
     const tools = Array.isArray(state.tools) ? state.tools : [];
     $("toolTotal").textContent = `${tools.length} 个`;
     const list = $("toolList");
@@ -2158,11 +2255,323 @@
   }
 
   const JOB_STATUS_TEXT = {
+    pending: "待处理",
     running: "运行中",
     completed: "已完成",
     failed: "失败",
     stopped: "已停止",
   };
+
+  function updateTasksBadge() {
+    const runningJobs = backgroundJobs.filter((j) => j.status === "running").length;
+    const runningSubs = subagents.filter((s) => s.status === "running" || s.status === "pending").length;
+    const runningTotal = runningJobs + runningSubs;
+    const totalCount = backgroundJobs.length + subagents.length;
+    const badgeCount = runningTotal || totalCount;
+    if (topTasksCount) {
+      topTasksCount.hidden = !badgeCount;
+      topTasksCount.textContent = String(badgeCount);
+    }
+    if (viewTabTasksCount) {
+      viewTabTasksCount.hidden = !badgeCount;
+      viewTabTasksCount.textContent = String(badgeCount);
+    }
+  }
+
+  function syncSubagentsPolling() {
+    const hasRunning = subagents.some((s) => s.status === "running" || s.status === "pending");
+    if (hasRunning && !subagentsPollTimer) {
+      subagentsPollTimer = setInterval(refreshSubagents, 2000);
+    } else if (!hasRunning && subagentsPollTimer) {
+      clearInterval(subagentsPollTimer);
+      subagentsPollTimer = null;
+    }
+  }
+
+  function upsertSubagent(item) {
+    if (!item || !item.subagent_id) return;
+    const next = [...subagents];
+    const idx = next.findIndex((entry) => entry.subagent_id === item.subagent_id);
+    if (idx >= 0) next[idx] = { ...next[idx], ...item };
+    else next.unshift(item);
+    // 关联对话流里的 run_subagent 工具卡片，便于用户直接跳转。
+    if (item.tool_call_id) {
+      const card = messagesEl.querySelector(`.tool[data-call-id="${CSS.escape(item.tool_call_id)}"]`);
+      if (card) card.dataset.subagentId = item.subagent_id;
+    }
+    renderSubagents(next);
+    if (activeSubagentId === item.subagent_id && subagentModal && !subagentModal.hidden) {
+      loadSubagentDetail(activeSubagentId);
+    }
+  }
+
+  function renderSubagents(items) {
+    subagents = Array.isArray(items) ? items : [];
+    const runningCount = subagents.filter((s) => s.status === "running" || s.status === "pending").length;
+    updateTasksBadge();
+    if (!subagentsListEl) return;
+    if (!subagents.length) {
+      if (subagentsSectionHead) subagentsSectionHead.hidden = false;
+      if (subagentsEmptyHint) subagentsEmptyHint.hidden = false;
+      subagentsListEl.hidden = true;
+      subagentsListEl.innerHTML = "";
+      if (subagentsCountBadge) {
+        subagentsCountBadge.className = "gateway-badge direct";
+        subagentsCountBadge.textContent = "共 0";
+      }
+      syncSubagentsPolling();
+      return;
+    }
+    if (subagentsSectionHead) subagentsSectionHead.hidden = false;
+    if (subagentsEmptyHint) subagentsEmptyHint.hidden = true;
+    subagentsListEl.hidden = false;
+    if (subagentsCountBadge) {
+      subagentsCountBadge.className = `gateway-badge${runningCount ? " connected" : " direct"}`;
+      subagentsCountBadge.textContent = runningCount ? `运行中 ${runningCount}` : `共 ${subagents.length}`;
+    }
+    subagentsListEl.innerHTML = "";
+    subagents.forEach((item) => {
+      const card = document.createElement("div");
+      card.className = `subagent-card ${item.status || "running"}`;
+      card.dataset.subagentId = item.subagent_id;
+
+      const head = document.createElement("div");
+      head.className = "subagent-card-head";
+
+      const titleWrap = document.createElement("div");
+      titleWrap.className = "subagent-card-title";
+      const dot = document.createElement("span");
+      dot.className = "job-dot";
+      const nameEl = document.createElement("span");
+      nameEl.className = "subagent-card-name";
+      nameEl.textContent = item.name || "子 Agent";
+      nameEl.title = `${item.name || "子 Agent"}（${item.subagent_id}）`;
+      titleWrap.append(dot, nameEl);
+
+      const badges = document.createElement("div");
+      badges.className = "subagent-badges";
+      const modelPill = document.createElement("span");
+      modelPill.className = "subagent-model-pill";
+      const effText = formatEffortLabel(item.reasoning_effort);
+      const modelLabel = item.model_display || item.model || "默认模型";
+      modelPill.textContent = effText ? `${modelLabel} · ${effText}` : modelLabel;
+      modelPill.title = `主模型定义：${item.model || modelLabel}${effText ? ` (${effText})` : ""}（不可修改）`;
+      badges.appendChild(modelPill);
+      head.append(titleWrap, badges);
+
+      const promptEl = document.createElement("div");
+      promptEl.className = "subagent-prompt-preview";
+      promptEl.textContent = item.prompt_preview || item.prompt || "";
+      promptEl.title = item.prompt || "";
+
+      const stepLine = document.createElement("div");
+      stepLine.className = "subagent-step-line";
+      const stepText = document.createElement("span");
+      stepText.className = "subagent-step-text";
+      stepText.textContent = item.current_step || (JOB_STATUS_TEXT[item.status] || item.status || "");
+      stepLine.appendChild(stepText);
+
+      const foot = document.createElement("div");
+      foot.className = "subagent-card-foot";
+      const metaSpan = document.createElement("span");
+      const stLabel = JOB_STATUS_TEXT[item.status] || item.status || "";
+      const turnsPart = typeof item.turns === "number" ? ` · ${item.turns} 轮` : "";
+      const toolsPart = typeof item.tool_count === "number" ? ` · ${item.tool_count} 次工具` : "";
+      metaSpan.textContent = `${stLabel}${turnsPart}${toolsPart} · ${item.elapsed_seconds ?? 0}s · 无摘要模型`;
+
+      // 纯只读动作：仅允许查看进展，不提供修改模型/配置/发消息按钮。
+      const actions = document.createElement("div");
+      actions.className = "job-actions";
+      const detailBtn = document.createElement("button");
+      detailBtn.type = "button";
+      detailBtn.className = "job-btn";
+      detailBtn.textContent = "查看进展";
+      detailBtn.addEventListener("click", () => openSubagentModal(item.subagent_id));
+      actions.appendChild(detailBtn);
+
+      foot.append(metaSpan, actions);
+      card.append(head, promptEl, stepLine, foot);
+      subagentsListEl.appendChild(card);
+    });
+    syncSubagentsPolling();
+  }
+
+  async function refreshSubagents() {
+    try {
+      const response = await fetch("/api/subagents");
+      const payload = await readJson(response);
+      if (!response.ok) return;
+      renderSubagents(payload.subagents || []);
+      if (activeSubagentId && subagentModal && !subagentModal.hidden) {
+        loadSubagentDetail(activeSubagentId);
+      }
+    } catch (err) {
+      // 忽略静默轮询失败
+    }
+  }
+
+  function renderSubagentDetail(detail) {
+    if (!subagentModalBody) return;
+    const effText = formatEffortLabel(detail.reasoning_effort);
+    const stLabel = JOB_STATUS_TEXT[detail.status] || detail.status || "";
+    const modelLabel = detail.model_display || detail.model || "";
+    if (subagentModalTitle) {
+      subagentModalTitle.textContent = `${detail.name || "子 Agent"}（${detail.subagent_id}）`;
+    }
+    if (subagentModalMeta) {
+      subagentModalMeta.textContent = `${modelLabel}${effText ? ` · ${effText}` : ""} · ${stLabel} · ${detail.turns ?? 0} 轮 · ${detail.tool_count ?? 0} 次工具 · 耗时 ${detail.elapsed_seconds ?? 0}s`;
+    }
+
+    subagentModalBody.innerHTML = "";
+    const specBox = document.createElement("div");
+    specBox.className = "subagent-spec-box";
+    const addSpecRow = (label, value) => {
+      if (!value) return;
+      const row = document.createElement("div");
+      row.className = "subagent-spec-row";
+      const k = document.createElement("span");
+      k.className = "subagent-spec-label";
+      k.textContent = label;
+      const v = document.createElement("span");
+      v.className = "subagent-spec-val";
+      v.textContent = value;
+      row.append(k, v);
+      specBox.appendChild(row);
+    };
+    addSpecRow("定义模型", `${detail.model || modelLabel}${effText ? `（思考强度：${effText}）` : ""} · 由主模型定义，不可修改`);
+    addSpecRow("摘要模式", "关闭（子 Agent 不调用思考摘要模型，直接保留思考原文）");
+    addSpecRow("任务目标", detail.prompt || "");
+    if (detail.system_prompt) addSpecRow("附加约束", detail.system_prompt);
+    if (detail.current_step) addSpecRow("当前进展", detail.current_step);
+    subagentModalBody.appendChild(specBox);
+
+    const timeline = document.createElement("div");
+    timeline.className = "subagent-timeline";
+    const entries = Array.isArray(detail.transcript) ? detail.transcript : [];
+    if (!entries.length) {
+      const empty = document.createElement("div");
+      empty.className = "subagent-tl-empty";
+      empty.textContent = detail.status === "running" || detail.status === "pending"
+        ? "子 Agent 正在执行，稍候将呈现思考原文与工具调用…"
+        : "暂无执行过程记录。";
+      timeline.appendChild(empty);
+    } else {
+      entries.forEach((entry) => {
+        const box = document.createElement("div");
+        box.className = "subagent-tl-item";
+        const head = document.createElement("div");
+        head.className = "subagent-tl-head";
+        const title = document.createElement("span");
+        const timeEl = document.createElement("time");
+        timeEl.textContent = timeLabel(entry.timestamp);
+
+        if (entry.kind === "thinking") {
+          title.textContent = `思考原文 · 第 ${entry.turn || 1} 轮（未调用摘要模型）`;
+          head.append(title, timeEl);
+          const pre = document.createElement("pre");
+          pre.className = "subagent-tl-pre";
+          pre.textContent = entry.content || "思考中…";
+          box.append(head, pre);
+        } else if (entry.kind === "tool") {
+          const stText = entry.status === "running"
+            ? "运行中"
+            : entry.status === "error"
+              ? "失败"
+              : entry.status === "stopped"
+                ? "已停止"
+                : "成功";
+          const dur = typeof entry.duration_ms === "number" ? ` · ${entry.duration_ms}ms` : "";
+          const summary = toolSummary(entry.name, entry.arguments);
+          title.textContent = `工具 ${entry.name || "tool"}${summary ? ` · ${summary}` : ""}（${stText}${dur}）`;
+          head.append(title, timeEl);
+          box.appendChild(head);
+          if (
+            entry.name === "read_file" &&
+            entry.status === "success" &&
+            entry.data &&
+            entry.data.kind === "image" &&
+            entry.data.url
+          ) {
+            const strip = document.createElement("div");
+            strip.className = "tool-image-strip";
+            const thumbBtn = document.createElement("button");
+            thumbBtn.type = "button";
+            thumbBtn.className = "tool-image-thumb";
+            const img = document.createElement("img");
+            img.src = entry.data.url;
+            img.alt = entry.data.filename || "图片";
+            thumbBtn.appendChild(img);
+            thumbBtn.addEventListener("click", () => openLightbox(entry.data.url, formatImageMeta(entry.data)));
+            const info = document.createElement("div");
+            info.className = "tool-image-info";
+            info.textContent = formatImageMeta(entry.data);
+            strip.append(thumbBtn, info);
+            box.appendChild(strip);
+          }
+          const pre = document.createElement("pre");
+          pre.className = `subagent-tl-pre${entry.status === "error" ? " error" : ""}`;
+          pre.textContent = entry.status === "running"
+            ? "工具执行中…"
+            : formatToolOutput(entry.name, entry.data, entry.error);
+          box.appendChild(pre);
+        } else if (entry.kind === "assistant") {
+          title.textContent = entry.final ? "子 Agent 最终输出" : `子 Agent 中间回复 · 第 ${entry.turn || 1} 轮`;
+          head.append(title, timeEl);
+          const body = document.createElement("div");
+          body.className = "subagent-tl-md";
+          renderAssistantMarkdown(body, entry.content || "");
+          box.append(head, body);
+        } else if (entry.kind === "notice") {
+          title.textContent = entry.status === "stopped" ? "已停止" : "异常提示";
+          head.append(title, timeEl);
+          const pre = document.createElement("pre");
+          pre.className = `subagent-tl-pre${entry.status === "failed" ? " error" : ""}`;
+          pre.textContent = entry.message || "";
+          box.append(head, pre);
+        } else {
+          return;
+        }
+        timeline.appendChild(box);
+      });
+    }
+    subagentModalBody.appendChild(timeline);
+  }
+
+  async function loadSubagentDetail(subagentId) {
+    if (!subagentId || !subagentModalBody) return;
+    try {
+      const response = await fetch(`/api/subagents/${encodeURIComponent(subagentId)}`);
+      const payload = await readJson(response);
+      if (!response.ok) {
+        throw new Error(payload.detail || `读取子 Agent 进展失败（HTTP ${response.status}）`);
+      }
+      if (payload.subagent) {
+        renderSubagentDetail(payload.subagent);
+      }
+    } catch (err) {
+      subagentModalBody.innerHTML = "";
+      const errEl = document.createElement("div");
+      errEl.className = "subagent-tl-empty";
+      errEl.textContent = `读取进展失败：${err.message}`;
+      subagentModalBody.appendChild(errEl);
+    }
+  }
+
+  function openSubagentModal(subagentId) {
+    if (!subagentModal || !subagentId) return;
+    activeSubagentId = subagentId;
+    subagentModal.hidden = false;
+    if (subagentModalBody) {
+      subagentModalBody.innerHTML = `<div class="subagent-tl-empty">加载子 Agent 进展中…</div>`;
+    }
+    loadSubagentDetail(subagentId);
+  }
+
+  function closeSubagentModal() {
+    if (!subagentModal) return;
+    subagentModal.hidden = true;
+    activeSubagentId = null;
+  }
 
   function syncJobsPolling() {
     const hasRunning = backgroundJobs.some((j) => j.status === "running");
@@ -2177,15 +2586,7 @@
   function renderBackgroundJobs(jobs) {
     backgroundJobs = Array.isArray(jobs) ? jobs : [];
     const runningCount = backgroundJobs.filter((j) => j.status === "running").length;
-    const badgeCount = runningCount || backgroundJobs.length;
-    if (topTasksCount) {
-      topTasksCount.hidden = !badgeCount;
-      topTasksCount.textContent = String(badgeCount);
-    }
-    if (viewTabTasksCount) {
-      viewTabTasksCount.hidden = !badgeCount;
-      viewTabTasksCount.textContent = String(badgeCount);
-    }
+    updateTasksBadge();
     if (!jobsListEl) return;
     if (!backgroundJobs.length) {
       if (jobsSectionHead) jobsSectionHead.hidden = false;
@@ -2437,6 +2838,8 @@
       elapsedEl.textContent = "0s";
       setCrumb("新任务", false);
       messagesEl.innerHTML = "";
+      closeSubagentModal();
+      renderSubagents(Array.isArray(payload.subagents) ? payload.subagents : []);
       setActiveView("chat");
       showIntro();
       if (Array.isArray(payload.workspace_groups)) {
@@ -2541,6 +2944,10 @@
           closeJobLogModal();
           return;
         }
+        if (subagentModal && !subagentModal.hidden) {
+          closeSubagentModal();
+          return;
+        }
         if (settingsOpen) {
           setSettingsOpen(false);
           return;
@@ -2598,6 +3005,14 @@
     if (lightboxBackdrop) lightboxBackdrop.addEventListener("click", closeLightbox);
     if (lightboxClose) lightboxClose.addEventListener("click", closeLightbox);
     if (refreshJobsBtn) refreshJobsBtn.addEventListener("click", refreshJobs);
+    if (refreshSubagentsBtn) refreshSubagentsBtn.addEventListener("click", refreshSubagents);
+    if (subagentModalBackdrop) subagentModalBackdrop.addEventListener("click", closeSubagentModal);
+    if (subagentModalClose) subagentModalClose.addEventListener("click", closeSubagentModal);
+    if (subagentModalRefresh) {
+      subagentModalRefresh.addEventListener("click", () => {
+        if (activeSubagentId) loadSubagentDetail(activeSubagentId);
+      });
+    }
     if (jobLogBackdrop) jobLogBackdrop.addEventListener("click", closeJobLogModal);
     if (jobLogClose) jobLogClose.addEventListener("click", closeJobLogModal);
     if (jobLogRefresh) {
