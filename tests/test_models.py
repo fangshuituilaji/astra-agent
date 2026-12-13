@@ -31,7 +31,9 @@ from app.model import (
     _extract_usage_metrics,
     build_session_cache_headers,
 )
+from app.model_manager import ModelManager
 from app.schemas import TaskState
+from app.sessions import SessionStore
 from app.tasks import TaskManager
 from app.tools.registry import build_default_registry
 
@@ -76,6 +78,7 @@ class _RecordedGatewayServer:
         self.request_headers: list[dict[str, str]] = []
         self.reject_prompt_cache_key: bool = False
         self.reject_stream_options: bool = False
+        self.reject_user: bool = False
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
@@ -104,6 +107,9 @@ class _RecordedGatewayServer:
                     return
                 if owner.reject_stream_options and "stream_options" in body:
                     self._send_error_json(400, "unknown field: stream_options")
+                    return
+                if owner.reject_user and "user" in body:
+                    self._send_error_json(400, "unknown field: user")
                     return
 
                 messages = body.get("messages") or []
@@ -756,6 +762,7 @@ class PromptCacheAffinityTests(unittest.IsolatedAsyncioTestCase):
                 "x-session-id": "myagent-abc123",
                 "x-session-affinity": "myagent-abc123",
                 "x-conversation-id": "myagent-abc123",
+                "x-prompt-cache-key": "myagent-abc123",
             },
         )
         openai_usage = _extract_usage_metrics(
@@ -770,6 +777,19 @@ class PromptCacheAffinityTests(unittest.IsolatedAsyncioTestCase):
         assert openai_usage is not None
         self.assertEqual(openai_usage["cached_tokens"], 1600)
         self.assertAlmostEqual(openai_usage["cache_hit_rate"], 0.8)
+
+        stepfun_usage = _extract_usage_metrics(
+            {
+                "prompt_tokens": 1500,
+                "completion_tokens": 150,
+                "cached_tokens": 1280,
+                "total_tokens": 1650,
+            }
+        )
+        self.assertIsNotNone(stepfun_usage)
+        assert stepfun_usage is not None
+        self.assertEqual(stepfun_usage["cached_tokens"], 1280)
+        self.assertAlmostEqual(stepfun_usage["cache_hit_rate"], round(1280 / 1500, 4))
 
         deepseek_usage = _extract_usage_metrics(
             {
@@ -852,13 +872,15 @@ class PromptCacheAffinityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(main_pairs), 3)
         self.assertGreaterEqual(len(aux_pairs), 1)
 
-        # 前两轮同会话：prompt_cache_key、粘性头、tools 与前缀 messages 必须严格一致
+        # 前两轮同会话：prompt_cache_key、user、粘性头、tools 与前缀 messages 必须严格一致
         for body, hdrs in main_pairs[:2]:
             self.assertEqual(body.get("prompt_cache_key"), expected_key_1)
+            self.assertEqual(body.get("user"), expected_key_1)
             self.assertEqual(hdrs.get("session_id"), expected_key_1)
             self.assertEqual(hdrs.get("x-session-id"), expected_key_1)
             self.assertEqual(hdrs.get("x-session-affinity"), expected_key_1)
             self.assertEqual(hdrs.get("x-conversation-id"), expected_key_1)
+            self.assertEqual(hdrs.get("x-prompt-cache-key"), expected_key_1)
 
         self.assertEqual(
             json.dumps(main_pairs[0][0]["tools"], ensure_ascii=False),
@@ -872,12 +894,16 @@ class PromptCacheAffinityTests(unittest.IsolatedAsyncioTestCase):
 
         # 第三轮新会话使用新的缓存键
         self.assertEqual(main_pairs[2][0].get("prompt_cache_key"), expected_key_2)
+        self.assertEqual(main_pairs[2][0].get("user"), expected_key_2)
         self.assertEqual(main_pairs[2][1].get("x-session-affinity"), expected_key_2)
+        self.assertEqual(main_pairs[2][1].get("x-prompt-cache-key"), expected_key_2)
 
-        # 摘要与标题辅助请求不携带主会话 prompt_cache_key 与粘性头
+        # 摘要与标题辅助请求不携带主会话 prompt_cache_key、user 与粘性头
         for body, hdrs in aux_pairs:
             self.assertNotIn("prompt_cache_key", body)
+            self.assertNotIn("user", body)
             self.assertNotIn("x-session-affinity", hdrs)
+            self.assertNotIn("x-prompt-cache-key", hdrs)
 
     async def test_bad_request_on_prompt_cache_key_and_stream_options_falls_back_cleanly(self):
         self.gateway.reject_prompt_cache_key = True
@@ -908,11 +934,169 @@ class PromptCacheAffinityTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("stream_options", self.gateway.requests[1])
         self.assertNotIn("prompt_cache_key", self.gateway.requests[2])
         self.assertNotIn("stream_options", self.gateway.requests[2])
-        # 回退重试依然保留会话粘性请求头
+        # 回退重试依然保留会话粘性请求头与 user 字段
+        self.assertEqual(self.gateway.requests[2].get("user"), "myagent-fallback-1")
         self.assertEqual(
             self.gateway.request_headers[2].get("x-session-affinity"),
             "myagent-fallback-1",
         )
+
+    async def test_bad_request_on_user_field_falls_back_cleanly(self):
+        self.gateway.reject_user = True
+        endpoint = EndpointConfig(
+            base_url=self.base_url,
+            api_key="test-key",
+            model="auto/step-5",
+            source="magpie",
+            owned_by="science",
+            reasoning=True,
+            reasoning_levels=("low", "medium", "high", "xhigh", "max"),
+        )
+        client = OpenAICompatClient(main_endpoint=endpoint, reasoning_effort="max")
+        reply = await client.stream(
+            [{"role": "user", "content": "测试 user 剥离回退"}],
+            [],
+            cache_key="myagent-user-fallback",
+        )
+        self.assertIn("流式回复", reply.content or "")
+        self.assertEqual(len(self.gateway.requests), 2)
+        self.assertIn("user", self.gateway.requests[0])
+        self.assertNotIn("user", self.gateway.requests[1])
+        self.assertEqual(self.gateway.requests[1].get("prompt_cache_key"), "myagent-user-fallback")
+        self.assertEqual(
+            self.gateway.request_headers[1].get("x-prompt-cache-key"),
+            "myagent-user-fallback",
+        )
+
+    async def test_model_manager_reuses_client_and_sorts_available_models_deterministically(self):
+        unordered_gw = _RecordedGatewayServer(
+            models=[
+                {
+                    "id": "zeta/model-b",
+                    "type": "model",
+                    "owned_by": "zeta",
+                    "display_name": "Model B",
+                    "reasoning": True,
+                    "reasoning_levels": ["low", "high"],
+                },
+                {
+                    "id": "alpha/model-a",
+                    "type": "model",
+                    "owned_by": "alpha",
+                    "display_name": "Model A",
+                    "reasoning": True,
+                    "reasoning_levels": ["high"],
+                },
+            ]
+        )
+        addr, _ = unordered_gw.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                gw_file = root / "gateway.json"
+                gw_file.write_text(json.dumps({"addr": addr}), encoding="utf-8")
+                settings = load_settings(
+                    {
+                        "MAGPIE_ENABLED": "true",
+                        "MAGPIE_GATEWAY_FILE": str(gw_file),
+                        "DEEPSEEK_API_KEY": "test-key",
+                        "DEEPSEEK_BASE_URL": "http://127.0.0.1:9/v1",
+                        "DEEPSEEK_MODEL": "deepseek-flash",
+                    }
+                )
+                mm = ModelManager(settings=settings, config_file=root / "config.json")
+                await mm.refresh()
+
+                described = mm.describe_available_models()
+                self.assertEqual(
+                    [(item["source"], item["id"]) for item in described],
+                    [
+                        ("magpie", "alpha/model-a"),
+                        ("magpie", "zeta/model-b"),
+                        ("direct", "deepseek-flash"),
+                    ],
+                )
+
+                client1 = mm.build_client()
+                client2 = mm.build_client()
+                self.assertIs(client1, client2)
+
+                mm.update_selection(main_source="magpie", main_model="alpha/model-a")
+                client3 = mm.build_client()
+                self.assertIsNot(client1, client3)
+
+                await mm.aclose()
+        finally:
+            unordered_gw.stop()
+
+    async def test_session_freezes_system_prompt_across_model_catalog_changes_and_reload(self):
+        class CaptureModel:
+            def __init__(self) -> None:
+                self.system_prompts: list[str] = []
+
+            async def stream(
+                self,
+                messages,
+                tools,
+                on_reasoning_delta=None,
+                on_content_delta=None,
+                *,
+                cache_key=None,
+            ):
+                self.system_prompts.append(str(messages[0]["content"]))
+                return ModelReply(content="ok", reasoning_content="")
+
+            async def summarize(self, text: str, max_chars: int) -> str:
+                return "摘要"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws1 = root / "ws1"
+            ws2 = root / "ws2"
+            ws1.mkdir()
+            ws2.mkdir()
+            sessions_dir = root / "sessions"
+            registry = build_default_registry()
+
+            manager = TaskManager(store=SessionStore(sessions_dir))
+            session_id = manager.session.id
+            model = CaptureModel()
+
+            task1 = manager.create_task("第一轮", str(ws1))
+            await AgentRunner(
+                task=task1,
+                session=manager.session,
+                model=model,
+                registry=registry,
+                available_models=[{"id": "science/step-5", "display_name": "Step 5", "reasoning_levels": ["high", "max"]}],
+            ).run()
+            self.assertIn("science/step-5", model.system_prompts[0])
+
+            # 模拟重启并拉取到完全不同的模型列表，恢复原会话继续对话
+            manager2 = TaskManager(store=SessionStore(sessions_dir))
+            manager2.select_session(session_id)
+            task2 = manager2.create_task("第二轮", str(ws1))
+            await AgentRunner(
+                task=task2,
+                session=manager2.session,
+                model=model,
+                registry=registry,
+                available_models=[{"id": "other/new-model", "display_name": "New", "reasoning_levels": ["low"]}],
+            ).run()
+            self.assertEqual(model.system_prompts[0], model.system_prompts[1])
+
+            # 切换到不同工作目录时应更新 system_prompt 以准确反映新目录
+            task3 = manager2.create_task("第三轮换目录", str(ws2))
+            await AgentRunner(
+                task=task3,
+                session=manager2.session,
+                model=model,
+                registry=registry,
+                available_models=[{"id": "other/new-model", "display_name": "New", "reasoning_levels": ["low"]}],
+            ).run()
+            self.assertNotEqual(model.system_prompts[1], model.system_prompts[2])
+            self.assertIn(str(ws2), model.system_prompts[2])
+            self.assertIn("other/new-model", model.system_prompts[2])
 
 
 if __name__ == "__main__":

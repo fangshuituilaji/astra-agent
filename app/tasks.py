@@ -42,6 +42,8 @@ class Session:
     title: str = "新会话"
     title_source: str = "draft"
     workspace: str = ""
+    system_prompt: str | None = None
+    system_prompt_workspace: str = ""
     messages: list[dict[str, Any]] = field(default_factory=list)
     transcript: list[dict[str, Any]] = field(default_factory=list)
     subagents: list[dict[str, Any]] = field(default_factory=list)
@@ -75,7 +77,7 @@ class Session:
         }
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "id": self.id,
             "title": self.title,
             "title_source": self.title_source,
@@ -87,6 +89,10 @@ class Session:
             "transcript": copy.deepcopy(self.transcript),
             "subagents": copy.deepcopy(self.subagents),
         }
+        if self.system_prompt:
+            payload["system_prompt"] = self.system_prompt
+            payload["system_prompt_workspace"] = self.system_prompt_workspace
+        return payload
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Session:
@@ -101,11 +107,20 @@ class Session:
             tool_count = sum(1 for item in transcript if item.get("kind") == "tool")
         title = str(data.get("title") or "").strip() or "新会话"
         title_source = str(data.get("title_source") or "fallback")
+        raw_system_prompt = data.get("system_prompt")
+        system_prompt = (
+            raw_system_prompt
+            if isinstance(raw_system_prompt, str) and raw_system_prompt.strip()
+            else None
+        )
+        system_prompt_workspace = str(data.get("system_prompt_workspace") or "")
         return cls(
             id=str(data.get("id") or uuid4().hex),
             title=title,
             title_source=title_source,
             workspace=str(data.get("workspace") or ""),
+            system_prompt=system_prompt,
+            system_prompt_workspace=system_prompt_workspace,
             messages=copy.deepcopy(list(data.get("messages") or [])),
             transcript=transcript,
             subagents=subagents,
@@ -119,6 +134,8 @@ class Session:
         self.title = "新会话"
         self.title_source = "draft"
         self.workspace = ""
+        self.system_prompt = None
+        self.system_prompt_workspace = ""
         self.messages.clear()
         self.transcript.clear()
         self.subagents.clear()

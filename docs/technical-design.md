@@ -1,6 +1,6 @@
 # MyAgent 技术文档
 
-> 当前基线版本：`v0.5.2`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
+> 当前基线版本：`v0.5.3`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
 >
 > 写作约定：本文件是 MyAgent 的唯一详尽技术参考，完整记录系统架构、数据格式、协议约定、安全边界与构建机制。已落地实现的内容使用正常字重；后续版本新增或计划变更的技术设计使用**粗体**标注，并与版本控制文档中的对应版本条目相呼应；版本发布后转为正常字重。
 
@@ -80,7 +80,7 @@ FastAPI（app/main.py）
 ```text
 myagent/
 ├─ app/
-│  ├─ __init__.py             # 版本号 __version__（当前 0.5.2）
+│  ├─ __init__.py             # 版本号 __version__（当前 0.5.3）
 │  ├─ main.py                 # FastAPI 入口、防缓存静态服务、HTTP API（含附件、后台任务与只读子 Agent 观测）与 SSE
 │  ├─ config.py               # 环境变量、~/.myagent 路径分层、原子 config.json 读写与旧配置迁移
 │  ├─ attachments.py          # 图片魔数校验、宽高解析、~/.myagent/attachments 持久化与 Data URI 展开
@@ -191,7 +191,7 @@ myagent/
 - 主模型默认优先选择 Magpie 中的 `deepseek/deepseek-flash`（或首个可用 Magpie 模型；未连接 Magpie 时回退 `.env` 配置的 `deepseek-flash`）。
 - `OpenAICompatClient.stream` 按模型来源、用户所选 `reasoning_effort` 与模型元数据适配参数：选中 `none`（如 `deepseek/deepseek-flash`）时发送 `reasoning_effort="none"` 且对 DeepSeek 模型附带 `extra_body={"thinking": {"type": "disabled"}}` 关闭思考；选中其他档位（`low` / `medium` / `high` / `xhigh` / `max`）时透传对应 `reasoning_effort`（DeepSeek 模型附带 `extra_body={"thinking": {"type": "enabled"}}`），并兼容读取 `delta.reasoning_content` 与 `delta.reasoning`。
 - 正文流式输出：`stream` 通过 `on_content_delta` 回调逐块吐出 `delta.content`；`AgentRunner` 在收到首个正文增量时提前调用 `ThinkingTracker.flush_tail()` 提交剩余思考尾巴摘要（不阻塞正文流），同时推送 `model.message.started` 与逐块 `model.message.delta`（携带 `message_id`），流结束后推送终态 `model.message` 落盘；若运行中途停止，`_finalize_partial_stream` 将已流式输出的文本落盘保留。
-- Prompt 缓存粘性与前缀稳定：`AgentRunner` 向 `OpenAICompatClient.stream()` 透传稳定的会话缓存键 `cache_key=f"myagent-{session.id}"`；客户端为主对话请求附加 `prompt_cache_key`、Magpie/网关粘性请求头（`session_id`、`x-session-id`、`x-session-affinity`、`x-conversation-id`）以及 `stream_options={"include_usage": True}`（兼容采集 OpenAI `prompt_tokens_details.cached_tokens` 与 DeepSeek `prompt_cache_hit_tokens` 并记入日志），若上游对 `prompt_cache_key` 或 `stream_options` 返回 `BadRequestError` 则自动剥离重试同时保留粘性头；摘要与标题等辅助请求不携带主会话缓存键；`ToolRegistry.definitions()` 缓存并按规范键序冻结工具 Schema，确保同会话前缀字节级稳定。
+- Prompt 缓存粘性与前缀稳定：`AgentRunner` 向 `OpenAICompatClient.stream()` 透传稳定的会话缓存键 `cache_key=f"myagent-{session.id}"`；客户端为主对话请求同时附加 `prompt_cache_key`、标准 `user` 字段、Magpie/网关粘性请求头（`session_id`、`x-session-id`、`x-session-affinity`、`x-conversation-id`、`x-prompt-cache-key`）以及 `stream_options={"include_usage": True}`（兼容采集 OpenAI `prompt_tokens_details.cached_tokens`、StepFun 顶层 `usage.cached_tokens` 与 DeepSeek `prompt_cache_hit_tokens` 并连同 `cache_key` 记入日志），若上游对 `prompt_cache_key`、`stream_options` 或 `user` 返回 `BadRequestError` 则按兼容顺序自动剥离重试（记录告警日志）同时保留粘性头；摘要与标题等辅助请求不携带主会话缓存键与 `user`；`ToolRegistry.definitions()` 缓存并按规范键序冻结工具 Schema，`ModelManager.describe_available_models()` 固定按 `(source, id)` 排序，且 `Session` 持久化首轮生成的 `system_prompt` 与 `system_prompt_workspace`（同工作目录跨重启/模型刷新严格复用），确保同会话前缀字节级稳定；`ModelManager.build_client()` 按 `(main_endpoint, summary_endpoint, reasoning_effort, loop_id)` 复用 HTTP Keep-Alive 客户端连接池并在服务退出时经 `aclose()` 统一关闭。
 - 思考模式下不依赖 `temperature`、`presence_penalty`、`frequency_penalty`。
 
 ### 6.3 分段与触发规则
@@ -232,6 +232,8 @@ myagent/
   "created_at": "2026-12-12T05:30:00.000Z",
   "updated_at": "2026-12-12T05:31:12.000Z",
   "tool_count": 2,
+  "system_prompt": "...",
+  "system_prompt_workspace": "C:\\Users\\21526\\Desktop\\本地任务",
   "messages": [ ... ],
   "transcript": [ ... ]
 }

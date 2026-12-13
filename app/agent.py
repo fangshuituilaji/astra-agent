@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from app.model import ModelClient, ModelError
 from app.schemas import TaskState, ToolCallRequest
+from app.sessions import normalize_workspace_key
 from app.tasks import Session, TaskRecord
 from app.thinking import ThinkingConfig, ThinkingTracker
 from app.tools.base import ToolContext
@@ -342,6 +343,20 @@ class AgentRunner:
         cleaned["content"] = parts
         return cleaned
 
+    def _resolve_system_prompt(self) -> str:
+        """按会话冻结系统提示词，避免 Magpie 模型列表波动破坏已有会话的前缀缓存。"""
+        current_ws_key = normalize_workspace_key(self.task.workspace)
+        if (
+            self.session.system_prompt
+            and normalize_workspace_key(self.session.system_prompt_workspace) == current_ws_key
+        ):
+            return self.session.system_prompt
+        prompt = build_system_prompt(self.task.workspace, self._available_models)
+        self.session.system_prompt = prompt
+        self.session.system_prompt_workspace = self.task.workspace
+        self.session.save()
+        return prompt
+
     def _chat_messages(self) -> list[dict[str, Any]]:
         hydrated = [
             self._hydrate_message_for_api(msg) for msg in self.session.messages
@@ -349,9 +364,7 @@ class AgentRunner:
         return [
             {
                 "role": "system",
-                "content": build_system_prompt(
-                    self.task.workspace, self._available_models
-                ),
+                "content": self._resolve_system_prompt(),
             },
             *hydrated,
         ]

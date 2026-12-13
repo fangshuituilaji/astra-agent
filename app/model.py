@@ -102,11 +102,12 @@ def build_session_cache_headers(cache_key: str | None) -> dict[str, str]:
         "x-session-id": cleaned,
         "x-session-affinity": cleaned,
         "x-conversation-id": cleaned,
+        "x-prompt-cache-key": cleaned,
     }
 
 
 def _extract_usage_metrics(usage_obj: Any) -> dict[str, Any] | None:
-    """从流式 usage 对象提取输入/输出/缓存命中统计（兼容 OpenAI 与 DeepSeek 字段）。"""
+    """从流式 usage 对象提取输入/输出/缓存命中统计（兼容 OpenAI、StepFun 与 DeepSeek 字段）。"""
     if usage_obj is None:
         return None
 
@@ -122,6 +123,8 @@ def _extract_usage_metrics(usage_obj: Any) -> dict[str, Any] | None:
     total_tokens = _get(usage_obj, "total_tokens")
     details = _get(usage_obj, "prompt_tokens_details")
     cached_tokens = _get(details, "cached_tokens")
+    if cached_tokens is None:
+        cached_tokens = _get(usage_obj, "cached_tokens")
     if cached_tokens is None:
         cached_tokens = _get(usage_obj, "prompt_cache_hit_tokens")
     if prompt_tokens is None and completion_tokens is None and cached_tokens is None:
@@ -272,6 +275,16 @@ class OpenAICompatClient:
     def _summary_client(self) -> AsyncOpenAI:
         return self._dedicated_summary_client or self._client
 
+    async def aclose(self) -> None:
+        """关闭底层 AsyncOpenAI HTTP 连接池。"""
+        for client in (self._client, self._dedicated_summary_client):
+            if client is None:
+                continue
+            try:
+                await client.close()
+            except Exception:  # noqa: BLE001 - 清理阶段忽略关闭异常
+                logger.debug("关闭 OpenAI 客户端连接池失败", exc_info=True)
+
     async def stream(
         self,
         messages: list[dict[str, Any]],
@@ -291,6 +304,7 @@ class OpenAICompatClient:
         }
         if cleaned_cache_key:
             kwargs["prompt_cache_key"] = cleaned_cache_key
+            kwargs["user"] = cleaned_cache_key
             kwargs["extra_headers"] = build_session_cache_headers(cleaned_cache_key)
         if endpoint.source == "direct":
             effort = (self._reasoning_effort or "high").strip().lower()
@@ -361,8 +375,9 @@ class OpenAICompatClient:
 
         if usage_metrics is not None:
             logger.info(
-                "模型响应完成 model=%s prompt=%s cached=%s hit=%.1f%% completion=%s",
+                "模型响应完成 model=%s cache_key=%s prompt=%s cached=%s hit=%.1f%% completion=%s",
                 endpoint.model,
+                cleaned_cache_key or "-",
                 usage_metrics["prompt_tokens"],
                 usage_metrics["cached_tokens"],
                 usage_metrics["cache_hit_rate"] * 100.0,
@@ -390,24 +405,37 @@ class OpenAICompatClient:
         )
 
     async def _open_stream_with_fallback(self, kwargs: dict[str, Any]) -> Any:
-        """发起流式请求；若严格上游拒收 prompt_cache_key 或 stream_options 则自动剥离重试。"""
+        """发起流式请求；若严格上游拒收可选粘性/统计字段则按兼容顺序自动剥离重试。"""
         attempt = dict(kwargs)
-        try:
-            return await self._client.chat.completions.create(**attempt)
-        except BadRequestError:
-            if "prompt_cache_key" in attempt:
-                attempt = {k: v for k, v in attempt.items() if k != "prompt_cache_key"}
-                try:
-                    return await self._client.chat.completions.create(**attempt)
-                except BadRequestError:
-                    if "stream_options" not in attempt:
-                        raise
-                    attempt = {k: v for k, v in attempt.items() if k != "stream_options"}
-                    return await self._client.chat.completions.create(**attempt)
-            if "stream_options" in attempt:
-                attempt = {k: v for k, v in attempt.items() if k != "stream_options"}
+        model_name = attempt.get("model")
+
+        def _without(field: str) -> dict[str, Any]:
+            logger.warning("上游拒收可选参数 %s，已剥离重试 model=%s", field, model_name)
+            return {k: v for k, v in attempt.items() if k != field}
+
+        while True:
+            try:
                 return await self._client.chat.completions.create(**attempt)
-            raise
+            except BadRequestError as exc:
+                err_text = str(exc).lower()
+                if (
+                    "user" in attempt
+                    and "user" in err_text
+                    and "prompt_cache_key" not in err_text
+                    and "stream_options" not in err_text
+                ):
+                    attempt = _without("user")
+                    continue
+                if "prompt_cache_key" in attempt:
+                    attempt = _without("prompt_cache_key")
+                    continue
+                if "stream_options" in attempt:
+                    attempt = _without("stream_options")
+                    continue
+                if "user" in attempt:
+                    attempt = _without("user")
+                    continue
+                raise
 
     async def _create_auxiliary_completion(
         self,

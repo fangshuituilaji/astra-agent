@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,6 +62,10 @@ class ModelManager:
         self.catalog = MagpieCatalog(enabled=settings.magpie_enabled)
         self._refreshed = False
         self._model_efforts: dict[str, str] = {}
+        self._client_cache: dict[
+            tuple[EndpointConfig, EndpointConfig, str | None, int | None],
+            OpenAICompatClient,
+        ] = {}
         self._saved_selection = self._load_saved_selection()
         self.selection = self._resolve_selection(self._saved_selection)
 
@@ -439,9 +444,13 @@ class ModelManager:
         return None
 
     def describe_available_models(self) -> list[dict[str, Any]]:
-        """返回供主模型系统提示词参考的可用模型目录（顺序确定以稳定前缀缓存）。"""
+        """返回供主模型系统提示词参考的可用模型目录（确定排序以稳定前缀缓存）。"""
+        ordered = sorted(
+            self.available_models(),
+            key=lambda item: (0 if item.source == "magpie" else 1, item.id),
+        )
         entries: list[dict[str, Any]] = []
-        for item in self.available_models():
+        for item in ordered:
             entries.append(
                 {
                     "id": item.id,
@@ -515,7 +524,7 @@ class ModelManager:
         return client, meta
 
     def build_client(self) -> OpenAICompatClient:
-        """按当前激活的主模型、思考强度与摘要模型构造客户端。"""
+        """按当前激活的主模型、思考强度与摘要模型构造并复用客户端连接池。"""
         main_endpoint = self._endpoint_for(
             self.selection.main_source, self.selection.main_model
         )
@@ -530,11 +539,38 @@ class ModelManager:
             if resolved_summary is not None:
                 summary_endpoint = resolved_summary
 
-        return OpenAICompatClient(
+        try:
+            loop_id: int | None = id(asyncio.get_running_loop())
+        except RuntimeError:
+            loop_id = None
+        cache_key = (
+            main_endpoint,
+            summary_endpoint,
+            self.selection.reasoning_effort,
+            loop_id,
+        )
+        cached = self._client_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        if len(self._client_cache) >= 8:
+            oldest_key = next(iter(self._client_cache))
+            self._client_cache.pop(oldest_key, None)
+
+        client = OpenAICompatClient(
             main_endpoint=main_endpoint,
             summary_endpoint=summary_endpoint,
             reasoning_effort=self.selection.reasoning_effort,
         )
+        self._client_cache[cache_key] = client
+        return client
+
+    async def aclose(self) -> None:
+        """关闭所有已缓存的模型客户端连接池。"""
+        clients = list(self._client_cache.values())
+        self._client_cache.clear()
+        for client in clients:
+            await client.aclose()
 
     def active_model_label(self) -> str:
         return self.selection.main_model or self.settings.model_label

@@ -1,6 +1,6 @@
 # MyAgent 版本控制文档
 
-> 当前最新发布版本：`v0.5.2`（与 `app/__init__.py` 中的 `__version__` 保持一致）
+> 当前最新发布版本：`v0.5.3`（与 `app/__init__.py` 中的 `__version__` 保持一致）
 
 ## 1. 版本号与文档联动规则
 
@@ -18,6 +18,7 @@
 
 | 版本 | 日期 | 状态 | 核心主题 |
 |---|---|---|---|
+| `v0.5.3` | 2026-12-13 | 已发布 | 加固 Prompt 缓存亲和与前缀稳定性（请求体透传标准 `user` 与 `x-prompt-cache-key`、会话级冻结 `system_prompt` 与有序模型目录防前缀漂移、兼容顶层 `usage.cached_tokens`、`ModelManager` Keep-Alive 客户端连接池复用与优雅关闭） |
 | `v0.5.2` | 2026-12-13 | 已发布 | 晨雾时间线界面与体验优化（无框时间线工具/思考行与 SVG 折叠箭头、AI 回复本地图片安全渲染与灯箱、极简顶栏与底栏收口、输入区统一配置目录/模型/摘要、侧栏收起时顶栏原地重命名修复、已结束子 Agent 超 5 分钟自动清理） |
 | `v0.5.1` | 2026-12-13 | 已发布 | 支持 Agent 运行过程中直接中途发消息（立即中断当前请求/工具/子 Agent，只增不改保 Prompt 缓存并继续执行） |
 | `v0.5.0` | 2026-12-13 | 已发布 | 主模型自主调用子 Agent（可由主模型自由定义模型与思考强度、复用全套工具、跳过思考摘要模型、在「任务」视图实时只读追踪进展且不可被用户修改） |
@@ -30,6 +31,15 @@
 | `v0.2.1` | 2026-12-12 | 已发布 | 修复桌面端命令工具弹出黑框窗口与 AI 输出文本无法选择复制的问题 |
 | `v0.2.0` | 2026-12-12 | 已发布 | Markdown 安全渲染、静态资源防缓存、多目录持久化会话、自动/手动标题、`.myagent` 统一与 Windows 安装包 |
 | `v0.1.0` | 2026-12-10 | 已发布 | 本地工作台闭环、思考流式分段摘要与原生桌面启动器 |
+
+---
+
+### v0.5.3（2026-12-13 · 已发布）
+
+针对长会话跨任务/跨重启的 Prompt 缓存路由漂移与前缀失效风险，加固客户端缓存亲和性与连接复用：
+- 多维度会话粘性与统计兼容：`OpenAICompatClient.stream()` 在主对话请求体同时透传标准 `user=<cache_key>` 与 `prompt_cache_key`，`build_session_cache_headers` 新增代理安全的 `x-prompt-cache-key` 请求头（并对拒收 `user`、`prompt_cache_key` 或 `stream_options` 的严格上游按兼容顺序自动剥离重试并记录告警日志）；`_extract_usage_metrics` 补充兼容 StepFun 等在顶层返回 `usage.cached_tokens` 的响应格式，响应日志同步打印 `cache_key`。
+- 会话级 `system_prompt` 冻结与有序模型目录：`ModelManager.describe_available_models()` 固定按 `(source, id)` 排序，防止 Magpie 重启或模型列表顺序波动；`Session` 持久化首轮生成的 `system_prompt` 与 `system_prompt_workspace`，在工作目录不变的情况下后续恢复或续聊严格复用冻结的系统提示词，彻底避免因模型目录增删导致历史会话前缀失效。
+- HTTP Keep-Alive 客户端连接池复用：`ModelManager.build_client()` 按 `(main_endpoint, summary_endpoint, reasoning_effort, loop_id)` 缓存并复用 `OpenAICompatClient`（`AsyncOpenAI`）连接池，保持本地 Magpie 网关长连接稳定并在 FastAPI `lifespan` 关闭阶段经 `ModelManager.aclose()` 统一释放。
 
 ---
 

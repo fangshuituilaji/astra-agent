@@ -171,6 +171,7 @@ def create_app(
         finally:
             await subagent_manager.stop_all()
             await job_manager.stop_all()
+            await resolved_model_manager.aclose()
 
     app = FastAPI(
         title="MyAgent",
