@@ -143,11 +143,11 @@ class ThinkingTracker:
         tail = self.buffer[self.summarized_upto:]
         self.summarized_upto = len(self.buffer)
         self._queue_summary(tail)
-        stopped = self.task.stop_requested
+        stopped = self.task.stop_requested or self.task.steer_requested
         await self._wait_pending(stopped)
         if self.cancelled:
             return
-        stopped = stopped or self.task.stop_requested
+        stopped = stopped or self.task.stop_requested or self.task.steer_requested
 
         statuses = [record["status"] for record in self.summaries.values()]
         if stopped:
@@ -279,7 +279,7 @@ class ThinkingTracker:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + FINISH_WAIT_SECONDS
         while self._tasks:
-            if stopped or self.task.stop_requested:
+            if stopped or self.task.stop_requested or self.task.steer_requested:
                 break
             remaining = deadline - loop.time()
             if remaining <= 0:

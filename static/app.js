@@ -142,6 +142,9 @@
   const toolCards = new Map();
   const thinkingCards = new Map();
   const streamingMessages = new Map();
+  const renderedSteerIds = new Set();
+  const DEFAULT_INPUT_PLACEHOLDER = "问问 MyAgent，或粘贴 / 拖入截图";
+  const RUNNING_INPUT_PLACEHOLDER = "运行中：输入新消息将中断当前请求并继续执行";
   let turnHasOutput = false;
   let lastModelState = null;
   let refreshingModels = false;
@@ -282,10 +285,14 @@
 
   function setRunning(value) {
     running = value;
-    inputEl.disabled = value;
-    sendBtn.disabled = value || submitting || uploadingCount > 0;
+    // 允许运行期间继续输入并中途发送新消息（中断当前请求并保留上下文缓存继续执行）。
+    inputEl.disabled = false;
+    inputEl.placeholder = value ? RUNNING_INPUT_PLACEHOLDER : DEFAULT_INPUT_PLACEHOLDER;
+    if (composerEl) composerEl.classList.toggle("running-steer", value);
+    sendBtn.disabled = submitting || uploadingCount > 0;
     sendBtn.textContent = submitting ? "发送中…" : uploadingCount > 0 ? "上传中…" : "发送";
-    if (attachImageBtn) attachImageBtn.disabled = value || submitting;
+    sendBtn.title = value ? "中断当前请求并将新消息追加到上下文继续执行" : "";
+    if (attachImageBtn) attachImageBtn.disabled = submitting;
     stopBtn.style.display = value ? "inline-block" : "none";
     stopBtn.disabled = false;
     stopBtn.textContent = "停止";
@@ -552,6 +559,7 @@
       clearStreamingMessages();
       toolCards.clear();
       thinkingCards.clear();
+      renderedSteerIds.clear();
       messagesEl.innerHTML = "";
       if (state.session && state.session.workspace) {
         workspaceInput.value = state.session.workspace;
@@ -592,6 +600,7 @@
         clearStreamingMessages();
         toolCards.clear();
         thinkingCards.clear();
+        renderedSteerIds.clear();
         messagesEl.innerHTML = "";
         renderFromState(state);
         renderSubagents(Array.isArray(state.subagents) ? state.subagents : []);
@@ -1297,6 +1306,7 @@
 
   function renderTranscriptItem(item) {
     if (item.kind === "user") {
+      if (item.steer_id) renderedSteerIds.add(item.steer_id);
       addUserMessage(item.content, item.timestamp, item.attachments);
     } else if (item.kind === "assistant") {
       addAssistantMessage(item.content, item.timestamp);
@@ -1435,6 +1445,22 @@
       case "subagent.updated":
       case "subagent.finished": {
         upsertSubagent(data);
+        break;
+      }
+      case "task.steered": {
+        clearTyping();
+        clearStreamingMessages();
+        turnHasOutput = false;
+        const steerId = data.steer_id || "";
+        if (!steerId || !renderedSteerIds.has(steerId)) {
+          if (steerId) renderedSteerIds.add(steerId);
+          addUserMessage(
+            data.prompt || "",
+            data.timestamp || event.timestamp,
+            data.attachments,
+          );
+        }
+        showTyping();
         break;
       }
       case "session.title_updated": {
@@ -2726,13 +2752,56 @@
     }
   }
 
+  async function steerRunningTask(prompt, workspace, readyAttachments) {
+    submitting = true;
+    sendBtn.disabled = true;
+    sendBtn.textContent = "发送中…";
+    let fallbackToNewTask = false;
+    try {
+      const response = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/steer`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt,
+          attachments: readyAttachments.map((att) => att.id),
+        }),
+      });
+      const payload = await readJson(response);
+      if (response.status === 409 && payload.code === "task_finished") {
+        fallbackToNewTask = true;
+        return;
+      }
+      if (!response.ok) {
+        throw new Error(payload.detail || `中途发送失败（HTTP ${response.status}）`);
+      }
+      inputEl.value = "";
+      clearPendingAttachments();
+      autoSize();
+      focusInputIfIdle();
+    } catch (err) {
+      addNotice("failed", err.message);
+    } finally {
+      submitting = false;
+      sendBtn.textContent = uploadingCount > 0 ? "上传中…" : "发送";
+      sendBtn.disabled = uploadingCount > 0;
+    }
+    if (fallbackToNewTask) {
+      setRunning(false);
+      await submitTask();
+    }
+  }
+
   async function submitTask() {
-    if (running || submitting || uploadingCount > 0) return;
+    if (submitting || uploadingCount > 0) return;
     const prompt = inputEl.value.trim();
     const workspace = workspaceInput.value.trim();
     const readyAttachments = pendingAttachments.filter((att) => att && att.id && !att.uploading);
     if (!prompt && !readyAttachments.length) {
       inputEl.focus();
+      return;
+    }
+    if (running && taskId) {
+      await steerRunningTask(prompt, workspace, readyAttachments);
       return;
     }
     if (!workspace) {
@@ -2789,8 +2858,8 @@
       addNotice("failed", err.message);
     } finally {
       submitting = false;
-      sendBtn.textContent = "发送";
-      sendBtn.disabled = running || uploadingCount > 0;
+      sendBtn.textContent = uploadingCount > 0 ? "上传中…" : "发送";
+      sendBtn.disabled = uploadingCount > 0;
     }
   }
 
@@ -2829,6 +2898,7 @@
       clearStreamingMessages();
       toolCards.clear();
       thinkingCards.clear();
+      renderedSteerIds.clear();
       updateToolCount(0);
       setStatus("idle");
       setRunning(false);
@@ -2959,7 +3029,7 @@
     });
     if (attachImageBtn && imageFileInput) {
       attachImageBtn.addEventListener("click", () => {
-        if (running || submitting) return;
+        if (submitting) return;
         imageFileInput.click();
       });
       imageFileInput.addEventListener("change", () => {

@@ -1,6 +1,6 @@
 # MyAgent 技术文档
 
-> 当前基线版本：`v0.5.0`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
+> 当前基线版本：`v0.5.1`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
 >
 > 写作约定：本文件是 MyAgent 的唯一详尽技术参考，完整记录系统架构、数据格式、协议约定、安全边界与构建机制。已落地实现的内容使用正常字重；后续版本新增或计划变更的技术设计使用**粗体**标注，并与版本控制文档中的对应版本条目相呼应；版本发布后转为正常字重。
 
@@ -80,7 +80,7 @@ FastAPI（app/main.py）
 ```text
 myagent/
 ├─ app/
-│  ├─ __init__.py             # 版本号 __version__（当前 0.5.0）
+│  ├─ __init__.py             # 版本号 __version__（当前 0.5.1）
 │  ├─ main.py                 # FastAPI 入口、防缓存静态服务、HTTP API（含附件、后台任务与只读子 Agent 观测）与 SSE
 │  ├─ config.py               # 环境变量、~/.myagent 路径分层、原子 config.json 读写与旧配置迁移
 │  ├─ attachments.py          # 图片魔数校验、宽高解析、~/.myagent/attachments 持久化与 Data URI 展开
@@ -132,6 +132,7 @@ myagent/
 │  ├─ test_models.py
 │  ├─ test_multimodal_jobs.py
 │  ├─ test_subagents.py
+│  ├─ test_steer.py
 │  ├─ test_sessions.py
 │  ├─ test_desktop.py
 │  ├─ test_installer.py
@@ -166,7 +167,15 @@ myagent/
 7. 若模型返回最终文本：将含 `content` 与 `reasoning_content` 的 `assistant` 消息写入 `session.messages`、记录展示项并落盘，推送 `model.message`；若异步标题任务仍在运行，最多优雅等待 2.5 秒使其落定并推送 `session.title_updated`（超时不阻塞，后台继续落盘）；最后发布 `task.completed` 结束任务。
 8. 任意阶段捕获到 `TaskStopped` / `CancelledError` / `ModelError` / 兜底异常时，安全取消未完成的思考摘要与标题任务、关闭残余运行中工具卡片、落盘提示信息并发布对应终态事件，确保服务进程永不崩溃。
 
-系统不设强制最大工具调用轮数，但用户在流式等待、摘要生成或子进程执行期间随时可通过停止按钮立即中断。
+系统不设强制最大工具调用轮数，但用户在流式等待、摘要生成或子进程执行期间随时可通过停止按钮立即中断，也可直接发送新消息触发中途插话（`POST /api/tasks/{task_id}/steer`）。
+
+### 5.3 运行中插话与 Prompt 缓存无损续接（Steer）
+
+当任务处于 `pending` / `running` 状态时，用户无需点击「停止」，可直接通过输入区发送新消息（文本或图片）调用 `POST /api/tasks/{task_id}/steer`：
+- 任务队列唤醒：`TaskRecord` 维护 `pending_steers` 队列与 `steer_event`，`TaskManager.steer_task` 入队新消息并立即终止当前阻塞的前台子进程，唤醒 `AgentRunner._await_or_stop` 抛出 `TaskSteered`（区别于 `TaskStopped`）。若任务在请求到达瞬间已进入终态，接口返回 HTTP `409`（`code="task_finished"`），前端自动回退为普通 `POST /api/tasks` 新一轮提交。
+- 严格只增不改（Append-Only）保缓存：绝不改写、合并或删除此前 `session.messages` 中的任何历史消息，保持同会话 `cache_key=f"myagent-{session.id}"`、粘性会话请求头、系统提示词与冻结工具定义字节级不变，确保上游 Prompt 前缀缓存持续命中：
+  - 若打断发生在模型流式生成阶段：立即关闭上游 HTTP 流、收尾已流式输出的文本并取消未完成摘要；若已有部分输出则追加对应 `assistant` 消息（携带已接收的 `reasoning_content`），若尚无输出且末尾为 `user` 消息则追加中断占位 `assistant` 消息（保证 DeepSeek 等严格交替厂商不报 HTTP 400），随后追加新的 `role="user"` 消息并立即进入下一轮请求。
+  - 若打断发生在工具或子 Agent 执行阶段：立即终止前台子进程或关联子 Agent，将中断工具卡片标记为 `stopped`，为当前中断及本轮所有尚未执行的 `tool_call_id` 依次补齐 `interrupted_by_user` 的 `role="tool"` 回应（避免缺失 `tool_call_id` 导致 HTTP 400），若同批已完成 `read_file` 图片读取则一并附入新消息，随后追加新 `role="user"` 消息、广播 `task.steered` SSE 事件并立即发起下一轮流式请求。
 
 ## 6. 多模型网关对接（Magpie）、正文流式输出与思考分段摘要
 
@@ -321,6 +330,7 @@ pending → running → completed
 | `GET` | `/api/subagents/{subagent_id}` | 只读获取指定子 Agent 的完整配置、思考原文、工具调用时间线与最终输出（无任何用户写接口） |
 | `POST` | `/api/tasks` | 提交任务（支持 `prompt` 与 `attachments` 列表，允许纯图或图文混发）并启动执行（`202`）；任务运行中返回 `409`，配置缺失返回 `503` |
 | `GET` | `/api/tasks/{task_id}/events` | 订阅任务 SSE 事件流，支持 `Last-Event-ID` 断点续传与 15 秒心跳 |
+| `POST` | `/api/tasks/{task_id}/steer` | 任务运行中用户直接发送新消息（支持文本与图片附件），立即中断当前请求/工具并在保留前缀缓存的前提下追加上下文继续执行（`202`）；任务恰已结束返回 `409`（`code="task_finished"`）供前端自动回退 `/api/tasks` |
 | `POST` | `/api/tasks/{task_id}/stop` | 幂等请求停止当前任务并终止子进程 |
 | `POST` | `/api/session/new` | 进入新的空白草稿会话（已有历史保留在磁盘）；运行中返回 `409` |
 | `GET` | `/api/sessions` | 获取所有持久化会话摘要及按工作目录分组的 `workspace_groups` |
@@ -335,6 +345,7 @@ pending → running → completed
 | 事件类型 | 触发时机 |
 |---|---|
 | `task.state` | 任务状态变更 |
+| `task.steered` | 运行中收到用户中途新消息，已完成旧请求中断与上下文追加并准备继续执行 |
 | `session.title_updated` | 首条用户输入触发的无思考模型标题生成完成 |
 | `model.thinking.started` | 本轮首次收到思考增量 |
 | `model.thinking.delta` | 短思考或未超阈值前的思考增量 |

@@ -61,6 +61,34 @@ class TaskCreateRequest(BaseModel):
         return self
 
 
+class TaskSteerRequest(BaseModel):
+    """任务运行中用户追加新消息（中断当前请求并保留上下文缓存继续执行）。"""
+
+    prompt: str = Field(default="", max_length=PROMPT_MAX_LENGTH)
+    attachments: list[str] = Field(default_factory=list, max_length=MAX_TASK_ATTACHMENTS)
+
+    @field_validator("prompt")
+    @classmethod
+    def strip_prompt(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("attachments")
+    @classmethod
+    def clean_attachments(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for item in value:
+            text = str(item or "").strip()
+            if text and text not in cleaned:
+                cleaned.append(text)
+        return cleaned
+
+    @model_validator(mode="after")
+    def require_prompt_or_attachments(self) -> "TaskSteerRequest":
+        if not self.prompt and not self.attachments:
+            raise ValueError("消息内容不能为空。")
+        return self
+
+
 class SessionRenameRequest(BaseModel):
     title: str = Field(min_length=1, max_length=SESSION_TITLE_MAX_LENGTH)
 

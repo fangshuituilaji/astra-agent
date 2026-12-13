@@ -34,6 +34,14 @@ class TaskStopped(Exception):
     """任务已被用户停止。"""
 
 
+class TaskSteered(Exception):
+    """任务运行中被用户新消息中途打断，需在保留上下文缓存的前提下追加新消息继续。"""
+
+    def __init__(self, extra_images: list[dict[str, Any]] | None = None) -> None:
+        super().__init__("task steered")
+        self.extra_images = list(extra_images or [])
+
+
 def build_system_prompt(
     workspace: str,
     available_models: list[dict[str, Any]] | None = None,
@@ -131,6 +139,8 @@ class AgentRunner:
         try:
             while True:
                 self._raise_if_stopped()
+                if self.task.steer_requested:
+                    await self._apply_pending_steers()
                 tracker = ThinkingTracker(
                     task, self.session, self.model, self.thinking_config
                 )
@@ -141,7 +151,11 @@ class AgentRunner:
 
                 async def on_content_delta(delta: str) -> None:
                     nonlocal stream_message_id
-                    if not delta or self.task.stop_requested:
+                    if (
+                        not delta
+                        or self.task.stop_requested
+                        or self.task.steer_requested
+                    ):
                         return
                     if stream_message_id is None:
                         tracker.flush_tail()
@@ -175,18 +189,37 @@ class AgentRunner:
                         tracker.on_reasoning_delta,
                         **stream_kwargs,
                     )
-                reply = await self._await_or_stop(stream_coro)
-                await tracker.finish()
+                try:
+                    reply = await self._await_or_stop(stream_coro)
+                    await tracker.finish()
+                except TaskSteered:
+                    await self._handle_stream_steered(tracker.buffer)
+                    continue
+
                 self._raise_if_stopped()
+                if self.task.steer_requested:
+                    await self._handle_stream_steered(
+                        reply.reasoning_content
+                        if reply.reasoning_content is not None
+                        else tracker.buffer,
+                        fallback_content=reply.content,
+                    )
+                    continue
 
                 if reply.tool_calls:
                     self._active_stream = None
-                    await self._handle_tool_calls(
-                        reply.tool_calls,
-                        reply.content,
-                        reply.reasoning_content,
-                        message_id=stream_message_id,
-                    )
+                    try:
+                        await self._handle_tool_calls(
+                            reply.tool_calls,
+                            reply.content,
+                            reply.reasoning_content,
+                            message_id=stream_message_id,
+                        )
+                    except TaskSteered as steered:
+                        await self._apply_pending_steers(
+                            extra_images=steered.extra_images
+                        )
+                        continue
                     continue
 
                 self._active_stream = None
@@ -205,7 +238,13 @@ class AgentRunner:
                 if stream_message_id is not None:
                     message_payload["message_id"] = stream_message_id
                 await task.publish("model.message", message_payload)
+                if self.task.steer_requested:
+                    await self._apply_pending_steers()
+                    continue
                 await self._await_title_gracefully()
+                if self.task.steer_requested:
+                    await self._apply_pending_steers()
+                    continue
                 await self._finish(
                     TaskState.COMPLETED,
                     "task.completed",
@@ -317,16 +356,16 @@ class AgentRunner:
             *hydrated,
         ]
 
-    async def _finalize_partial_stream(self) -> None:
-        """若在正文流式输出中途被停止或出错，保留已输出内容到记录并通知前端收尾。"""
+    async def _finalize_partial_stream(self) -> str:
+        """若在正文流式输出中途被停止、打断或出错，保留已输出内容到记录并通知前端收尾。"""
         active = self._active_stream
         self._active_stream = None
         if active is None:
-            return
+            return ""
         message_id, parts = active
         partial = "".join(parts).strip()
         if not partial:
-            return
+            return ""
         self.session.record_assistant(self.task.id, partial)
         try:
             await self.task.publish(
@@ -340,6 +379,102 @@ class AgentRunner:
             )
         except Exception:  # noqa: BLE001
             pass
+        return partial
+
+    async def _handle_stream_steered(
+        self,
+        partial_reasoning: str = "",
+        fallback_content: str | None = None,
+    ) -> None:
+        """模型流式生成阶段被用户新消息打断：保持前缀严格只增不改并追加新消息。"""
+        partial_text = await self._finalize_partial_stream()
+        if not partial_text and fallback_content and fallback_content.strip():
+            partial_text = fallback_content.strip()
+            self.session.record_assistant(self.task.id, partial_text)
+            await self.task.publish(
+                "model.message",
+                {"content": partial_text, "final": False, "stopped": True},
+            )
+        await self._safe_cancel_thinking()
+
+        # 严禁修改或删除此前任何 session.messages，保证 Prompt 前缀缓存 100% 命中。
+        last_role = (
+            self.session.messages[-1].get("role") if self.session.messages else None
+        )
+        if partial_text:
+            self.session.messages.append(
+                {
+                    "role": "assistant",
+                    "content": partial_text,
+                    "reasoning_content": partial_reasoning or "",
+                }
+            )
+        elif last_role == "user":
+            # DeepSeek 等严格交替模型要求 user 之间必须存在 assistant 消息，追加占位保持前缀不动。
+            self.session.messages.append(
+                {
+                    "role": "assistant",
+                    "content": "（当前回复已由用户新消息中断）",
+                    "reasoning_content": partial_reasoning or "",
+                }
+            )
+        await self._apply_pending_steers()
+
+    async def _apply_pending_steers(
+        self,
+        extra_images: list[dict[str, Any]] | None = None,
+    ) -> None:
+        """将队列中的用户中途消息追加至上下文与展示记录，并广播 task.steered 事件。"""
+        steers = self.task.pop_steers()
+        if not steers and not extra_images:
+            return
+        prompt_parts: list[str] = []
+        merged_attachments: list[dict[str, Any]] = list(extra_images or [])
+        for steer in steers:
+            self.session.record_user(
+                self.task.id,
+                steer.prompt,
+                attachments=steer.attachments or None,
+                steer_id=steer.id,
+            )
+            await self.task.publish(
+                "task.steered",
+                {
+                    "steer_id": steer.id,
+                    "prompt": steer.prompt,
+                    "attachments": copy.deepcopy(steer.attachments),
+                    "timestamp": steer.timestamp,
+                },
+            )
+            if steer.prompt:
+                prompt_parts.append(steer.prompt)
+            if steer.attachments:
+                merged_attachments.extend(copy.deepcopy(steer.attachments))
+
+        combined_prompt = "\n\n".join(prompt_parts)
+        if extra_images:
+            paths = "、".join(
+                str(item.get("path") or item.get("filename") or "图片")
+                for item in extra_images
+            )
+            image_note = f"（附带此前刚通过 read_file 读取的图片：{paths}）"
+            combined_prompt = (
+                f"{image_note}\n\n{combined_prompt}" if combined_prompt else image_note
+            )
+
+        user_message: dict[str, Any] = {
+            "role": "user",
+            "content": combined_prompt or "请查看附带的图片。",
+        }
+        if merged_attachments:
+            user_message["attachments"] = merged_attachments
+        self.session.messages.append(user_message)
+        self.session.save()
+        logger.info(
+            "任务中途已并入用户新消息 task=%s count=%s",
+            self.task.id,
+            len(steers),
+        )
 
     async def _handle_tool_calls(
         self,
@@ -380,11 +515,48 @@ class AgentRunner:
         ):
             await self._execute_parallel_subagent_tools(tool_calls)
         else:
-            for call in tool_calls:
-                self._raise_if_stopped()
-                image_meta = await self._execute_tool(call)
-                if image_meta is not None:
-                    read_images.append(image_meta)
+            completed_ids: set[str] = set()
+            try:
+                for call in tool_calls:
+                    self._raise_if_stopped()
+                    if self.task.steer_requested:
+                        raise TaskSteered()
+                    image_meta = await self._execute_tool(call)
+                    completed_ids.add(call.id)
+                    if image_meta is not None:
+                        read_images.append(image_meta)
+            except TaskSteered:
+                # 补齐本轮所有尚未写入 role="tool" 的 tool_call_id，确保上下文协议完整且不改动已有前缀。
+                skipped_payload = json.dumps(
+                    {
+                        "ok": False,
+                        "data": {},
+                        "error": {
+                            "code": "interrupted_by_user",
+                            "message": "因用户中途发送新消息，跳过未执行的工具调用。",
+                        },
+                        "duration_ms": 0,
+                    },
+                    ensure_ascii=False,
+                )
+                for rem_call in tool_calls:
+                    if rem_call.id in completed_ids:
+                        continue
+                    already_recorded = any(
+                        msg.get("role") == "tool"
+                        and msg.get("tool_call_id") == rem_call.id
+                        for msg in self.session.messages[-len(tool_calls) :]
+                    )
+                    if not already_recorded:
+                        self.session.messages.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": rem_call.id,
+                                "content": skipped_payload,
+                            }
+                        )
+                self.session.save()
+                raise TaskSteered(extra_images=read_images)
 
         if read_images:
             paths = "、".join(
@@ -442,18 +614,44 @@ class AgentRunner:
             )
             task.tool_count += 1
 
-        results = await self._await_or_stop(
-            asyncio.gather(
-                *(
-                    self.registry.execute(
-                        call.name,
-                        call.arguments,
-                        self._build_tool_context(call.id),
+        try:
+            results = await self._await_or_stop(
+                asyncio.gather(
+                    *(
+                        self.registry.execute(
+                            call.name,
+                            call.arguments,
+                            self._build_tool_context(call.id),
+                        )
+                        for call in tool_calls
                     )
-                    for call in tool_calls
                 )
             )
-        )
+        except TaskSteered:
+            await self._safe_stop_subagents()
+            interrupted_error = {
+                "code": "interrupted_by_user",
+                "message": "用户中途发送了新消息，已中断当前子 Agent 执行。",
+            }
+            for call, display_arguments in zip(tool_calls, display_args_list):
+                self._mark_tool_interrupted(
+                    call, display_arguments, interrupted_error
+                )
+                await task.publish(
+                    "tool.finished",
+                    {
+                        "tool_call_id": call.id,
+                        "name": call.name,
+                        "arguments": display_arguments,
+                        "ok": False,
+                        "stopped": True,
+                        "data": {},
+                        "error": interrupted_error,
+                        "duration_ms": 0,
+                    },
+                )
+            self.session.save()
+            raise
         for call, display_arguments, result in zip(
             tool_calls, display_args_list, results
         ):
@@ -515,13 +713,40 @@ class AgentRunner:
         )
         task.tool_count += 1
 
-        result = await self._await_or_stop(
-            self.registry.execute(
-                call.name,
-                call.arguments,
-                self._build_tool_context(call.id),
+        try:
+            result = await self._await_or_stop(
+                self.registry.execute(
+                    call.name,
+                    call.arguments,
+                    self._build_tool_context(call.id),
+                )
             )
-        )
+        except TaskSteered:
+            await self._terminate_current_process()
+            if call.name in ("run_subagent", "subagent_status"):
+                await self._safe_stop_subagents()
+            interrupted_error = {
+                "code": "interrupted_by_user",
+                "message": "用户中途发送了新消息，已中断当前工具执行。",
+            }
+            self._mark_tool_interrupted(
+                call, display_arguments, interrupted_error
+            )
+            await task.publish(
+                "tool.finished",
+                {
+                    "tool_call_id": call.id,
+                    "name": call.name,
+                    "arguments": display_arguments,
+                    "ok": False,
+                    "stopped": True,
+                    "data": {},
+                    "error": interrupted_error,
+                    "duration_ms": 0,
+                },
+            )
+            self.session.save()
+            raise
         error = result.error.model_dump() if result.error else None
         logger.info(
             "工具完成 task=%s tool=%s ok=%s duration_ms=%s",
@@ -653,31 +878,86 @@ class AgentRunner:
         except Exception:  # noqa: BLE001 - 标题异常不影响主任务终态
             pass
 
+    def _mark_tool_interrupted(
+        self,
+        call: ToolCallRequest,
+        display_arguments: Any,
+        error: dict[str, str],
+    ) -> None:
+        """将中途被新消息打断的工具在展示记录中标为 stopped，并补齐闭合的 role="tool" 上下文消息。"""
+        for index in range(len(self.session.transcript) - 1, -1, -1):
+            item = self.session.transcript[index]
+            if (
+                item.get("kind") == "tool"
+                and item.get("tool_call_id") == call.id
+            ):
+                item["status"] = "stopped"
+                item["error"] = dict(error)
+                item["duration_ms"] = 0
+                break
+        self.session.messages.append(
+            {
+                "role": "tool",
+                "tool_call_id": call.id,
+                "content": json.dumps(
+                    {
+                        "ok": False,
+                        "data": {},
+                        "error": error,
+                        "duration_ms": 0,
+                    },
+                    ensure_ascii=False,
+                ),
+            }
+        )
+
+    async def _terminate_current_process(self) -> None:
+        process = self.task.current_process
+        if process is None or process.returncode is not None:
+            self.task.current_process = None
+            return
+        from app.tools.commands import terminate_process
+
+        try:
+            await terminate_process(process)
+        except Exception:  # noqa: BLE001
+            pass
+        if self.task.current_process is process:
+            self.task.current_process = None
+
     async def _await_or_stop(self, awaitable: Awaitable[T]) -> T:
-        """等待模型或工具完成，同时响应用户停止。"""
+        """等待模型或工具完成，同时响应用户停止或中途新消息打断。"""
         if self.task.stop_requested:
             raise TaskStopped()
+        if self.task.steer_requested:
+            raise TaskSteered()
 
         future = asyncio.ensure_future(awaitable)
         stop_waiter = asyncio.ensure_future(self.task.stop_event.wait())
+        steer_waiter = asyncio.ensure_future(self.task.steer_event.wait())
         try:
-            done, _ = await asyncio.wait(
-                {future, stop_waiter}, return_when=asyncio.FIRST_COMPLETED
+            done, pending = await asyncio.wait(
+                {future, stop_waiter, steer_waiter},
+                return_when=asyncio.FIRST_COMPLETED,
             )
         except asyncio.CancelledError:
-            future.cancel()
-            stop_waiter.cancel()
-            await asyncio.gather(future, stop_waiter, return_exceptions=True)
+            for item in (future, stop_waiter, steer_waiter):
+                item.cancel()
+            await asyncio.gather(
+                future, stop_waiter, steer_waiter, return_exceptions=True
+            )
             raise
 
-        if future in done:
-            stop_waiter.cancel()
-            await asyncio.gather(stop_waiter, return_exceptions=True)
-            return future.result()
+        for item in pending:
+            item.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
-        future.cancel()
-        await asyncio.gather(future, return_exceptions=True)
-        raise TaskStopped()
+        if self.task.stop_requested or stop_waiter in done:
+            raise TaskStopped()
+        if future in done and not self.task.steer_requested:
+            return future.result()
+        raise TaskSteered()
 
     def _raise_if_stopped(self) -> None:
         if self.task.stop_requested:

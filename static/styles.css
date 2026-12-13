@@ -1091,6 +1091,9 @@ button { cursor: pointer; }
   border-color: var(--accent);
   background: #f5f9ff;
 }
+.composer.running-steer {
+  border-color: #cfe0fb;
+}
 
 .composer-attachments {
   display: flex;

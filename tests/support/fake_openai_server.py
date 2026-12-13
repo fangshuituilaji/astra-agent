@@ -421,6 +421,23 @@ class Handler(BaseHTTPRequestHandler):
             return SHORT_REASONING, text_response("当前会话上下文中没有记录过暗号。")
         if "记住暗号" in prompt:
             return SHORT_REASONING, text_response("好的，我已经在当前会话中记住这个暗号。")
+        if "方案B" in prompt or "方案 B" in prompt:
+            has_original = any("插话" in p or "停止" in p for p in (all_prompts or []))
+            return SHORT_REASONING, text_response(
+                f"已收到中途追加的新消息（保留此前上下文：{'是' if has_original else '否'}），"
+                "已中断旧请求并按 **方案 B** 完成处理！"
+            )
+        if "插话" in prompt:
+            if tool_count == 0:
+                command = (
+                    "ping -n 30 127.0.0.1"
+                    if os.name == "nt"
+                    else "sleep 30"
+                )
+                return SHORT_REASONING, tool_response(
+                    "run_command", {"command": command, "timeout_seconds": 60}
+                )
+            return SHORT_REASONING, text_response("插话测试命令已完成。")
         if "停止" in prompt:
             if tool_count == 0:
                 command = (

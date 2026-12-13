@@ -22,6 +22,10 @@ class TaskConflictError(Exception):
     """已有任务运行时又提交了新任务或尝试切换会话。"""
 
 
+class TaskAlreadyFinishedError(TaskConflictError):
+    """尝试向已进入终态的任务中途插话。"""
+
+
 class TaskNotFoundError(Exception):
     """任务 ID 不存在。"""
 
@@ -141,6 +145,7 @@ class Session:
         task_id: str,
         content: str,
         attachments: list[dict[str, Any]] | None = None,
+        steer_id: str | None = None,
     ) -> None:
         record: dict[str, Any] = {
             "kind": "user",
@@ -150,6 +155,8 @@ class Session:
         }
         if attachments:
             record["attachments"] = copy.deepcopy(attachments)
+        if steer_id:
+            record["steer_id"] = steer_id
         self.transcript.append(record)
         self.save()
 
@@ -312,6 +319,16 @@ class Session:
 
 
 @dataclass
+class SteerMessage:
+    """运行过程中用户发送的中途插话消息。"""
+
+    id: str
+    prompt: str
+    attachments: list[dict[str, Any]] = field(default_factory=list)
+    timestamp: str = field(default_factory=utc_now_iso)
+
+
+@dataclass
 class TaskRecord:
     """单个任务的运行状态、事件历史和 SSE 通知条件。"""
 
@@ -329,6 +346,8 @@ class TaskRecord:
     tool_count: int = 0
     events: list[Event] = field(default_factory=list)
     stop_event: asyncio.Event = field(default_factory=asyncio.Event)
+    steer_event: asyncio.Event = field(default_factory=asyncio.Event)
+    pending_steers: list[SteerMessage] = field(default_factory=list)
     condition: asyncio.Condition = field(default_factory=asyncio.Condition)
     runner: asyncio.Task[None] | None = None
     current_process: asyncio.subprocess.Process | None = None
@@ -368,6 +387,30 @@ class TaskRecord:
     @property
     def stop_requested(self) -> bool:
         return self.stop_event.is_set()
+
+    def enqueue_steer(
+        self,
+        prompt: str,
+        attachments: list[dict[str, Any]] | None = None,
+    ) -> SteerMessage:
+        message = SteerMessage(
+            id=uuid4().hex,
+            prompt=prompt,
+            attachments=copy.deepcopy(list(attachments or [])),
+        )
+        self.pending_steers.append(message)
+        self.steer_event.set()
+        return message
+
+    @property
+    def steer_requested(self) -> bool:
+        return bool(self.pending_steers) or self.steer_event.is_set()
+
+    def pop_steers(self) -> list[SteerMessage]:
+        items = list(self.pending_steers)
+        self.pending_steers.clear()
+        self.steer_event.clear()
+        return items
 
     @property
     def terminal_event_sent(self) -> bool:
@@ -486,6 +529,20 @@ class TaskManager:
         task.request_stop()
         await self.terminate_process(task)
         return task
+
+    async def steer_task(
+        self,
+        task_id: str,
+        prompt: str,
+        attachments: list[dict[str, Any]] | None = None,
+    ) -> tuple[TaskRecord, SteerMessage]:
+        """在任务运行过程中插入用户新消息：立即中断当前请求/前台进程，供主循环追加上下文继续。"""
+        task = self.get_task(task_id)
+        if task.state.is_terminal or task.stop_requested:
+            raise TaskAlreadyFinishedError("当前任务已结束，请直接发起新一轮对话。")
+        steer = task.enqueue_steer(prompt, attachments=attachments)
+        await self.terminate_process(task)
+        return task, steer
 
     async def terminate_process(self, task: TaskRecord) -> None:
         process = task.current_process

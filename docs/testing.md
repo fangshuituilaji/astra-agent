@@ -31,9 +31,10 @@
 ### 2.2 Agent 主循环与思考分段摘要（含 Magpie 多模型、子 Agent 协作与流式输出）
 
 - 对应代码：`app/agent.py`、`app/subagents.py`、`app/tools/subagents.py`、`app/model.py`、`app/magpie.py`、`app/model_manager.py`、`app/thinking.py`、`app/events.py`
-- 聚焦测试：`tests.test_agent`、`tests.test_subagents`、`tests.test_thinking`、`tests.test_models`
-- 浏览器验证：涉及思考展示、模型切换、正文流式输出、子 Agent 派发或停止中断时，用假 Magpie 网关验证模型列表拉取、主模型/思考摘要模型独立切换、刷新持久化、“流式”场景、“短思考”与“停止”场景，以及“子Agent”场景（确认主模型调用指定模型子 Agent、任务视图只读卡片与详情弹窗展示定义模型/思考原文/工具调用且零可编辑控件、刷新后恢复）
+- 聚焦测试：`tests.test_agent`、`tests.test_subagents`、`tests.test_steer`、`tests.test_thinking`、`tests.test_models`
+- 浏览器验证：涉及思考展示、模型切换、正文流式输出、子 Agent 派发、运行中插话或停止中断时，用假 Magpie 网关验证模型列表拉取、主模型/思考摘要模型独立切换、刷新持久化、“流式”场景、“短思考”、“停止”场景、“子Agent”场景以及“插话”场景（确认运行中输入框保持可用，直接发新消息立即中断运行中工具/请求、展示新消息气泡并保留此前上下文继续完成、刷新可恢复）
 - 达成目标与通过标准：
+  - 运行中通过 `POST /api/tasks/{task_id}/steer` 发送新消息时，立即取消在途流式请求或终止运行中的工具/子 Agent，此前全部 `messages` 前缀、`system` 提示词、`tools` 定义与 `prompt_cache_key`/粘性请求头 100% 字节一致，且流式中断满足严格角色交替（保留 `reasoning_content`）、多工具中断闭合全部 `tool_call_id`；任务已结束时返回 `409`（`code="task_finished"`）供前端自动回退。
   - 主模型可通过 `run_subagent` / `subagent_status` 自主派发并定义子 Agent 模型与思考强度（支持同步、同轮并行与后台模式）；子 Agent 复用 6 个基础工具（不含子 Agent 工具防递归），全程零思考摘要模型调用（长思考保留原文），所有子 Agent 接口严格只读（写方法返回 `405`），进展持久化于会话并在主任务停止时联动终止。
   - 自动发现 `~/.config/magpie/gateway.json`（或 `MAGPIE_BASE_URL`）拉取 `/v1/models`，过滤非对话模型；Magpie 离线时平滑回退 `.env` 直连配置。
   - 主模型、按模型思考强度（`reasoning_effort` / `model_efforts`）与思考摘要模型可独立选择（含“跟随主模型”与指定具体模型）并持久化至 `config.json`（与桌面工作目录互不覆盖），实际请求准确路由至对应模型并透传所选 `reasoning_effort`（选 `none` 时关闭思考）；任务运行中切换返回 `409`，非法模型或模型不支持的 effort 返回 `422`。

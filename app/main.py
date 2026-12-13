@@ -37,11 +37,17 @@ from app.config import (
 )
 from app.model import ModelClient, ModelError
 from app.model_manager import ModelManager
-from app.schemas import ModelSelectionRequest, SessionRenameRequest, TaskCreateRequest
+from app.schemas import (
+    ModelSelectionRequest,
+    SessionRenameRequest,
+    TaskCreateRequest,
+    TaskSteerRequest,
+)
 from app.sessions import SessionStore
 from app.subagents import SubAgentManager, SubAgentModelFactory
 from app.tasks import (
     SessionNotFoundError,
+    TaskAlreadyFinishedError,
     TaskConflictError,
     TaskManager,
     TaskNotFoundError,
@@ -563,6 +569,37 @@ def create_app(
                 "X-Accel-Buffering": "no",
             },
         )
+
+    @app.post("/api/tasks/{task_id}/steer", status_code=202)
+    async def steer_task(task_id: str, payload: TaskSteerRequest) -> Any:
+        resolved_attachments: list[dict[str, Any]] = []
+        for att_id in payload.attachments:
+            info = attachment_store.get_meta(att_id)
+            if info is None:
+                return JSONResponse(
+                    status_code=400,
+                    content=_error_detail(f"图片附件不存在或已失效：{att_id}"),
+                )
+            resolved_attachments.append(info.to_dict())
+        try:
+            task, steer = await task_manager.steer_task(
+                task_id,
+                payload.prompt,
+                attachments=resolved_attachments,
+            )
+        except TaskNotFoundError as exc:
+            return JSONResponse(status_code=404, content=_error_detail(str(exc)))
+        except TaskAlreadyFinishedError as exc:
+            return JSONResponse(
+                status_code=409,
+                content={"detail": str(exc), "code": "task_finished"},
+            )
+        return {
+            "task_id": task.id,
+            "steer_id": steer.id,
+            "status": task.state.value,
+            "attachments": resolved_attachments,
+        }
 
     @app.post("/api/tasks/{task_id}/stop")
     async def stop_task(task_id: str) -> Any:
