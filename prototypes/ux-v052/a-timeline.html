@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>方案 A · 晨雾时间线 | MyAgent v0.5.2 体验 Demo</title>
+<link rel="stylesheet" href="./base.css">
+<style>
+  /* 方案 A：延续现有 Gemini 浅天蓝基调，工具 / 思考行串成一条细时间线，动效轻而有呼吸感。 */
+  :root {
+    --font: "Google Sans", "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    --bg: #ffffff; --surface: #ffffff;
+    --ink: #1f1f1f; --ink-2: #444746; --muted: #80868b;
+    --line: #eceff4; --line-strong: #dde3ea;
+    --hover: #f1f3f4; --row-hover: rgba(26, 115, 232, .05);
+    --active-bg: #e8f1fe; --active-ink: #0b57d0;
+    --accent: #1a73e8; --focus: #8ab4f8; --focus-soft: rgba(26, 115, 232, .14);
+    --pre-bg: #f6f8fc; --code-bg: #eef2f8;
+  }
+  .sidebar { background: #fff; border-right: 1px solid var(--line); }
+  .main { background: radial-gradient(120% 70% at 50% 118%, #dcebff 0%, #eef5ff 34%, #fbfdff 62%, #ffffff 100%); }
+
+  /* 顶栏标题：编辑时下划线从左向右生长 */
+  .title:hover { background: rgba(31, 31, 31, .04); }
+  .title-input {
+    border: 0; background: transparent; color: var(--ink);
+    background-image: linear-gradient(var(--accent), var(--accent)); background-repeat: no-repeat;
+    background-position: left bottom; background-size: 0 2px; animation: growLine .38s var(--ease) forwards;
+  }
+  @keyframes growLine { to { background-size: 100% 2px; } }
+
+  /* 消息 */
+  .msg-user .bubble { background: #f0f4f9; border-radius: 22px 22px 6px 22px; }
+
+  /* 时间线：圆点之间以细线串联，运行中线条变为流动的金色 */
+  .steps .row:not(:last-child)::before {
+    content: ""; position: absolute; left: 6.5px; top: 22px; bottom: -4px; width: 1px;
+    background: var(--line-strong); transform-origin: top; animation: lineGrow .5s var(--ease) both;
+  }
+  .steps .row.s-running:not(:last-child)::before { background: linear-gradient(var(--amber), transparent); }
+  @keyframes lineGrow { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+  .row .dot i { box-shadow: 0 0 0 3px #fff; }
+  .row.s-running .row-name, .row.s-running.thinking .row-text {
+    background: linear-gradient(90deg, var(--ink) 0 38%, #b9c3d3 50%, var(--ink) 62% 100%);
+    background-size: 240% 100%; -webkit-background-clip: text; background-clip: text; color: transparent;
+    animation: shimmerText 1.8s linear infinite;
+  }
+  .row.s-running.thinking .row-text { background-image: linear-gradient(90deg, var(--muted) 0 38%, #d4dbe6 50%, var(--muted) 62% 100%); }
+  .row.tool .row-name { color: var(--active-ink); }
+  .row.thinking .row-name { color: var(--ink-2); }
+
+  /* 回复图片：模糊渐显 */
+  .md-img-btn { border-radius: 16px; box-shadow: 0 0 0 1px var(--line), 0 6px 22px rgba(32, 74, 135, .08); transition: transform .3s var(--ease), box-shadow .3s ease; }
+  .md-img-btn:hover { transform: translateY(-2px); box-shadow: 0 0 0 1px #d6e4fb, 0 14px 34px rgba(26, 115, 232, .16); }
+  .md-img img { transition: filter .8s var(--ease), transform .8s var(--ease), opacity .6s ease; }
+  .md-img.loading img { filter: blur(16px) saturate(.6); transform: scale(1.06); opacity: .5; }
+  .md-img .skel { background: linear-gradient(100deg, #f1f5fb 30%, #e4ecf8 50%, #f1f5fb 70%); background-size: 200% 100%; animation: shimmerBg 1.4s linear infinite; transition: opacity .5s ease; }
+  .md-img.loaded .skel { opacity: 0; }
+
+  /* 输入胶囊 */
+  .composer { background: #fff; border: 1px solid rgba(255, 255, 255, .9); border-radius: 28px; padding: 13px 14px 10px 18px; box-shadow: 0 10px 34px rgba(32, 74, 135, .12), 0 2px 8px rgba(0, 0, 0, .04); }
+  .composer:focus-within { border-color: #c6dafc; box-shadow: 0 12px 40px rgba(26, 115, 232, .18), 0 2px 10px rgba(0, 0, 0, .05); }
+  .chip { background: #f0f4f9; border-radius: var(--r-pill); padding: 6px 11px; font-size: 12.5px; font-weight: 560; color: var(--ink); }
+  .chip:hover, .chip-wrap.open .chip { background: #e3ebf6; }
+  .ws-chip svg.ic:first-child { color: var(--accent); }
+  .mp-eff { font-size: 11px; font-weight: 650; color: var(--active-ink); background: #fff; border-radius: var(--r-pill); padding: 0 7px; line-height: 1.7; }
+  .send { background: var(--ink); color: #fff; }
+  .send:hover { background: var(--accent); }
+  .pop { background: #fff; border: 1px solid var(--line-strong); border-radius: 18px; box-shadow: 0 18px 46px rgba(15, 23, 42, .14); }
+  .mp-pop { max-height: min(500px, calc(100vh - 180px)); overflow-y: auto; }
+
+  .view-switch { background: rgba(255, 255, 255, .66); backdrop-filter: blur(10px); box-shadow: 0 2px 10px rgba(32, 74, 135, .06); }
+  .vs-ink { background: #fff; box-shadow: 0 2px 8px rgba(0, 0, 0, .08); }
+  .badge { background: var(--active-bg); color: var(--active-ink); }
+
+  /* 左下角：内置工具与环境 → 居中弹窗 */
+  .tools-panel { position: fixed; inset: 0; display: grid; place-items: center; visibility: hidden; pointer-events: none; transition: visibility 0s .3s; }
+  .tools-panel.open { visibility: visible; pointer-events: auto; transition: none; }
+  .tp-backdrop { position: absolute; inset: 0; background: rgba(32, 44, 66, .2); backdrop-filter: blur(3px); opacity: 0; transition: opacity .3s ease; }
+  .tools-panel.open .tp-backdrop { opacity: 1; }
+  .tp-card { position: relative; width: 430px; border-radius: 24px; box-shadow: 0 30px 80px rgba(15, 23, 42, .22); padding-bottom: 6px; opacity: 0; transform: translateY(14px) scale(.97); transition: opacity .3s ease, transform .38s var(--ease); }
+  .tools-panel.open .tp-card { opacity: 1; transform: none; }
+
+  /* 任务视图 */
+  .t-card { background: rgba(255, 255, 255, .92); border: 1px solid #eef2f7; border-radius: 22px; box-shadow: 0 6px 24px rgba(32, 74, 135, .06); }
+  .sa-card { background: #f8fafd; border: 1px solid #e8eef7; border-radius: 16px; transition: border-color .2s ease, background .2s ease; }
+  .sa-card:hover { border-color: #cfdef7; background: #f4f8ff; }
+  .sa-model { background: #e8f1fe; color: var(--active-ink); }
+  .sa-btn { background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .07); }
+  .sa-btn:hover { color: var(--accent); }
+  .sa-bar, #cleanChip { display: none; }
+  .sa-card.near .sa-ring .fg { stroke: var(--amber); }
+  .sa-card.near .idle-text { color: #b06000; }
+
+  .toast { background: #1f1f1f; color: #fff; box-shadow: 0 10px 30px rgba(0, 0, 0, .18); }
+</style>
+</head>
+<body>
+<script>window.DEMO_VARIANT = { id: "a", evict: "collapse", archive: false, idleText: "full" };</script>
+<script src="./shared.js"></script>
+</body>
+</html>

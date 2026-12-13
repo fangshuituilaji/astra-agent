@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>方案 B · 纸感行内 | MyAgent v0.5.2 体验 Demo</title>
+<link rel="stylesheet" href="./base.css">
+<style>
+  /* 方案 B：暖调纸感 + 纯文本行内步骤，几乎不加装饰，动效克制（呼吸、淡入、侧滑）。 */
+  :root {
+    --font: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    --bg: #faf9f6; --surface: #fffefb;
+    --ink: #2a2723; --ink-2: #57524b; --muted: #948b7f;
+    --line: #ebe6dd; --line-strong: #ddd6ca;
+    --hover: rgba(70, 55, 30, .06); --row-hover: rgba(70, 55, 30, .035);
+    --active-bg: #ece6da; --active-ink: #2a2723;
+    --accent: #c96442; --focus: #dba892; --focus-soft: rgba(201, 100, 66, .14);
+    --pre-bg: #f3efe7; --pre-err-bg: #fbf0ec; --code-bg: #efe9de;
+    --green: #3f8f5b; --red: #c8483b; --amber: #e3a008;
+    --spark-1: #c96442; --spark-2: #d98a5f; --spark-3: #e2b07a;
+  }
+  .sidebar { background: #f3f1ec; border-right: 1px solid var(--line); }
+  .brand span { font-family: Georgia, "Times New Roman", serif; font-weight: 600; font-size: 17px; }
+  .main { background: var(--bg); }
+  .sess.active { box-shadow: inset 0 0 0 1px var(--line-strong); background: #fbfaf7; }
+
+  /* 顶栏标题：原地变成带浅底的输入框 */
+  .title:hover { background: var(--hover); }
+  .title-input { border: 1px solid var(--line-strong); background: var(--surface); border-radius: 8px; box-shadow: 0 0 0 3px var(--focus-soft); animation: fadeIn .2s ease both; }
+
+  .msg-user .bubble { background: #efe9de; border-radius: 16px; }
+  .msg-agent .meta strong { font-family: Georgia, serif; }
+  .md strong { color: #1f1c19; }
+
+  /* 行内步骤：小圆点用柔光呼吸，不画外框、不画连线 */
+  .steps { padding-left: 2px; }
+  .row-head { padding: 4px 8px; }
+  .dot { width: 12px; height: 12px; }
+  .dot i { width: 7px; height: 7px; }
+  .row.s-running .dot::after, .sa-card.s-running .dot::after { animation: none; }
+  .row.s-running .dot i, .sa-card.s-running .dot i, .t-state.s-running .dot i { animation: breathe 1.5s ease-in-out infinite; }
+  @keyframes breathe { 0%, 100% { box-shadow: 0 0 0 0 rgba(227, 160, 8, .35); transform: scale(.9); } 50% { box-shadow: 0 0 0 5px rgba(227, 160, 8, 0); transform: scale(1.1); } }
+  .row-icon { color: #a39a8d; }
+  .row.tool .row-name { color: var(--ink-2); font-weight: 600; }
+  .row.thinking .row-name { color: var(--ink-2); }
+  .row.s-running .row-text::after { content: "…"; display: inline-block; animation: blink 1.2s steps(2) infinite; }
+  .row.open .row-head { background: var(--row-hover); }
+  .row-body pre { margin-left: 37px; border-left: 2px solid var(--line-strong); border-radius: 0 8px 8px 0; }
+  .row.s-error .row-body pre { border-left-color: #e9b4aa; }
+  .enter { animation: fadeUp .5s ease both; }
+
+  /* 回复图片：纸框 + 淡入上移 */
+  .md-img-btn { border-radius: 10px; border: 1px solid var(--line); background: var(--surface); transition: border-color .25s ease; }
+  .md-img-btn:hover { border-color: var(--line-strong); }
+  .md-img img { transition: opacity .7s ease, transform .7s var(--ease); }
+  .md-img-btn:hover img { transform: scale(1.015); }
+  .md-img.loading img { opacity: 0; transform: translateY(8px); }
+  .md-img .skel { background: #f1ede5; animation: skelPulse 1.2s ease-in-out infinite; transition: opacity .4s ease; }
+  .md-img.loaded .skel { opacity: 0; animation: none; }
+  @keyframes skelPulse { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }
+
+  /* 输入框：圆角卡片，配置胶囊像纯文字按钮 */
+  .composer { background: var(--surface); border: 1px solid var(--line-strong); border-radius: 20px; padding: 13px 12px 9px 16px; box-shadow: 0 1px 2px rgba(60, 45, 20, .04), 0 10px 28px rgba(60, 45, 20, .06); }
+  .composer:focus-within { border-color: #cdbfa9; box-shadow: 0 1px 2px rgba(60, 45, 20, .05), 0 12px 32px rgba(60, 45, 20, .09); }
+  .chip { padding: 5px 9px; border-radius: 8px; font-size: 12.5px; color: var(--ink-2); }
+  .chip:hover, .chip-wrap.open .chip { background: var(--hover); color: var(--ink); }
+  .ws-chip { color: var(--muted); }
+  .ws-chip .chip-text { color: var(--ink-2); font-weight: 560; }
+  .mp-eff { font-size: 11.5px; color: var(--accent); font-weight: 600; }
+  .mp-eff::before { content: "·"; margin: 0 4px 0 0; color: var(--muted); }
+  .attach { border-radius: 8px; width: 30px; height: 30px; }
+  .send { background: var(--accent); color: #fff; border-radius: 12px; }
+  .send:hover { background: #b5573a; }
+  .pop { background: var(--surface); border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: 0 16px 40px rgba(60, 45, 20, .12); }
+  .mp-pop { width: min(470px, calc(100vw - 80px)); }
+  .mp-panes { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+  .mp-pane + .mp-pane { border-left: 1px solid var(--line); padding-left: 4px; }
+  .seg { flex-wrap: wrap; }
+  .mp-item.active .mi-name { color: var(--ink); }
+
+  /* 视图切换：下划线 Tab */
+  .view-switch { margin-top: 10px; padding: 0 2px; gap: 6px; }
+  .view-switch button { padding: 6px 10px 8px; border-radius: 0; }
+  .vs-ink { top: auto; bottom: 0; height: 2px; border-radius: 2px; background: var(--ink); }
+  .badge { background: var(--active-bg); color: var(--ink-2); }
+
+  /* 左下角：内置工具与环境 → 在侧栏内向上展开 */
+  .tools-panel { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .42s var(--ease); }
+  .tools-panel.open { grid-template-rows: 1fr; }
+  .tp-backdrop { display: none; }
+  .tp-card { overflow: hidden; min-height: 0; background: transparent; opacity: 0; transition: opacity .3s ease; }
+  .tools-panel.open .tp-card { opacity: 1; transition-delay: .08s; max-height: 46vh; overflow-y: auto; }
+  .tp-head { padding: 6px 10px 2px; }
+  .tp-head .icon-btn { display: none; }
+  .tp-sec { padding: 2px 10px 8px; }
+  .tp-tool { font-size: 12px; padding: 4px 0; }
+  .foot-btn .chev { transform: rotate(-90deg); }
+  .foot-btn.active .chev { transform: rotate(90deg); }
+
+  /* 任务视图：纸卡 + 倒计时文字 + 侧滑移出 + 归档提示 */
+  .t-card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; }
+  .sa-card { background: #fbfaf6; border: 1px solid var(--line); border-radius: 12px; }
+  .sa-model { background: transparent; color: var(--muted); padding: 0; font-weight: 500; }
+  .sa-btn { border: 1px solid var(--line-strong); }
+  .sa-btn:hover { background: var(--hover); }
+  .sa-ring, .sa-bar, #cleanChip { display: none !important; }
+  .sa-card.near .idle-text { color: var(--accent); font-weight: 600; }
+  .sa-archive { background: transparent; border: 1px dashed var(--line-strong); }
+  .sa-archive:hover { background: var(--hover); color: var(--ink-2); }
+
+  .toast { background: var(--ink); color: #fbf8f2; }
+</style>
+</head>
+<body>
+<script>window.DEMO_VARIANT = { id: "b", evict: "slide", archive: true, idleText: "short" };</script>
+<script src="./shared.js"></script>
+</body>
+</html>
