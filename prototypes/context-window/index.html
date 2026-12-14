@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MyAgent 会话栏上下文窗口使用程度 · 三版 Demo 选型台</title>
+<style>
+  :root {
+    --bar-bg: #111318;
+    --bar-surface: #1b1f2a;
+    --bar-border: rgba(255, 255, 255, .12);
+    --bar-fg: #f1f5f9;
+    --bar-muted: #94a3b8;
+    --accent: #38bdf8;
+    --accent-bg: rgba(56, 189, 248, .16);
+    --sans: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    --mono: ui-monospace, "Cascadia Mono", SFMono-Regular, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; font-family: var(--sans); background: #0b0d12; color: var(--bar-fg); overflow: hidden; }
+  .shell { display: flex; flex-direction: column; height: 100vh; width: 100vw; }
+
+  .switcher {
+    background: var(--bar-bg);
+    border-bottom: 1px solid var(--bar-border);
+    padding: 8px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    flex-shrink: 0;
+  }
+  .sw-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .sw-tabs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .grp-label { font-size: 11px; color: var(--bar-muted); font-weight: 700; margin-right: 4px; letter-spacing: .04em; }
+
+  .tab {
+    border: 1px solid var(--bar-border);
+    background: var(--bar-surface);
+    color: var(--bar-muted);
+    padding: 5px 11px;
+    border-radius: 8px;
+    font-size: 12px;
+    cursor: pointer;
+    transition: all .15s ease;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .tab:hover { color: #fff; border-color: rgba(255, 255, 255, .28); }
+  .tab.active { background: var(--accent-bg); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .sw-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
+
+  .sw-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .ctl-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 4px;
+    background: rgba(255, 255, 255, .04);
+    border: 1px solid var(--bar-border);
+    border-radius: 8px;
+  }
+  .ctl-group-label { font-size: 11px; color: var(--bar-muted); padding: 0 5px; }
+
+  .ctl-btn {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--bar-fg);
+    padding: 4px 8px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    cursor: pointer;
+    text-decoration: none;
+    transition: border-color .14s ease, color .14s ease, background .14s ease;
+    white-space: nowrap;
+  }
+  .ctl-btn.solid { border-color: var(--bar-border); background: var(--bar-surface); padding: 5px 10px; border-radius: 7px; }
+  .ctl-btn:hover { background: rgba(255, 255, 255, .08); color: var(--accent); }
+  .ctl-btn.on { background: #2563eb; border-color: #3b82f6; color: #fff; font-weight: 600; }
+  .ctl-btn.warn.on { background: #b45309; border-color: #d97706; }
+  .ctl-btn.danger.on { background: #b91c1c; border-color: #dc2626; }
+
+  .range-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 8px;
+    background: rgba(255, 255, 255, .04);
+    border: 1px solid var(--bar-border);
+    border-radius: 8px;
+    font-size: 11.5px;
+  }
+  .range-wrap input[type="range"] {
+    width: 96px;
+    accent-color: #38bdf8;
+    cursor: pointer;
+  }
+  .range-val {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    min-width: 36px;
+    text-align: right;
+  }
+
+  .desc-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 12px;
+    color: var(--bar-muted);
+    flex-wrap: wrap;
+  }
+  .desc-bar strong { color: #e2e8f0; }
+
+  .frame-wrap { flex: 1; min-height: 0; position: relative; background: #fff; }
+  iframe { width: 100%; height: 100%; border: 0; display: block; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="switcher">
+    <div class="sw-row">
+      <div class="sw-tabs" id="tabList"></div>
+
+      <div class="sw-controls">
+        <div class="ctl-group" aria-label="预设水位">
+          <span class="ctl-group-label">水位</span>
+          <button class="ctl-btn" data-pct="18" type="button">18% 充裕</button>
+          <button class="ctl-btn on" data-pct="34" type="button">34% 常规</button>
+          <button class="ctl-btn warn" data-pct="76" type="button">76% 预警</button>
+          <button class="ctl-btn danger" data-pct="93" type="button">93% 临界</button>
+        </div>
+
+        <label class="range-wrap" title="实时拖动调整上下文水位">
+          <span>精确</span>
+          <input id="pctSlider" type="range" min="5" max="99" value="34">
+          <span class="range-val" id="pctReadout">34%</span>
+        </label>
+
+        <div class="ctl-group" aria-label="模型窗口">
+          <span class="ctl-group-label">窗口</span>
+          <button class="ctl-btn" data-limit="128000" type="button">128K</button>
+          <button class="ctl-btn on" data-limit="200000" type="button">200K</button>
+          <button class="ctl-btn" data-limit="1000000" type="button">1M</button>
+        </div>
+
+        <button class="ctl-btn solid" id="simStreamBtn" type="button">▶ 模拟流式增长</button>
+        <button class="ctl-btn solid" id="collapseBtn" type="button">☰ 侧栏</button>
+        <a class="ctl-btn solid" id="openStandalone" target="_blank" rel="noopener">↗ 全屏</a>
+      </div>
+    </div>
+
+    <div class="desc-bar">
+      <div id="demoDesc"></div>
+      <div style="font-size:11px">提示：可在底部输入框直接打字体验草稿 Token 实时预估，或点击上下文指示器查看构成明细</div>
+    </div>
+  </header>
+
+  <div class="frame-wrap">
+    <iframe id="demoFrame" title="MyAgent 上下文窗口使用程度 Demo"></iframe>
+  </div>
+</div>
+
+<script>
+  const DEMOS = [
+    {
+      id: "a",
+      label: "方案 A · 极简环形微表",
+      color: "#1a73e8",
+      file: "./a-ring.html",
+      summary: "克制低打扰：发送钮左侧 32×32 高精度 SVG 环形微表，常态仅显净环，悬停或 >=60% 滑出百分比，流式写入呈现波纹光环，点击弹出分段明细卡。",
+    },
+    {
+      id: "b",
+      label: "方案 B · 紧凑数据胶囊",
+      color: "#0ea5e9",
+      file: "./b-pill.html",
+      summary: "信息直读透明：与目录/模型同源的 999px 圆角胶囊，内置 68K / 200K 等宽读数与紧凑进度条，点击展开含近 6 轮走势柱状图的诊断面板。",
+    },
+    {
+      id: "c",
+      label: "方案 C · 贴边分段水位轨",
+      color: "#8b5cf6",
+      file: "./c-rail.html",
+      summary: "零占位空间融合：输入胶囊顶部内沿嵌超细 4px 分段色彩水位轨，右下角放极轻文字读数，点击在输入胶囊内部无缝展开融合式透视抽屉。",
+    },
+  ];
+
+  let activeId = "a";
+  let currentPct = 34;
+  let currentLimit = 200000;
+  let frameReady = false;
+
+  try {
+    const q = new URLSearchParams(location.search).get("demo");
+    if (DEMOS.some((d) => d.id === q)) activeId = q;
+  } catch (_) {}
+
+  const tabList = document.getElementById("tabList");
+  const frame = document.getElementById("demoFrame");
+  const descEl = document.getElementById("demoDesc");
+  const standaloneEl = document.getElementById("openStandalone");
+  const pctSlider = document.getElementById("pctSlider");
+  const pctReadout = document.getElementById("pctReadout");
+
+  function sendCmd(action, value) {
+    if (!frameReady || !frame.contentWindow) return;
+    frame.contentWindow.postMessage({ type: "myagent-ctx-cmd", action, value }, "*");
+  }
+
+  function syncToolbarHighlight() {
+    pctSlider.value = String(Math.round(currentPct));
+    pctReadout.textContent = `${Math.round(currentPct)}%`;
+    document.querySelectorAll("[data-pct]").forEach((btn) => {
+      btn.classList.toggle("on", Number(btn.dataset.pct) === Math.round(currentPct));
+    });
+    document.querySelectorAll("[data-limit]").forEach((btn) => {
+      btn.classList.toggle("on", Number(btn.dataset.limit) === currentLimit);
+    });
+  }
+
+  function renderTabs() {
+    tabList.innerHTML = `<span class="grp-label">上下文窗口显示方案（3 选 1）</span>` + DEMOS.map((d) =>
+      `<button class="tab${d.id === activeId ? " active" : ""}" data-id="${d.id}" type="button"><span class="sw-dot" style="background:${d.color}"></span>${d.label}</button>`
+    ).join("");
+    tabList.querySelectorAll("[data-id]").forEach((btn) => {
+      btn.onclick = () => selectDemo(btn.dataset.id);
+    });
+  }
+
+  function selectDemo(id) {
+    const target = DEMOS.find((d) => d.id === id) || DEMOS[0];
+    activeId = target.id;
+    frameReady = false;
+    frame.src = target.file;
+    standaloneEl.href = target.file;
+    descEl.innerHTML = `<strong>${target.label}</strong>：${target.summary}`;
+    renderTabs();
+    try {
+      const u = new URL(location.href);
+      u.searchParams.set("demo", activeId);
+      history.replaceState(null, "", u.toString());
+    } catch (_) {}
+  }
+
+  frame.addEventListener("load", () => {
+    frameReady = true;
+    sendCmd("set-limit", currentLimit);
+    sendCmd("set-pct-instant", currentPct);
+  });
+
+  window.addEventListener("message", (event) => {
+    const data = event.data;
+    if (!data || data.type !== "myagent-ctx-state") return;
+    currentPct = data.pct;
+    currentLimit = data.limit;
+    syncToolbarHighlight();
+  });
+
+  document.querySelectorAll("[data-pct]").forEach((btn) => {
+    btn.onclick = () => {
+      currentPct = Number(btn.dataset.pct);
+      syncToolbarHighlight();
+      sendCmd("set-pct", currentPct);
+    };
+  });
+
+  pctSlider.addEventListener("input", () => {
+    currentPct = Number(pctSlider.value);
+    syncToolbarHighlight();
+    sendCmd("set-pct-instant", currentPct);
+  });
+
+  document.querySelectorAll("[data-limit]").forEach((btn) => {
+    btn.onclick = () => {
+      currentLimit = Number(btn.dataset.limit);
+      syncToolbarHighlight();
+      sendCmd("set-limit", currentLimit);
+    };
+  });
+
+  document.getElementById("simStreamBtn").onclick = () => sendCmd("simulate-stream");
+  document.getElementById("collapseBtn").onclick = () => sendCmd("toggle-sidebar");
+
+  syncToolbarHighlight();
+  selectDemo(activeId);
+</script>
+</body>
+</html>

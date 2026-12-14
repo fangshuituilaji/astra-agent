@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>方案 C · 贴边分段水位轨 | MyAgent 上下文窗口 Demo</title>
+<link rel="stylesheet" href="./base.css">
+<style>
+  /* 方案 C：零占位空间融合派 —— 悬浮输入胶囊顶部内沿嵌贴边分段水位轨，右下角仅放极轻量文字读数，点击在输入胶囊内部无缝展开透视抽屉 */
+  .composer.rail-mode {
+    padding-top: 14px;
+    transition: box-shadow .24s ease, border-color .24s ease;
+  }
+  .composer.rail-mode.level-warn {
+    border-color: #fde68a;
+    box-shadow: 0 10px 34px rgba(217, 119, 6, .12), 0 2px 8px rgba(0, 0, 0, .04);
+  }
+  .composer.rail-mode.level-danger {
+    border-color: #fecaca;
+    box-shadow: 0 10px 36px rgba(220, 38, 38, .15), 0 2px 8px rgba(0, 0, 0, .04);
+  }
+
+  .rail-wrap {
+    margin: -5px 6px 8px;
+    position: relative;
+  }
+
+  .rail-track-btn {
+    width: 100%;
+    display: block;
+    padding: 4px 0;
+    cursor: pointer;
+    text-align: left;
+  }
+  .rail-track {
+    position: relative;
+    width: 100%;
+    height: 4px;
+    border-radius: 999px;
+    background: #edf1f7;
+    overflow: hidden;
+    display: flex;
+    gap: 1px;
+    transition: height .2s var(--ease), background .2s ease;
+  }
+  .rail-track-btn:hover .rail-track,
+  .rail-wrap.open .rail-track {
+    height: 6.5px;
+  }
+  .rail-seg {
+    height: 100%;
+    transition: width .35s var(--ease), background .2s ease;
+  }
+  .rail-seg.sys { background: var(--ctx-sys); }
+  .rail-seg.hist { background: var(--ctx-hist); }
+  .rail-seg.tool { background: var(--ctx-tool); }
+  .rail-seg.draft {
+    background: repeating-linear-gradient(
+      -45deg,
+      var(--ctx-draft),
+      var(--ctx-draft) 4px,
+      #7dd3fc 4px,
+      #7dd3fc 8px
+    );
+  }
+  .composer.rail-mode.level-warn .rail-seg.hist { background: #d97706; }
+  .composer.rail-mode.level-warn .rail-seg.tool { background: #f59e0b; }
+  .composer.rail-mode.level-danger .rail-seg.hist { background: #dc2626; }
+  .composer.rail-mode.level-danger .rail-seg.tool { background: #ef4444; }
+
+  .rail-track.streaming::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .65), transparent);
+    animation: railSweep 1.2s linear infinite;
+  }
+  @keyframes railSweep {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(100%); }
+  }
+
+  /* 悬停轨道时在顶部出现的轻量 Tooltip */
+  .rail-tooltip {
+    position: absolute;
+    left: 50%;
+    bottom: calc(100% + 6px);
+    transform: translateX(-50%);
+    background: #1f1f1f;
+    color: #ffffff;
+    font-size: 11px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity .15s ease, transform .15s ease;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, .18);
+  }
+  .rail-track-btn:hover + .rail-tooltip {
+    opacity: 1;
+    transform: translateX(-50%) translateY(-2px);
+  }
+
+  /* 临界状态顶部内联预警条 */
+  .rail-danger-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 6px 10px;
+    margin-bottom: 8px;
+    border-radius: 12px;
+    background: #fef2f2;
+    border: 1px solid #fecaca;
+    color: #991b1b;
+    font-size: 11.5px;
+    animation: popIn .2s var(--ease) both;
+  }
+  .rail-danger-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .rail-danger-left svg.ic { width: 14px; height: 14px; color: #dc2626; }
+
+  /* 融合式上下文透视抽屉（在输入胶囊内顶部无缝展开） */
+  .rail-drawer {
+    display: grid;
+    grid-template-rows: 0fr;
+    transition: grid-template-rows .26s var(--ease);
+  }
+  .rail-wrap.open .rail-drawer {
+    grid-template-rows: 1fr;
+  }
+  .rail-drawer-inner {
+    overflow: hidden;
+    min-height: 0;
+  }
+  .rail-drawer-card {
+    margin: 4px 0 8px;
+    padding: 10px 12px;
+    border-radius: 14px;
+    background: #f6f9fe;
+    border: 1px solid #e1eaf6;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .rd-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 12px;
+  }
+  .rd-summary {
+    font-weight: 620;
+    color: var(--ink);
+  }
+  .rd-metrics {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .rd-cell {
+    background: #ffffff;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 6px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .rd-cell-head {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .rd-cell-val {
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 650;
+    color: var(--ink);
+  }
+  .rd-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--ink-2);
+  }
+
+  /* 右下角极轻量文字触发器 */
+  .rail-meta-btn {
+    height: 28px;
+    padding: 0 9px;
+    border-radius: 999px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 580;
+    color: var(--muted);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: background .15s ease, color .15s ease;
+  }
+  .rail-meta-btn:hover,
+  .rail-meta-btn.open {
+    background: var(--tonal);
+    color: var(--ink);
+  }
+  .rail-meta-btn.level-warn { color: #b45309; }
+  .rail-meta-btn.level-danger { color: #dc2626; font-weight: 680; }
+  .rail-meta-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: currentColor;
+    display: none;
+  }
+  .rail-meta-btn.is-streaming .rail-meta-dot {
+    display: inline-block;
+    animation: ctxPulse .9s ease-in-out infinite;
+  }
+
+  @media (max-width: 700px) {
+    .rd-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .rail-meta-remain { display: none; }
+  }
+</style>
+</head>
+<body>
+<script>window.CTX_VARIANT = "c";</script>
+<script src="./shared.js"></script>
+<script>
+(() => {
+  let composerEl, railWrap, railTrack, railTooltip, railMetaBtn, railMetaText, railDangerBanner;
+  let cSegSys, cSegHist, cSegTool, cSegDraft;
+  let rdSummary, rdBadge, rdSys, rdHist, rdTool, rdDraft, rdCache, rdRemain;
+
+  window.CtxDemo.mount({
+    init({ ctxSlot, composerEl: comp, composerTopSlot }) {
+      composerEl = comp;
+      composerEl.classList.add("rail-mode");
+
+      composerTopSlot.innerHTML = `
+        <div class="rail-wrap" id="railWrap">
+          <button class="rail-track-btn" id="railTrackBtn" type="button" aria-expanded="false" title="点击展开上下文透视抽屉">
+            <span class="rail-track" id="railTrack">
+              <span class="rail-seg sys" id="cSegSys"></span>
+              <span class="rail-seg hist" id="cSegHist"></span>
+              <span class="rail-seg tool" id="cSegTool"></span>
+              <span class="rail-seg draft" id="cSegDraft"></span>
+            </span>
+          </button>
+          <div class="rail-tooltip tnum" id="railTooltip">系统 6.4K · 历史 43.8K · 工具 17.8K</div>
+
+          <div class="rail-danger-banner" id="railDangerBanner" hidden>
+            <span class="rail-danger-left">
+              <svg class="ic"><use href="#i-alert"/></svg>
+              <span>上下文窗口已超过 88%，继续追加工具输出可能触发早期记忆裁切</span>
+            </span>
+            <button class="ctx-warn-btn" id="cCleanBtn" type="button">新开续接会话</button>
+          </div>
+
+          <div class="rail-drawer" id="railDrawer">
+            <div class="rail-drawer-inner">
+              <div class="rail-drawer-card">
+                <div class="rd-top">
+                  <span class="rd-summary tnum" id="rdSummary">已用 68K / 200K（34%）</span>
+                  <span class="ctx-badge safe" id="rdBadge">空间充裕</span>
+                </div>
+                <div class="rd-metrics">
+                  <div class="rd-cell">
+                    <span class="rd-cell-head"><i class="ctx-dot sys"></i>系统提示</span>
+                    <span class="rd-cell-val tnum" id="rdSys">6.4K</span>
+                  </div>
+                  <div class="rd-cell">
+                    <span class="rd-cell-head"><i class="ctx-dot hist"></i>对话历史</span>
+                    <span class="rd-cell-val tnum" id="rdHist">43.8K</span>
+                  </div>
+                  <div class="rd-cell">
+                    <span class="rd-cell-head"><i class="ctx-dot tool"></i>工具输出</span>
+                    <span class="rd-cell-val tnum" id="rdTool">17.8K</span>
+                  </div>
+                  <div class="rd-cell">
+                    <span class="rd-cell-head"><i class="ctx-dot draft"></i>当前草稿</span>
+                    <span class="rd-cell-val tnum" id="rdDraft">0</span>
+                  </div>
+                </div>
+                <div class="rd-foot">
+                  <span class="tnum" id="rdCache">Prompt 缓存命中 78%（53K）</span>
+                  <span class="tnum" id="rdRemain">剩余可用 132K</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+
+      ctxSlot.innerHTML = `
+        <button class="rail-meta-btn tnum" id="railMetaBtn" type="button" aria-expanded="false" title="点击展开顶部上下文透视抽屉">
+          <span class="rail-meta-dot"></span>
+          <span id="railMetaText">34%<span class="rail-meta-remain"> · 剩 132K</span></span>
+        </button>
+      `;
+
+      railWrap = document.getElementById("railWrap");
+      railTrack = document.getElementById("railTrack");
+      railTooltip = document.getElementById("railTooltip");
+      railMetaBtn = document.getElementById("railMetaBtn");
+      railMetaText = document.getElementById("railMetaText");
+      railDangerBanner = document.getElementById("railDangerBanner");
+
+      cSegSys = document.getElementById("cSegSys");
+      cSegHist = document.getElementById("cSegHist");
+      cSegTool = document.getElementById("cSegTool");
+      cSegDraft = document.getElementById("cSegDraft");
+
+      rdSummary = document.getElementById("rdSummary");
+      rdBadge = document.getElementById("rdBadge");
+      rdSys = document.getElementById("rdSys");
+      rdHist = document.getElementById("rdHist");
+      rdTool = document.getElementById("rdTool");
+      rdDraft = document.getElementById("rdDraft");
+      rdCache = document.getElementById("rdCache");
+      rdRemain = document.getElementById("rdRemain");
+
+      const toggleDrawer = (e) => {
+        e.stopPropagation();
+        window.CtxDemo.togglePopover();
+      };
+      document.getElementById("railTrackBtn").addEventListener("click", toggleDrawer);
+      railMetaBtn.addEventListener("click", toggleDrawer);
+      document.getElementById("cCleanBtn").addEventListener("click", () => {
+        window.CtxDemo.resetCleanSession();
+      });
+    },
+
+    onUpdate(m) {
+      const fmt = window.CtxDemo.fmtTokens;
+      composerEl.classList.toggle("level-warn", m.level === "warn");
+      composerEl.classList.toggle("level-danger", m.level === "danger");
+
+      railTrack.classList.toggle("streaming", m.streaming);
+      railWrap.classList.toggle("open", m.popoverOpen);
+      railMetaBtn.classList.toggle("open", m.popoverOpen);
+      railMetaBtn.classList.toggle("level-warn", m.level === "warn");
+      railMetaBtn.classList.toggle("level-danger", m.level === "danger");
+      railMetaBtn.classList.toggle("is-streaming", m.streaming);
+      railMetaBtn.setAttribute("aria-expanded", String(m.popoverOpen));
+      document.getElementById("railTrackBtn").setAttribute("aria-expanded", String(m.popoverOpen));
+
+      cSegSys.style.width = `${m.segPct.system}%`;
+      cSegHist.style.width = `${m.segPct.history}%`;
+      cSegTool.style.width = `${m.segPct.tools}%`;
+      cSegDraft.style.width = `${m.segPct.draft}%`;
+
+      railTooltip.textContent = `系统 ${fmt(m.breakdown.system)} · 历史 ${fmt(m.breakdown.history)} · 工具 ${fmt(m.breakdown.tools)}${m.breakdown.draft ? ` · 草稿 +${fmt(m.breakdown.draft)}` : ""}`;
+      railMetaText.innerHTML = `${m.pctInt}%<span class="rail-meta-remain"> · 剩 ${fmt(m.remaining)}</span>`;
+
+      railDangerBanner.hidden = m.pct < 88;
+      rdSummary.textContent = `${m.model.label} · 已用 ${fmt(m.used)} / ${fmt(m.limit)}（${m.pct.toFixed(m.pct % 1 === 0 ? 0 : 1)}%）`;
+      rdBadge.textContent = m.streaming ? "实时写入中" : m.statusText;
+      rdBadge.className = `ctx-badge ${m.level}`;
+
+      rdSys.textContent = fmt(m.breakdown.system);
+      rdHist.textContent = fmt(m.breakdown.history);
+      rdTool.textContent = fmt(m.breakdown.tools);
+      rdDraft.textContent = m.breakdown.draft ? `+${fmt(m.breakdown.draft)}` : "0";
+      rdCache.textContent = `Prompt 缓存命中 ${m.cachedPct}%（${fmt(m.cachedTokens)}）`;
+      rdRemain.textContent = `剩余可用 ${fmt(m.remaining)}`;
+    },
+  });
+})();
+</script>
+</body>
+</html>

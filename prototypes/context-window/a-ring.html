@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>方案 A · 极简环形微表 | MyAgent 上下文窗口 Demo</title>
+<link rel="stylesheet" href="./base.css">
+<style>
+  /* 方案 A：克制低打扰派 —— 32x32 圆形微表按钮，常态仅显高精度环形进度；悬停/预警时滑出百分比，点击展开明细卡 */
+  .ring-trigger {
+    height: 32px;
+    min-width: 32px;
+    padding: 0 6px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0;
+    background: transparent;
+    color: var(--ink-2);
+    transition: background .18s ease, padding .24s var(--ease), gap .24s var(--ease), box-shadow .24s ease;
+  }
+  .ring-trigger:hover,
+  .ring-trigger.open {
+    background: var(--tonal);
+  }
+  .ring-trigger.show-pct,
+  .ring-trigger:hover,
+  .ring-trigger.open {
+    padding: 0 10px 0 7px;
+    gap: 6px;
+  }
+  .ring-trigger.level-warn {
+    background: rgba(254, 247, 224, .75);
+  }
+  .ring-trigger.level-warn:hover,
+  .ring-trigger.level-warn.open {
+    background: var(--amber-soft);
+  }
+  .ring-trigger.level-danger {
+    background: rgba(252, 232, 230, .82);
+  }
+  .ring-trigger.level-danger:hover,
+  .ring-trigger.level-danger.open {
+    background: #fad8d4;
+  }
+
+  .ring-svg-wrap {
+    position: relative;
+    width: 20px;
+    height: 20px;
+    flex: none;
+    display: grid;
+    place-items: center;
+  }
+  .ring-trigger.is-streaming .ring-svg-wrap::after {
+    content: "";
+    position: absolute;
+    inset: -3px;
+    border-radius: 50%;
+    border: 1.5px solid var(--ring-color, var(--ctx-safe));
+    opacity: 0;
+    animation: ringRipple 1.4s var(--ease) infinite;
+  }
+  @keyframes ringRipple {
+    0% { transform: scale(.86); opacity: .55; }
+    100% { transform: scale(1.28); opacity: 0; }
+  }
+
+  .ring-svg {
+    width: 20px;
+    height: 20px;
+    transform: rotate(-90deg);
+  }
+  .ring-track {
+    fill: none;
+    stroke: #e2e8f0;
+    stroke-width: 2.5;
+  }
+  .ring-arc {
+    fill: none;
+    stroke: var(--ring-color, var(--ctx-safe));
+    stroke-width: 2.5;
+    stroke-linecap: round;
+    transition: stroke-dashoffset .35s var(--ease), stroke .24s ease;
+  }
+  .ring-center-dot {
+    position: absolute;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: var(--ring-color, var(--ctx-safe));
+    opacity: 0;
+    transition: opacity .2s ease;
+  }
+  .ring-trigger.is-streaming .ring-center-dot {
+    opacity: 1;
+    animation: ctxPulse 1s ease-in-out infinite;
+  }
+
+  .ring-pct-label {
+    max-width: 0;
+    overflow: hidden;
+    opacity: 0;
+    white-space: nowrap;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 650;
+    color: var(--ring-color, var(--ink));
+    transition: max-width .24s var(--ease), opacity .2s ease;
+  }
+  .ring-trigger.show-pct .ring-pct-label,
+  .ring-trigger:hover .ring-pct-label,
+  .ring-trigger.open .ring-pct-label {
+    max-width: 46px;
+    opacity: 1;
+  }
+
+  /* 方案 A 弹出明细卡 */
+  .ring-popover {
+    width: 312px;
+  }
+  .rp-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 10px;
+  }
+  .rp-pct-group {
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+  }
+  .rp-pct {
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+    line-height: 1.1;
+  }
+  .rp-ratio {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .rp-sub-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: var(--muted);
+    margin-top: 6px;
+    margin-bottom: 12px;
+  }
+  .rp-divider {
+    height: 1px;
+    background: var(--line);
+    margin: 10px 0;
+  }
+  .rp-cache-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: var(--ink-2);
+  }
+  .rp-cache-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--green-soft);
+    color: #137333;
+    font-weight: 600;
+    font-family: var(--mono);
+    font-size: 11px;
+  }
+  .rp-cache-pill svg.ic { width: 11px; height: 11px; }
+</style>
+</head>
+<body>
+<script>window.CTX_VARIANT = "a";</script>
+<script src="./shared.js"></script>
+<script>
+(() => {
+  const R = 7.75;
+  const CIRC = 2 * Math.PI * R;
+
+  let triggerBtn, arcEl, pctLabelEl, popEl;
+  let rpPctEl, rpRatioEl, rpBadgeEl, rpModelEl, rpRemainEl;
+  let segSys, segHist, segTool, segDraft;
+  let valSys, valHist, valTool, valDraft, valCache, warnBox;
+
+  window.CtxDemo.mount({
+    init({ ctxSlot }) {
+      ctxSlot.innerHTML = `
+        <button class="ring-trigger" id="ringTrigger" type="button" aria-haspopup="dialog" aria-expanded="false" title="查看实时上下文窗口占用">
+          <span class="ring-svg-wrap">
+            <svg class="ring-svg" viewBox="0 0 20 20" aria-hidden="true">
+              <circle class="ring-track" cx="10" cy="10" r="${R}"></circle>
+              <circle class="ring-arc" id="ringArc" cx="10" cy="10" r="${R}" stroke-dasharray="${CIRC.toFixed(2)}" stroke-dashoffset="${CIRC.toFixed(2)}"></circle>
+            </svg>
+            <span class="ring-center-dot"></span>
+          </span>
+          <span class="ring-pct-label tnum" id="ringPctLabel">34%</span>
+        </button>
+
+        <div class="ctx-popover ring-popover" id="ringPopover" role="dialog" aria-label="上下文窗口明细" hidden>
+          <div class="rp-head">
+            <div class="rp-pct-group">
+              <strong class="rp-pct tnum" id="rpPct">34%</strong>
+              <span class="rp-ratio tnum" id="rpRatio">68K / 200K</span>
+            </div>
+            <span class="ctx-badge safe" id="rpBadge">空间充裕</span>
+          </div>
+
+          <div class="ctx-stack-bar" aria-hidden="true">
+            <span class="ctx-seg sys" id="segSys"></span>
+            <span class="ctx-seg hist" id="segHist"></span>
+            <span class="ctx-seg tool" id="segTool"></span>
+            <span class="ctx-seg draft" id="segDraft"></span>
+          </div>
+
+          <div class="rp-sub-row">
+            <span id="rpModel">Claude Sonnet 4.5</span>
+            <span class="tnum" id="rpRemain">剩余 132K</span>
+          </div>
+
+          <div class="ctx-legend-list">
+            <div class="ctx-legend-row">
+              <span class="ctx-legend-name"><i class="ctx-dot sys"></i>系统提示与工具</span>
+              <span class="ctx-legend-val tnum" id="valSys">6.4K</span>
+            </div>
+            <div class="ctx-legend-row">
+              <span class="ctx-legend-name"><i class="ctx-dot hist"></i>对话历史消息</span>
+              <span class="ctx-legend-val tnum" id="valHist">43.8K</span>
+            </div>
+            <div class="ctx-legend-row">
+              <span class="ctx-legend-name"><i class="ctx-dot tool"></i>工具输出与文件</span>
+              <span class="ctx-legend-val tnum" id="valTool">17.8K</span>
+            </div>
+            <div class="ctx-legend-row">
+              <span class="ctx-legend-name"><i class="ctx-dot draft"></i>当前输入草稿</span>
+              <span class="ctx-legend-val tnum" id="valDraft">0</span>
+            </div>
+          </div>
+
+          <div class="rp-divider"></div>
+
+          <div class="rp-cache-row">
+            <span>Prompt 缓存命中率</span>
+            <span class="rp-cache-pill tnum" id="valCache">78% · 53K</span>
+          </div>
+
+          <div class="ctx-warn-box" id="rpWarnBox" hidden>
+            <span>上下文接近上限，建议新开续接会话以保持精度。</span>
+            <button class="ctx-warn-btn" id="rpCleanBtn" type="button">新开会话</button>
+          </div>
+        </div>
+      `;
+
+      triggerBtn = document.getElementById("ringTrigger");
+      arcEl = document.getElementById("ringArc");
+      pctLabelEl = document.getElementById("ringPctLabel");
+      popEl = document.getElementById("ringPopover");
+
+      rpPctEl = document.getElementById("rpPct");
+      rpRatioEl = document.getElementById("rpRatio");
+      rpBadgeEl = document.getElementById("rpBadge");
+      rpModelEl = document.getElementById("rpModel");
+      rpRemainEl = document.getElementById("rpRemain");
+
+      segSys = document.getElementById("segSys");
+      segHist = document.getElementById("segHist");
+      segTool = document.getElementById("segTool");
+      segDraft = document.getElementById("segDraft");
+
+      valSys = document.getElementById("valSys");
+      valHist = document.getElementById("valHist");
+      valTool = document.getElementById("valTool");
+      valDraft = document.getElementById("valDraft");
+      valCache = document.getElementById("valCache");
+      warnBox = document.getElementById("rpWarnBox");
+
+      triggerBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        window.CtxDemo.togglePopover();
+      });
+      document.getElementById("rpCleanBtn").addEventListener("click", () => {
+        window.CtxDemo.resetCleanSession();
+      });
+    },
+
+    onUpdate(m) {
+      const fmt = window.CtxDemo.fmtTokens;
+      const color = m.level === "danger" ? "var(--ctx-danger)" : m.level === "warn" ? "var(--ctx-warn)" : "var(--ctx-safe)";
+      const offset = CIRC * (1 - Math.min(100, m.pct) / 100);
+
+      triggerBtn.style.setProperty("--ring-color", color);
+      arcEl.style.strokeDashoffset = offset.toFixed(2);
+      pctLabelEl.textContent = `${m.pctInt}%`;
+
+      triggerBtn.classList.toggle("level-warn", m.level === "warn");
+      triggerBtn.classList.toggle("level-danger", m.level === "danger");
+      triggerBtn.classList.toggle("show-pct", m.pct >= 60 || m.streaming);
+      triggerBtn.classList.toggle("is-streaming", m.streaming);
+      triggerBtn.classList.toggle("open", m.popoverOpen);
+      triggerBtn.setAttribute("aria-expanded", String(m.popoverOpen));
+      popEl.hidden = !m.popoverOpen;
+
+      rpPctEl.textContent = `${m.pct.toFixed(m.pct % 1 === 0 ? 0 : 1)}%`;
+      rpRatioEl.textContent = `${fmt(m.used)} / ${fmt(m.limit)}`;
+      rpBadgeEl.textContent = m.streaming ? "实时写入中" : m.statusText;
+      rpBadgeEl.className = `ctx-badge ${m.level}`;
+      rpModelEl.textContent = `${m.model.label} · ${fmt(m.limit)} 窗口`;
+      rpRemainEl.textContent = `剩余 ${fmt(m.remaining)}`;
+
+      segSys.style.width = `${m.segPct.system}%`;
+      segHist.style.width = `${m.segPct.history}%`;
+      segTool.style.width = `${m.segPct.tools}%`;
+      segDraft.style.width = `${m.segPct.draft}%`;
+
+      valSys.textContent = fmt(m.breakdown.system);
+      valHist.textContent = fmt(m.breakdown.history);
+      valTool.textContent = fmt(m.breakdown.tools);
+      valDraft.textContent = m.breakdown.draft ? `+${fmt(m.breakdown.draft)}` : "0";
+      valCache.textContent = `${m.cachedPct}% · ${fmt(m.cachedTokens)}`;
+      warnBox.hidden = m.pct < 85;
+    },
+  });
+})();
+</script>
+</body>
+</html>

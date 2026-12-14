@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>方案 B · 紧凑数据胶囊 | MyAgent 上下文窗口 Demo</title>
+<link rel="stylesheet" href="./base.css">
+<style>
+  /* 方案 B：信息直读透明派 —— 与目录/模型同源的 999px 圆角胶囊，内置等宽容量读数与紧凑进度条，点击展开含近 6 轮走势诊断卡 */
+  .pill-trigger {
+    height: 30px;
+    border-radius: 999px;
+    padding: 0 9px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--tonal);
+    border: 1px solid transparent;
+    color: var(--ink);
+    font-size: 12px;
+    transition: background .18s ease, border-color .18s ease, transform .15s ease;
+  }
+  .pill-trigger:hover,
+  .pill-trigger.open {
+    background: var(--tonal-hover);
+  }
+  .pill-trigger.level-warn {
+    background: var(--amber-soft);
+    border-color: #fde68a;
+    color: #92400e;
+  }
+  .pill-trigger.level-warn:hover,
+  .pill-trigger.level-warn.open {
+    background: #fef0c7;
+  }
+  .pill-trigger.level-danger {
+    background: #fef2f2;
+    border-color: #fecaca;
+    color: #b91c1c;
+  }
+  .pill-trigger.level-danger:hover,
+  .pill-trigger.level-danger.open {
+    background: #fee2e2;
+  }
+
+  .pill-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ctx-safe);
+    flex: none;
+    transition: background .2s ease;
+  }
+  .pill-trigger.level-warn .pill-dot { background: var(--ctx-warn); }
+  .pill-trigger.level-danger .pill-dot { background: var(--ctx-danger); }
+  .pill-trigger.is-streaming .pill-dot {
+    animation: ctxPulse .95s ease-in-out infinite;
+  }
+
+  .pill-text {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 620;
+    white-space: nowrap;
+  }
+  .pill-pct-short {
+    display: none;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 650;
+  }
+
+  .pill-bar-track {
+    width: 34px;
+    height: 5px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, .09);
+    overflow: hidden;
+    flex: none;
+  }
+  .pill-bar-fill {
+    height: 100%;
+    width: 34%;
+    border-radius: 999px;
+    background: var(--ctx-safe);
+    transition: width .35s var(--ease), background .22s ease;
+  }
+  .pill-trigger.level-warn .pill-bar-fill { background: var(--ctx-warn); }
+  .pill-trigger.level-danger .pill-bar-fill { background: var(--ctx-danger); }
+
+  /* 方案 B 弹出诊断面板（含 6 轮走势柱图） */
+  .pill-popover {
+    width: 344px;
+  }
+  .pp-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+  }
+  .pp-title {
+    font-size: 13px;
+    font-weight: 650;
+    color: var(--ink);
+  }
+  .pp-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .pp-kpi {
+    background: #f6f8fc;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 7px 9px;
+  }
+  .pp-kpi-label {
+    font-size: 10.5px;
+    color: var(--muted);
+  }
+  .pp-kpi-val {
+    font-family: var(--mono);
+    font-size: 13.5px;
+    font-weight: 700;
+    color: var(--ink);
+    margin-top: 1px;
+  }
+
+  .pp-trend-wrap {
+    margin: 12px 0 10px;
+    padding: 9px 11px;
+    border-radius: 12px;
+    background: #f8fafd;
+    border: 1px solid var(--line);
+  }
+  .pp-trend-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--muted);
+    margin-bottom: 7px;
+  }
+  .pp-bars {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    align-items: end;
+    gap: 6px;
+    height: 36px;
+  }
+  .pp-bar-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-end;
+    height: 100%;
+    gap: 3px;
+  }
+  .pp-bar-rect {
+    width: 100%;
+    border-radius: 4px 4px 2px 2px;
+    background: #cfe0fb;
+    min-height: 4px;
+    transition: height .3s var(--ease), background .2s ease;
+  }
+  .pp-bar-col:last-child .pp-bar-rect {
+    background: var(--ctx-safe);
+  }
+  .pp-bar-col.warn:last-child .pp-bar-rect { background: var(--ctx-warn); }
+  .pp-bar-col.danger:last-child .pp-bar-rect { background: var(--ctx-danger); }
+  .pp-bar-lbl {
+    font-family: var(--mono);
+    font-size: 9.5px;
+    color: #8b9199;
+    line-height: 1;
+  }
+
+  .pp-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: var(--ink-2);
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+  }
+
+  @media (max-width: 1560px) {
+    .hint-extra { display: none; }
+  }
+  @media (max-width: 680px) {
+    .pill-text { display: none; }
+    .pill-pct-short { display: inline; }
+    .pill-bar-track { width: 28px; }
+  }
+</style>
+</head>
+<body>
+<script>window.CTX_VARIANT = "b";</script>
+<script src="./shared.js"></script>
+<script>
+(() => {
+  let triggerBtn, pillTextEl, pillShortEl, pillFillEl, popEl;
+  let ppBadge, kpiUsed, kpiRemain, kpiCache;
+  let segSys, segHist, segTool, segDraft;
+  let valSys, valHist, valTool, valDraft, barsWrap, ppModelSub, warnBox;
+
+  window.CtxDemo.mount({
+    init({ ctxSlot }) {
+      ctxSlot.innerHTML = `
+        <button class="pill-trigger" id="pillTrigger" type="button" aria-haspopup="dialog" aria-expanded="false" title="实时上下文窗口占用（点击查看分段明细与趋势）">
+          <span class="pill-dot"></span>
+          <span class="pill-text tnum" id="pillText">68K / 200K · 34%</span>
+          <span class="pill-pct-short tnum" id="pillShort">34%</span>
+          <span class="pill-bar-track" aria-hidden="true"><span class="pill-bar-fill" id="pillFill"></span></span>
+        </button>
+
+        <div class="ctx-popover pill-popover" id="pillPopover" role="dialog" aria-label="上下文窗口诊断" hidden>
+          <div class="pp-header">
+            <span class="pp-title">上下文窗口诊断</span>
+            <span class="ctx-badge safe" id="ppBadge">空间充裕</span>
+          </div>
+
+          <div class="pp-kpi-grid">
+            <div class="pp-kpi">
+              <div class="pp-kpi-label">已用容量</div>
+              <div class="pp-kpi-val tnum" id="kpiUsed">68K</div>
+            </div>
+            <div class="pp-kpi">
+              <div class="pp-kpi-label">剩余可用</div>
+              <div class="pp-kpi-val tnum" id="kpiRemain">132K</div>
+            </div>
+            <div class="pp-kpi">
+              <div class="pp-kpi-label">缓存命中</div>
+              <div class="pp-kpi-val tnum" id="kpiCache">78%</div>
+            </div>
+          </div>
+
+          <div class="ctx-stack-bar" aria-hidden="true" style="margin-bottom:10px">
+            <span class="ctx-seg sys" id="bSegSys"></span>
+            <span class="ctx-seg hist" id="bSegHist"></span>
+            <span class="ctx-seg tool" id="bSegTool"></span>
+            <span class="ctx-seg draft" id="bSegDraft"></span>
+          </div>
+
+          <div class="ctx-legend-list">
+            <div class="ctx-legend-row">
+              <span class="ctx-legend-name"><i class="ctx-dot sys"></i>系统提示与工具定义</span>
+              <span class="ctx-legend-val tnum" id="bValSys">6.4K</span>
+            </div>
+            <div class="ctx-legend-row">
+              <span class="ctx-legend-name"><i class="ctx-dot hist"></i>多轮对话历史</span>
+              <span class="ctx-legend-val tnum" id="bValHist">43.8K</span>
+            </div>
+            <div class="ctx-legend-row">
+              <span class="ctx-legend-name"><i class="ctx-dot tool"></i>工具输出与文件内容</span>
+              <span class="ctx-legend-val tnum" id="bValTool">17.8K</span>
+            </div>
+            <div class="ctx-legend-row">
+              <span class="ctx-legend-name"><i class="ctx-dot draft"></i>待发送草稿预估</span>
+              <span class="ctx-legend-val tnum" id="bValDraft">0</span>
+            </div>
+          </div>
+
+          <div class="pp-trend-wrap">
+            <div class="pp-trend-head">
+              <span>近 6 轮窗口水位趋势</span>
+              <span class="tnum" id="ppModelSub">上限 200K</span>
+            </div>
+            <div class="pp-bars" id="ppBars"></div>
+          </div>
+
+          <div class="pp-foot">
+            <span>缓存已省输入费用</span>
+            <span class="tnum" id="ppCacheSaved" style="font-weight:600;color:#137333">~53K tokens</span>
+          </div>
+
+          <div class="ctx-warn-box" id="bWarnBox" hidden>
+            <span>占用已达临界线，建议压缩旧工具输出或新开会话。</span>
+            <button class="ctx-warn-btn" id="bCleanBtn" type="button">新开会话</button>
+          </div>
+        </div>
+      `;
+
+      triggerBtn = document.getElementById("pillTrigger");
+      pillTextEl = document.getElementById("pillText");
+      pillShortEl = document.getElementById("pillShort");
+      pillFillEl = document.getElementById("pillFill");
+      popEl = document.getElementById("pillPopover");
+
+      ppBadge = document.getElementById("ppBadge");
+      kpiUsed = document.getElementById("kpiUsed");
+      kpiRemain = document.getElementById("kpiRemain");
+      kpiCache = document.getElementById("kpiCache");
+
+      segSys = document.getElementById("bSegSys");
+      segHist = document.getElementById("bSegHist");
+      segTool = document.getElementById("bSegTool");
+      segDraft = document.getElementById("bSegDraft");
+
+      valSys = document.getElementById("bValSys");
+      valHist = document.getElementById("bValHist");
+      valTool = document.getElementById("bValTool");
+      valDraft = document.getElementById("bValDraft");
+      barsWrap = document.getElementById("ppBars");
+      ppModelSub = document.getElementById("ppModelSub");
+      warnBox = document.getElementById("bWarnBox");
+
+      triggerBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        window.CtxDemo.togglePopover();
+      });
+      document.getElementById("bCleanBtn").addEventListener("click", () => {
+        window.CtxDemo.resetCleanSession();
+      });
+    },
+
+    onUpdate(m) {
+      const fmt = window.CtxDemo.fmtTokens;
+      pillTextEl.textContent = `${fmt(m.used)}/${fmt(m.limit)} · ${m.pctInt}%`;
+      pillShortEl.textContent = `${m.pctInt}%`;
+      pillFillEl.style.width = `${Math.min(100, m.pct)}%`;
+
+      triggerBtn.classList.toggle("level-warn", m.level === "warn");
+      triggerBtn.classList.toggle("level-danger", m.level === "danger");
+      triggerBtn.classList.toggle("is-streaming", m.streaming);
+      triggerBtn.classList.toggle("open", m.popoverOpen);
+      triggerBtn.setAttribute("aria-expanded", String(m.popoverOpen));
+      popEl.hidden = !m.popoverOpen;
+
+      ppBadge.textContent = m.streaming ? "流式更新中" : `${m.pctInt}% · ${m.statusText}`;
+      ppBadge.className = `ctx-badge ${m.level}`;
+      kpiUsed.textContent = fmt(m.used);
+      kpiRemain.textContent = fmt(m.remaining);
+      kpiCache.textContent = `${m.cachedPct}%`;
+
+      segSys.style.width = `${m.segPct.system}%`;
+      segHist.style.width = `${m.segPct.history}%`;
+      segTool.style.width = `${m.segPct.tools}%`;
+      segDraft.style.width = `${m.segPct.draft}%`;
+
+      valSys.textContent = `${fmt(m.breakdown.system)} (${m.segPct.system.toFixed(1)}%)`;
+      valHist.textContent = `${fmt(m.breakdown.history)} (${m.segPct.history.toFixed(1)}%)`;
+      valTool.textContent = `${fmt(m.breakdown.tools)} (${m.segPct.tools.toFixed(1)}%)`;
+      valDraft.textContent = m.breakdown.draft ? `+${fmt(m.breakdown.draft)}` : "0";
+
+      ppModelSub.textContent = `${m.model.label} · ${fmt(m.limit)}`;
+      document.getElementById("ppCacheSaved").textContent = `~${fmt(m.cachedTokens)} tokens`;
+      warnBox.hidden = m.pct < 85;
+
+      barsWrap.innerHTML = m.turnHistory.map((v, idx) => {
+        const h = Math.max(12, Math.min(100, v));
+        const lvl = idx === m.turnHistory.length - 1 ? ` ${m.level}` : "";
+        return `<div class="pp-bar-col${lvl}" title="第 ${idx + 1} 轮：${v}%"><div class="pp-bar-rect" style="height:${h}%"></div><span class="pp-bar-lbl">T${idx + 1}</span></div>`;
+      }).join("");
+    },
+  });
+})();
+</script>
+</body>
+</html>
