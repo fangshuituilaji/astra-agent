@@ -185,6 +185,7 @@ MYAGENT_PORT=8123 \
 app/
   main.py            FastAPI 入口、HTTP API、SSE、静态页面
   config.py          环境变量、路径分层、config.json 原子读写与运行配置
+  context_usage.py   模型上下文窗口解析、Token 估算与占用校准
   attachments.py     图片附件魔数校验、持久化与多模态 Data URI 展开
   background_jobs.py 后台长时间命令进程与日志管理
   magpie.py          本地 Magpie 网关自动发现与 /v1/models 目录拉取

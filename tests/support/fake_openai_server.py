@@ -28,6 +28,7 @@ FAKE_MAGPIE_MODELS = [
         "owned_by": "deepseek",
         "display_name": "DeepSeek-V4.1-Flash",
         "magpie_label": "DeepSeek-V4.1-Flash · DeepSeek",
+        "context_window": 128000,
         "reasoning": True,
         "reasoning_levels": ["none", "low", "high", "max"],
         "tool_call": True,
@@ -39,6 +40,7 @@ FAKE_MAGPIE_MODELS = [
         "owned_by": "kimi",
         "display_name": "Kimi K3.1 Pro",
         "magpie_label": "Kimi K3.1 Pro · Kimi Code",
+        "context_window": 256000,
         "reasoning": True,
         "reasoning_levels": ["low", "high", "max"],
         "tool_call": True,
@@ -50,6 +52,7 @@ FAKE_MAGPIE_MODELS = [
         "owned_by": "science",
         "display_name": "Step 5",
         "magpie_label": "Step 5 · routing group",
+        "context_window": 200000,
         "reasoning": True,
         "reasoning_levels": ["low", "medium", "high", "xhigh", "max"],
         "tool_call": True,
@@ -207,7 +210,7 @@ def tool_response(name: str, arguments: dict, call_id: str = "call_fake_1") -> d
     }
 
 
-def text_response(content: str) -> dict:
+def text_response(content: str, usage: dict | None = None) -> dict:
     return {
         "id": "chatcmpl-fake-text",
         "object": "chat.completion",
@@ -220,7 +223,13 @@ def text_response(content: str) -> dict:
                 "finish_reason": "stop",
             }
         ],
-        "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+        "usage": usage
+        or {
+            "prompt_tokens": 12400,
+            "completion_tokens": 800,
+            "total_tokens": 13200,
+            "prompt_tokens_details": {"cached_tokens": 9600},
+        },
     }
 
 
@@ -395,6 +404,16 @@ class Handler(BaseHTTPRequestHandler):
             return SHORT_REASONING, text_response(
                 f"已收到你发送的 {image_count} 张图片，可以正常预览与多模态解析。"
             )
+        if "高上下文" in prompt:
+            return SHORT_REASONING, text_response(
+                "已模拟高上下文占用场景（112K / 128K ≈ 87.5%），请观察会话栏环形微表临界预警状态。",
+                usage={
+                    "prompt_tokens": 108000,
+                    "completion_tokens": 4000,
+                    "total_tokens": 112000,
+                    "prompt_tokens_details": {"cached_tokens": 84000},
+                },
+            )
         if "流式" in prompt:
             return (
                 LONG_REASONING_SENTENCE * 10,
@@ -551,6 +570,19 @@ class Handler(BaseHTTPRequestHandler):
                 if slow_stream:
                     time.sleep(0.06)
             send(stream_chunk({}, finish_reason="stop"))
+
+        usage = payload.get("usage")
+        if isinstance(usage, dict):
+            send(
+                {
+                    "id": "chatcmpl-fake-stream",
+                    "object": "chat.completion.chunk",
+                    "created": 0,
+                    "model": MODEL_NAME,
+                    "choices": [],
+                    "usage": usage,
+                }
+            )
 
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()

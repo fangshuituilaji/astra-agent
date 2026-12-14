@@ -1,6 +1,6 @@
 # MyAgent 版本控制文档
 
-> 当前最新发布版本：`v0.5.3`（与 `app/__init__.py` 中的 `__version__` 保持一致）
+> 当前最新发布版本：`v0.5.4`（与 `app/__init__.py` 中的 `__version__` 保持一致）
 
 ## 1. 版本号与文档联动规则
 
@@ -18,6 +18,7 @@
 
 | 版本 | 日期 | 状态 | 核心主题 |
 |---|---|---|---|
+| `v0.5.4` | 2026-12-14 | 已发布 | 会话栏实时上下文窗口环形微表与构成明细面板（按 Magpie 元数据与模型族推断窗口上限、真实 `usage` 校准与流式/输入草稿实时估算、`last_usage` 会话持久化、`context.usage` SSE 推送及临界「新开会话」快捷重置） |
 | `v0.5.3` | 2026-12-13 | 已发布 | 加固 Prompt 缓存亲和与前缀稳定性（请求体透传标准 `user` 与 `x-prompt-cache-key`、会话级冻结 `system_prompt` 与有序模型目录防前缀漂移、兼容顶层 `usage.cached_tokens`、`ModelManager` Keep-Alive 客户端连接池复用与优雅关闭） |
 | `v0.5.2` | 2026-12-13 | 已发布 | 晨雾时间线界面与体验优化（无框时间线工具/思考行与 SVG 折叠箭头、AI 回复本地图片安全渲染与灯箱、极简顶栏与底栏收口、输入区统一配置目录/模型/摘要、侧栏收起时顶栏原地重命名修复、已结束子 Agent 超 5 分钟自动清理） |
 | `v0.5.1` | 2026-12-13 | 已发布 | 支持 Agent 运行过程中直接中途发消息（立即中断当前请求/工具/子 Agent，只增不改保 Prompt 缓存并继续执行） |
@@ -31,6 +32,15 @@
 | `v0.2.1` | 2026-12-12 | 已发布 | 修复桌面端命令工具弹出黑框窗口与 AI 输出文本无法选择复制的问题 |
 | `v0.2.0` | 2026-12-12 | 已发布 | Markdown 安全渲染、静态资源防缓存、多目录持久化会话、自动/手动标题、`.myagent` 统一与 Windows 安装包 |
 | `v0.1.0` | 2026-12-10 | 已发布 | 本地工作台闭环、思考流式分段摘要与原生桌面启动器 |
+
+---
+
+### v0.5.4（2026-12-14 · 已发布）
+
+在底部会话输入栏落地「方案 A · 极简环形微表」实时上下文窗口使用程度展示，帮助用户实时掌握上下文余量与 Prompt 缓存命中状态：
+- 上下文窗口解析与真值校准（`app/context_usage.py`、`app/magpie.py`、`app/model_manager.py`）：优先解析 Magpie `/v1/models` 中的 `context_window` / `context_length` 等元数据字段，缺失时按模型族（Gemini 1M、Claude/o 系列 200K、Kimi K2/K3 与 Step 256K、DeepSeek/GPT-4o/Qwen 等 128K）推断窗口上限并随主模型切换实时重算；结合模型实际返回的 `usage`（`prompt_tokens` / `completion_tokens` / `total_tokens` / `cached_tokens`）与增量消息轻量估算输出「系统提示与工具 / 对话历史 / 工具输出」三段构成。
+- 会话持久化与实时 SSE 推送（`app/tasks.py`、`app/agent.py`、`app/main.py`）：`Session` 持久化最近一次 `last_usage`（含 `message_count` 锚点），`AgentRunner` 在用户提交、运行中插话、工具调用前后及回复定稿/停止时实时发布 `context.usage` SSE 事件，`/api/state` 与 `/api/session/new` 同步下发完整 `context_usage` 快照。
+- 会话栏极简环形微表与明细面板（`static/index.html`、`static/styles.css`、`static/app.js`）：发送按钮左侧嵌入 `20×20` SVG 环形进度微表（常态只显净环；悬停、流式写入或水位 `>= 60%` 滑出百分比；流式期间带外缘波纹光环；`< 60%` 蓝色、`60%–84.9%` 琥珀、`>= 85%` 警示红），输入文字或附加截图时前端即时累加草稿预估 Token；点击微表向上弹出明细卡展示四色分段条、各段用量、Prompt 缓存命中率及临界状态「新开会话」快捷按钮。
 
 ---
 

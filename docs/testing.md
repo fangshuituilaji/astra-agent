@@ -30,8 +30,8 @@
 
 ### 2.2 Agent 主循环与思考分段摘要（含 Magpie 多模型、子 Agent 协作与流式输出）
 
-- 对应代码：`app/agent.py`、`app/subagents.py`、`app/tools/subagents.py`、`app/model.py`、`app/magpie.py`、`app/model_manager.py`、`app/thinking.py`、`app/events.py`
-- 聚焦测试：`tests.test_agent`、`tests.test_subagents`、`tests.test_steer`、`tests.test_thinking`、`tests.test_models`
+- 对应代码：`app/agent.py`、`app/subagents.py`、`app/tools/subagents.py`、`app/model.py`、`app/magpie.py`、`app/model_manager.py`、`app/context_usage.py`、`app/thinking.py`、`app/events.py`
+- 聚焦测试：`tests.test_agent`、`tests.test_subagents`、`tests.test_steer`、`tests.test_thinking`、`tests.test_models`、`tests.test_context_usage`
 - 浏览器验证：涉及思考展示、模型切换、正文流式输出、子 Agent 派发、运行中插话或停止中断时，用假 Magpie 网关验证模型列表拉取、主模型/思考摘要模型独立切换、刷新持久化、“流式”场景、“短思考”、“停止”场景、“子Agent”场景以及“插话”场景（确认运行中输入框保持可用，直接发新消息立即中断运行中工具/请求、展示新消息气泡并保留此前上下文继续完成、刷新可恢复）
 - 达成目标与通过标准：
   - 运行中通过 `POST /api/tasks/{task_id}/steer` 发送新消息时，立即取消在途流式请求或终止运行中的工具/子 Agent，此前全部 `messages` 前缀、`system` 提示词、`tools` 定义与 `prompt_cache_key`/粘性请求头 100% 字节一致，且流式中断满足严格角色交替（保留 `reasoning_content`）、多工具中断闭合全部 `tool_call_id`；任务已结束时返回 `409`（`code="task_finished"`）供前端自动回退。
@@ -57,8 +57,8 @@
 ### 2.4 模型输出 Markdown 渲染与前端交互
 
 - 对应代码：`static/markdown.js`、`static/vendor/katex/`、`static/app.js`、`static/styles.css`、`static/index.html`
-- 聚焦测试：`tests.test_markdown`（经 Node.js 真实执行 `static/markdown.js` 与离线 KaTeX）
-- 浏览器验证：涉及前端任意改动必测；用假模型触发“Markdown”/“排版”与“公式”场景，核对实时渲染、刷新恢复、离线 KaTeX 字体加载与视觉无溢出
+- 聚焦测试：`tests.test_markdown`（经 Node.js 真实执行 `static/markdown.js` 与离线 KaTeX）、`tests.test_context_window_demos`
+- 浏览器验证：涉及前端任意改动必测；用假模型触发“Markdown”/“排版”、“公式”与“高上下文”场景，核对实时渲染、刷新恢复、离线 KaTeX 字体加载、会话栏上下文环形微表（草稿实时预估、流式更新、切换模型重算、临界预警与一键新开会话）与视觉无溢出
 - 达成目标与通过标准：
   - 标题、段落换行、加粗/斜体/删除线、行内与围栏代码（含反斜杠路径与多反引号）、引用块、多级嵌套列表、GFM 表格（含对齐、代码与公式内 `|`/`\|`、转义 `\|`、横向滚动）、工作目录/附件图片 `![alt](src)`（含折行写法与灯箱放大）与安全外链均正确排版，标识符内下划线与单 `~` 不被误解析。
   - 行内数学公式（`\(...\)`、`$...$`）、块级数学公式（`\[...\]`、`$$...$$`、常见数学环境）及希腊字母/上下标/运算符在正文、表格、列表与引用块中均离线正常渲染，超宽块级公式支持横向滚动；代码块、货币文本（`$100`、`$5-$10`）与流式未闭合公式不被误伤，非法公式安全降级。

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from app.config import Settings, load_user_config, update_user_config, user_config_file
+from app.context_usage import DEFAULT_CONTEXT_WINDOW, resolve_context_window
 from app.magpie import (
     DEFAULT_MAGPIE_API_KEY,
     MagpieCatalog,
@@ -111,15 +112,21 @@ class ModelManager:
         if not self.settings.model_ready or not self.settings.model:
             return None
         model_id = self.settings.model
+        owned_by = "deepseek" if "deepseek" in model_id.lower() else "direct"
+        context_window, context_window_source = resolve_context_window(
+            model_id, owned_by=owned_by
+        )
         return ModelInfo(
             id=model_id,
             source="direct",
             display_name=model_id,
             label=f"{model_id} · 直连配置",
-            owned_by="deepseek" if "deepseek" in model_id.lower() else "direct",
+            owned_by=owned_by,
             reasoning=True,
             reasoning_levels=("none", "low", "high", "max"),
             tool_call=True,
+            context_window=context_window,
+            context_window_source=context_window_source,
         )
 
     def available_models(self) -> list[ModelInfo]:
@@ -596,11 +603,21 @@ class ModelManager:
             return f"跟随主模型（{self.active_model_display()}）"
         return "跟随主模型"
 
+    def active_context_window(self) -> tuple[int, str]:
+        """返回当前激活主模型的上下文窗口上限及解析来源。"""
+        info = self._find_model(self.selection.main_model, self.selection.main_source)
+        if info is not None:
+            return info.context_window, info.context_window_source
+        if self.settings.model:
+            return resolve_context_window(self.settings.model)
+        return DEFAULT_CONTEXT_WINDOW, "default"
+
     def models_payload(self) -> dict[str, Any]:
         available = self.available_models()
         active_info = self._find_model(
             self.selection.main_model, self.selection.main_source
         )
+        context_window, context_window_source = self.active_context_window()
         models_list: list[dict[str, Any]] = []
         model_efforts: dict[str, str] = {}
         for item in available:
@@ -614,6 +631,8 @@ class ModelManager:
             "model": self.active_model_label(),
             "model_display": self.active_model_display(),
             "model_source": self.selection.main_source,
+            "context_window": context_window,
+            "context_window_source": context_window_source,
             "reasoning_effort": self.selection.reasoning_effort,
             "reasoning_levels": (
                 list(active_info.reasoning_levels) if active_info is not None else []

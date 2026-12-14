@@ -47,6 +47,7 @@ class Session:
     messages: list[dict[str, Any]] = field(default_factory=list)
     transcript: list[dict[str, Any]] = field(default_factory=list)
     subagents: list[dict[str, Any]] = field(default_factory=list)
+    last_usage: dict[str, Any] | None = None
     tool_count: int = 0
     created_at: str = field(default_factory=utc_now_iso)
     updated_at: str = field(default_factory=utc_now_iso)
@@ -92,6 +93,8 @@ class Session:
         if self.system_prompt:
             payload["system_prompt"] = self.system_prompt
             payload["system_prompt_workspace"] = self.system_prompt_workspace
+        if self.last_usage:
+            payload["last_usage"] = copy.deepcopy(self.last_usage)
         return payload
 
     @classmethod
@@ -114,6 +117,12 @@ class Session:
             else None
         )
         system_prompt_workspace = str(data.get("system_prompt_workspace") or "")
+        raw_last_usage = data.get("last_usage")
+        last_usage = (
+            copy.deepcopy(raw_last_usage)
+            if isinstance(raw_last_usage, dict)
+            else None
+        )
         return cls(
             id=str(data.get("id") or uuid4().hex),
             title=title,
@@ -124,6 +133,7 @@ class Session:
             messages=copy.deepcopy(list(data.get("messages") or [])),
             transcript=transcript,
             subagents=subagents,
+            last_usage=last_usage,
             tool_count=tool_count,
             created_at=created_at,
             updated_at=updated_at,
@@ -139,10 +149,52 @@ class Session:
         self.messages.clear()
         self.transcript.clear()
         self.subagents.clear()
+        self.last_usage = None
         self.tool_count = 0
         now = utc_now_iso()
         self.created_at = now
         self.updated_at = now
+
+    def record_usage(
+        self,
+        usage: dict[str, Any] | None,
+        *,
+        model: str = "",
+    ) -> None:
+        """持久化最近一轮模型返回的 Token 与缓存命中统计。"""
+        if not isinstance(usage, dict):
+            return
+
+        def _non_neg_int(key: str) -> int:
+            raw = usage.get(key)
+            if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+                return max(0, int(raw))
+            return 0
+
+        prompt_int = _non_neg_int("prompt_tokens")
+        completion_int = _non_neg_int("completion_tokens")
+        total_int = _non_neg_int("total_tokens") or (prompt_int + completion_int)
+        if total_int <= 0 and prompt_int <= 0:
+            return
+        cached_int = _non_neg_int("cached_tokens")
+        raw_rate = usage.get("cache_hit_rate")
+        if isinstance(raw_rate, (int, float)) and not isinstance(raw_rate, bool):
+            hit_rate = max(0.0, float(raw_rate))
+        elif prompt_int > 0 and cached_int > 0:
+            hit_rate = round(cached_int / prompt_int, 4)
+        else:
+            hit_rate = 0.0
+
+        self.last_usage = {
+            "prompt_tokens": prompt_int,
+            "completion_tokens": completion_int,
+            "total_tokens": total_int,
+            "cached_tokens": cached_int,
+            "cache_hit_rate": hit_rate,
+            "model": model or "",
+            "message_count": len(self.messages),
+        }
+        self.save()
 
     def upsert_subagent(self, record: dict[str, Any]) -> None:
         subagent_id = str(record.get("subagent_id") or "")

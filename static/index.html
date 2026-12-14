@@ -159,6 +159,64 @@
                 <span class="hint"><kbd>Enter</kbd> 发送 · <kbd>Shift + Enter</kbd> 换行</span>
               </div>
               <div class="buttons">
+                <div class="ctx-slot" id="ctxSlot">
+                  <button class="ring-trigger" id="ctxRingTrigger" type="button" aria-haspopup="dialog" aria-expanded="false" title="查看实时上下文窗口占用">
+                    <span class="ring-svg-wrap">
+                      <svg class="ring-svg" viewBox="0 0 20 20" aria-hidden="true">
+                        <circle class="ring-track" cx="10" cy="10" r="7.75"></circle>
+                        <circle class="ring-arc" id="ctxRingArc" cx="10" cy="10" r="7.75" stroke-dasharray="48.69" stroke-dashoffset="48.69"></circle>
+                      </svg>
+                      <span class="ring-center-dot"></span>
+                    </span>
+                    <span class="ring-pct-label tnum" id="ctxRingPctLabel">0%</span>
+                  </button>
+                  <div class="ctx-popover ring-popover" id="ctxRingPopover" role="dialog" aria-label="上下文窗口明细" hidden>
+                    <div class="rp-head">
+                      <div class="rp-pct-group">
+                        <strong class="rp-pct tnum" id="ctxPctValue">0%</strong>
+                        <span class="rp-ratio tnum" id="ctxRatioValue">0 / 128K</span>
+                      </div>
+                      <span class="ctx-badge safe" id="ctxStatusBadge">空间充裕</span>
+                    </div>
+                    <div class="ctx-stack-bar" aria-hidden="true">
+                      <span class="ctx-seg sys" id="ctxSegSys"></span>
+                      <span class="ctx-seg hist" id="ctxSegHist"></span>
+                      <span class="ctx-seg tool" id="ctxSegTool"></span>
+                      <span class="ctx-seg draft" id="ctxSegDraft"></span>
+                    </div>
+                    <div class="rp-sub-row">
+                      <span id="ctxModelMeta">读取中…</span>
+                      <span class="tnum" id="ctxRemainValue">剩余 128K</span>
+                    </div>
+                    <div class="ctx-legend-list">
+                      <div class="ctx-legend-row">
+                        <span class="ctx-legend-name"><i class="ctx-dot sys"></i>系统提示与工具</span>
+                        <span class="ctx-legend-val tnum" id="ctxValSys">0</span>
+                      </div>
+                      <div class="ctx-legend-row">
+                        <span class="ctx-legend-name"><i class="ctx-dot hist"></i>对话历史消息</span>
+                        <span class="ctx-legend-val tnum" id="ctxValHist">0</span>
+                      </div>
+                      <div class="ctx-legend-row">
+                        <span class="ctx-legend-name"><i class="ctx-dot tool"></i>工具输出与文件</span>
+                        <span class="ctx-legend-val tnum" id="ctxValTool">0</span>
+                      </div>
+                      <div class="ctx-legend-row">
+                        <span class="ctx-legend-name"><i class="ctx-dot draft"></i>当前输入草稿</span>
+                        <span class="ctx-legend-val tnum" id="ctxValDraft">0</span>
+                      </div>
+                    </div>
+                    <div class="rp-divider"></div>
+                    <div class="rp-cache-row">
+                      <span>Prompt 缓存命中率</span>
+                      <span class="rp-cache-pill tnum" id="ctxCacheBadge">暂无</span>
+                    </div>
+                    <div class="ctx-warn-box" id="ctxWarnBox" hidden>
+                      <span>上下文接近上限，建议新开续接会话以保持精度。</span>
+                      <button class="ctx-warn-btn" id="ctxNewSessionBtn" type="button">新开会话</button>
+                    </div>
+                  </div>
+                </div>
                 <button class="btn stop" id="stop" type="button">停止</button>
                 <button class="btn primary send-circle" id="send" type="button" title="发送" aria-label="发送">
                   <svg><use href="#iconSend"/></svg>

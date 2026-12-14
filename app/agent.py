@@ -10,6 +10,7 @@ import logging
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, TypeVar
 from uuid import uuid4
 
+from app.context_usage import DEFAULT_CONTEXT_WINDOW, build_context_usage_snapshot
 from app.model import ModelClient, ModelError
 from app.schemas import TaskState, ToolCallRequest
 from app.sessions import normalize_workspace_key
@@ -91,6 +92,10 @@ class AgentRunner:
         subagent_manager: "SubAgentManager | None" = None,
         subagent_model_factory: "SubAgentModelFactory | None" = None,
         available_models: list[dict[str, Any]] | None = None,
+        context_window: int | None = None,
+        context_window_source: str = "default",
+        model_label: str = "",
+        model_display: str = "",
     ) -> None:
         self.task = task
         self.session = session
@@ -103,6 +108,14 @@ class AgentRunner:
         self.subagent_manager = subagent_manager
         self.subagent_model_factory = subagent_model_factory
         self._available_models = copy.deepcopy(available_models) if available_models else None
+        self._context_window = (
+            int(context_window)
+            if isinstance(context_window, int) and context_window >= 1024
+            else DEFAULT_CONTEXT_WINDOW
+        )
+        self._context_window_source = context_window_source or "default"
+        self._model_label = model_label or ""
+        self._model_display = model_display or model_label or ""
         self._thinking: ThinkingTracker | None = None
         self._title_task: asyncio.Task[None] | None = None
         self._active_stream: tuple[str, list[str]] | None = None
@@ -136,6 +149,7 @@ class AgentRunner:
             user_message["attachments"] = copy.deepcopy(task.attachments)
         self.session.messages.append(user_message)
         self.session.save()
+        await self._publish_context_usage(streaming=True)
         self._maybe_start_title_generation()
         try:
             while True:
@@ -215,6 +229,7 @@ class AgentRunner:
                             reply.content,
                             reply.reasoning_content,
                             message_id=stream_message_id,
+                            usage=reply.usage,
                         )
                     except TaskSteered as steered:
                         await self._apply_pending_steers(
@@ -234,11 +249,13 @@ class AgentRunner:
                 if reply.reasoning_content is not None:
                     assistant_message["reasoning_content"] = reply.reasoning_content
                 self.session.messages.append(assistant_message)
+                self.session.record_usage(reply.usage, model=self._model_label)
                 self.session.record_assistant(task.id, content)
                 message_payload: dict[str, Any] = {"content": content, "final": True}
                 if stream_message_id is not None:
                     message_payload["message_id"] = stream_message_id
                 await task.publish("model.message", message_payload)
+                await self._publish_context_usage(streaming=False)
                 if self.task.steer_requested:
                     await self._apply_pending_steers()
                     continue
@@ -259,6 +276,7 @@ class AgentRunner:
             await self._safe_cancel_title()
             self.session.close_running_tools()
             self.session.record_notice(task.id, "stopped", "任务已停止。")
+            await self._publish_context_usage(streaming=False)
             await self._finish(
                 TaskState.STOPPED,
                 "task.stopped",
@@ -272,6 +290,7 @@ class AgentRunner:
             task.error = exc.message
             self.session.close_running_tools()
             self.session.record_notice(task.id, "failed", exc.message)
+            await self._publish_context_usage(streaming=False)
             await self._finish(
                 TaskState.FAILED,
                 "task.failed",
@@ -285,6 +304,7 @@ class AgentRunner:
             self.session.close_running_tools()
             task.error = "任务已停止。"
             self.session.record_notice(task.id, "stopped", "任务已停止。")
+            await self._publish_context_usage(streaming=False)
             await self._finish(
                 TaskState.STOPPED,
                 "task.stopped",
@@ -301,6 +321,7 @@ class AgentRunner:
             task.error = message
             self.session.close_running_tools()
             self.session.record_notice(task.id, "failed", message)
+            await self._publish_context_usage(streaming=False)
             await self._finish(
                 TaskState.FAILED,
                 "task.failed",
@@ -356,6 +377,24 @@ class AgentRunner:
         self.session.system_prompt_workspace = self.task.workspace
         self.session.save()
         return prompt
+
+    async def _publish_context_usage(self, *, streaming: bool) -> None:
+        """构建当前会话的上下文窗口占用快照并推送 context.usage SSE 事件。"""
+        try:
+            snapshot = build_context_usage_snapshot(
+                messages=self.session.messages,
+                system_prompt=self.session.system_prompt or self._resolve_system_prompt(),
+                tool_definitions=self.registry.definitions(),
+                last_usage=self.session.last_usage,
+                context_window=self._context_window,
+                context_window_source=self._context_window_source,
+                model=self._model_label,
+                model_display=self._model_display,
+                streaming=streaming,
+            )
+            await self.task.publish("context.usage", snapshot)
+        except Exception:  # noqa: BLE001
+            logger.debug("发布 context.usage 事件失败", exc_info=True)
 
     def _chat_messages(self) -> list[dict[str, Any]]:
         hydrated = [
@@ -483,6 +522,7 @@ class AgentRunner:
             user_message["attachments"] = merged_attachments
         self.session.messages.append(user_message)
         self.session.save()
+        await self._publish_context_usage(streaming=True)
         logger.info(
             "任务中途已并入用户新消息 task=%s count=%s",
             self.task.id,
@@ -495,6 +535,7 @@ class AgentRunner:
         content: str | None,
         reasoning_content: str | None,
         message_id: str | None = None,
+        usage: dict[str, Any] | None = None,
     ) -> None:
         task = self.task
         if content and content.strip():
@@ -520,7 +561,9 @@ class AgentRunner:
         if reasoning_content is not None:
             assistant_message["reasoning_content"] = reasoning_content
         self.session.messages.append(assistant_message)
+        self.session.record_usage(usage, model=self._model_label)
         self.session.save()
+        await self._publish_context_usage(streaming=True)
 
         read_images: list[dict[str, Any]] = []
         if len(tool_calls) > 1 and all(
@@ -584,6 +627,7 @@ class AgentRunner:
                 }
             )
             self.session.save()
+        await self._publish_context_usage(streaming=True)
 
     def _build_tool_context(self, tool_call_id: str) -> ToolContext:
         return ToolContext(

@@ -1,6 +1,6 @@
 # MyAgent 技术文档
 
-> 当前基线版本：`v0.5.3`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
+> 当前基线版本：`v0.5.4`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
 >
 > 写作约定：本文件是 MyAgent 的唯一详尽技术参考，完整记录系统架构、数据格式、协议约定、安全边界与构建机制。已落地实现的内容使用正常字重；后续版本新增或计划变更的技术设计使用**粗体**标注，并与版本控制文档中的对应版本条目相呼应；版本发布后转为正常字重。
 
@@ -80,9 +80,10 @@ FastAPI（app/main.py）
 ```text
 myagent/
 ├─ app/
-│  ├─ __init__.py             # 版本号 __version__（当前 0.5.3）
+│  ├─ __init__.py             # 版本号 __version__（当前 0.5.4）
 │  ├─ main.py                 # FastAPI 入口、防缓存静态服务、HTTP API（含附件、后台任务与只读子 Agent 观测）与 SSE
 │  ├─ config.py               # 环境变量、~/.myagent 路径分层、原子 config.json 读写与旧配置迁移
+│  ├─ context_usage.py        # 模型上下文窗口上限解析、本地轻量 Token 估算、usage 校准与分段快照构造
 │  ├─ attachments.py          # 图片魔数校验、宽高解析、~/.myagent/attachments 持久化与 Data URI 展开
 │  ├─ background_jobs.py      # 后台长耗时命令进程管理、~/.myagent/jobs 落盘日志与进程树终止
 │  ├─ subagents.py            # 子 Agent 执行引擎、实时进展追踪、零摘要模型思考原文记录与持久化清理
@@ -138,6 +139,8 @@ myagent/
 │  ├─ test_installer.py
 │  ├─ test_docs.py
 │  ├─ test_technical_design.py
+│  ├─ test_context_usage.py
+│  ├─ test_context_window_demos.py
 │  └─ support/fake_openai_server.py   # 支持流式思考、摘要、无思考标题与记忆回显的本地假模型
 ├─ requirements.txt
 ├─ requirements-build.txt
@@ -182,7 +185,7 @@ myagent/
 ### 6.1 本地 Magpie 网关发现与多模型路由（`app/magpie.py`、`app/model_manager.py`）
 
 - 启动或刷新时（`MAGPIE_ENABLED=true`，运行时默认开启），`discover_magpie_gateway` 按优先级定位本地 Magpie 网关：`MAGPIE_BASE_URL` 环境变量覆盖 → 读取 `%USERPROFILE%\.config\magpie\gateway.json`（支持 `MAGPIE_GATEWAY_FILE` 测试隔离），规范化为 `http://<addr>/v1`。
-- `fetch_magpie_catalog` 通过 `GET /v1/models`（可选携带 `MAGPIE_API_KEY`）拉取已暴露的对话模型列表（自动过滤 `embedding` / `image` / `video` / `audio` / `rerank` 等非文本对话模型），解析 `display_name`、`magpie_label`、`owned_by`、`reasoning`、`reasoning_levels` 与 `tool_call` 元数据。
+- `fetch_magpie_catalog` 通过 `GET /v1/models`（可选携带 `MAGPIE_API_KEY`）拉取已暴露的对话模型列表（自动过滤 `embedding` / `image` / `video` / `audio` / `rerank` 等非文本对话模型），解析 `display_name`、`magpie_label`、`owned_by`、`reasoning`、`reasoning_levels`、`tool_call` 以及上下文窗口上限 `context_window`（通过 `extract_context_window` 与 `resolve_context_window` 优先读取元数据，缺失时按模型族回退推断并在 `models_payload()` 顶层输出）。
 - 若 `.env` 中同时配置了 `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL`，该直连模型同步进入可选目录并在 Magpie 离线时作为自动回退源。
 - 用户在工作台切换主对话模型、思考强度（`reasoning_effort`）与思考摘要模型时，`ModelManager.update_selection` 校验模型可用性及所选 effort 是否位于目标模型的 `reasoning_levels` 中（越界返回 HTTP `422`），经 `update_user_config` 原子合并写入 `%USERPROFILE%\.myagent\config.json` 的 `model_selection` 字段（含按模型维度记录的 `model_efforts` 映射，切回历史模型自动恢复该模型上次 effort，且与桌面 `workspace` 记忆互不覆盖），重启后自动恢复。
 
@@ -234,6 +237,7 @@ myagent/
   "tool_count": 2,
   "system_prompt": "...",
   "system_prompt_workspace": "C:\\Users\\21526\\Desktop\\本地任务",
+  "last_usage": { "prompt_tokens": 12400, "completion_tokens": 800, "total_tokens": 13200, "cached_tokens": 9600, "cache_hit_rate": 0.7742, "message_count": 4 },
   "messages": [ ... ],
   "transcript": [ ... ]
 }
@@ -321,7 +325,7 @@ pending → running → completed
 |---|---|---|
 | `GET` | `/` | 返回注入内容哈希 `?v=<hash>` 的工作台 HTML（`Cache-Control: no-store`） |
 | `GET` | `/static/{path}` | 返回静态资源（`NoCacheStaticFiles`，统一带 `Cache-Control: no-store`） |
-| `GET` | `/api/state` | 获取当前激活会话、任务快照、版本、当前主/摘要模型与 Magpie 状态、工具列表、所有会话摘要与工作目录分组 |
+| `GET` | `/api/state` | 获取当前激活会话、任务快照、版本、当前主/摘要模型与 Magpie 状态、`context_usage` 上下文窗口快照、工具列表、所有会话摘要与工作目录分组 |
 | `GET` | `/api/models` | 获取可用模型目录（Magpie + 直连回退）、Magpie 连接状态与当前模型选择；传 `?refresh=1` 强制重新探测 Magpie `/v1/models` |
 | `PATCH` | `/api/models/selection` | 热切换主对话模型、思考强度（`reasoning_effort`）与思考摘要模型（支持 `follow` / `custom`）并持久化至 `config.json`（含 `model_efforts`）；任务运行中返回 `409`，模型或 effort 不支持返回 `422` |
 | `POST` | `/api/attachments` | 上传图片（支持原始二进制 `image/*` 或 JSON Base64，上限 10 MB，魔数校验），返回附件元数据与预览 `url` |
@@ -351,6 +355,7 @@ pending → running → completed
 | `task.state` | 任务状态变更 |
 | `task.steered` | 运行中收到用户中途新消息，已完成旧请求中断与上下文追加并准备继续执行 |
 | `session.title_updated` | 首条用户输入触发的无思考模型标题生成完成 |
+| `context.usage` | 会话启动、运行中插话、工具调用前后、回复定稿或异常/停止收尾时的实时上下文窗口占用与缓存命中快照 |
 | `model.thinking.started` | 本轮首次收到思考增量 |
 | `model.thinking.delta` | 短思考或未超阈值前的思考增量 |
 | `model.thinking.summary` | 单段思考摘要完成或失败 |
@@ -373,7 +378,7 @@ pending → running → completed
 
 - 纯白可折叠左侧栏：顶部四芒星渐变图标与收起按钮（`#collapseSidebar`），收起后顶栏自动显示展开按钮（`#expandSidebar`）；上方提供“发起新对话”胶囊按钮；中部为独立滚动的按工作目录分组历史会话区（使用圆润 SVG 折叠箭头 `#chevronDown`，分组头支持展开/收起、当前工作目录高亮、每条会话支持点击切换恢复、悬停编辑图标或双击内联改名、删除）；左下角仅保留「内置工具与环境」入口（`#openToolsBtn`），点击弹出居中毛玻璃弹窗（`#toolsModal`）展示工具清单与本地安全边界。
 - 极简顶栏与原地实时重命名：右上角完全留空；左上角仅展示当前会话标题（`#crumbTitle`）与编辑按钮（`#editCrumbTitle`），无论侧栏展开或收起，点击编辑按钮或双击标题均可直接在顶栏原地展开下划线生长输入框（`#crumbTitleInput`），提交后通过 `PATCH /api/sessions/{session_id}` 持久化并双向实时同步至侧栏。
-- 对话区、无框流程行与悬浮胶囊输入：空状态（`.hero-mode`）采用柔和浅天蓝径向弥散光晕并居中展示欢迎语、快捷提示词与无硬边框悬浮胶囊输入区；进入对话后平滑切换为宽屏纯净阅读流，工具调用与 `THINKING` 思考行去除外框、耗时文本与步骤间竖向连线，以 `26px` 左侧轨道（中心 `13px`）与 `40px` 内容左边缘建立双基准像素对齐。工具行在 `.step-dot` 中以琥珀旋转开环弧线（`.step-spin`）表现运行态、以闭合纯色净环（`.step-ring`，绿=成功、红=失败、灰=已停止）表现终态，右侧承载 `15px` 大写轻徽章（`.tool-badge`）、参数摘要与 SVG 展开箭头；`THINKING` 行不渲染状态点，由星标直落左侧轨道，右侧以包含 `#brain` 大脑图标的 `15px` 柔紫轻徽章（`.thinking-badge`）与摘要文本承接，展开态支持自由划词复制；AI 回复、用户消息气泡与输入框统一采用 `16px` 排版字号。输入胶囊集中承载图片上传/粘贴/拖拽、工作目录胶囊（`#workspaceChip` 仅显示末级文件夹名，支持最近目录与桌面原生选择框）以及统一模型弹层（`#modelPicker`，集中切换主对话模型、分段式思考强度、思考摘要模型与刷新列表）。
+- 对话区、无框流程行与悬浮胶囊输入：空状态（`.hero-mode`）采用柔和浅天蓝径向弥散光晕并居中展示欢迎语、快捷提示词与无硬边框悬浮胶囊输入区；进入对话后平滑切换为宽屏纯净阅读流，工具调用与 `THINKING` 思考行去除外框、耗时文本与步骤间竖向连线，以 `26px` 左侧轨道（中心 `13px`）与 `40px` 内容左边缘建立双基准像素对齐。工具行在 `.step-dot` 中以琥珀旋转开环弧线（`.step-spin`）表现运行态、以闭合纯色净环（`.step-ring`，绿=成功、红=失败、灰=已停止）表现终态，右侧承载 `15px` 大写轻徽章（`.tool-badge`）、参数摘要与 SVG 展开箭头；`THINKING` 行不渲染状态点，由星标直落左侧轨道，右侧以包含 `#brain` 大脑图标的 `15px` 柔紫轻徽章（`.thinking-badge`）与摘要文本承接，展开态支持自由划词复制；AI 回复、用户消息气泡与输入框统一采用 `16px` 排版字号。输入胶囊集中承载图片上传/粘贴/拖拽、工作目录胶囊（`#workspaceChip` 仅显示末级文件夹名，支持最近目录与桌面原生选择框）、统一模型弹层（`#modelPicker`，集中切换主对话模型、分段式思考强度、思考摘要模型与刷新列表）以及发送按钮左侧的极简上下文环形微表（`#ctxRingTrigger` 展示 `20×20` 进度圈、流式波纹与安全/琥珀/红色状态阶，实时累加草稿与待发图片预估 Token，点击弹出 `#ctxRingPopover` 四分段明细与缓存命中面板并在 `>=85%` 提供「新开会话」快捷按钮）。
 - 「对话 / 任务」分段切换：输入区下方居中提供带平滑指示滑块的 `[ 对话 | 任务 ]` 分段切换胶囊，切换至 `#tasksView` 展示当前任务运行状态、工具调用计数、实时耗时、近 5 分钟内活跃/结束的子 Agent 任务卡片（带环形闲置倒计时与超时折叠清理）及后台长耗时任务列表（支持实时日志弹窗与一键停止）。
 
 ### 10.2 离线安全 Markdown 与数学公式渲染器（`static/markdown.js`）

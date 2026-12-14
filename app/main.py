@@ -37,6 +37,7 @@ from app.config import (
     user_jobs_dir,
     user_sessions_dir,
 )
+from app.context_usage import build_context_usage_snapshot
 from app.model import ModelClient, ModelError
 from app.model_manager import ModelManager
 from app.schemas import (
@@ -256,13 +257,27 @@ def create_app(
     def _build_state_payload() -> dict[str, Any]:
         payload = task_manager.state_payload()
         models_info = resolved_model_manager.models_payload()
+        session_obj = task_manager.session
+        context_window, context_window_source = resolved_model_manager.active_context_window()
+        context_usage = build_context_usage_snapshot(
+            messages=session_obj.messages,
+            system_prompt=session_obj.system_prompt,
+            tool_definitions=tool_registry.definitions(),
+            last_usage=session_obj.last_usage,
+            context_window=context_window,
+            context_window_source=context_window_source,
+            model=models_info.get("model") or "",
+            model_display=models_info.get("model_display") or "",
+            streaming=bool(payload.get("running")),
+        )
         payload.update(
             {
                 "version": __version__,
                 **models_info,
+                "context_usage": context_usage,
                 "tools": tool_registry.describe(),
                 "jobs": job_manager.list_jobs(),
-                "subagents": subagent_manager.list_for_session(task_manager.session),
+                "subagents": subagent_manager.list_for_session(session_obj),
                 "default_workspace": str(app.state.default_workspace),
                 "user_home": str(user_home_dir()),
             }
@@ -552,6 +567,7 @@ def create_app(
         else:
             subagent_model_factory = resolved_model_manager.build_subagent_client
 
+        context_window, context_window_source = resolved_model_manager.active_context_window()
         runner = AgentRunner(
             task=task,
             session=task_manager.session,
@@ -564,6 +580,10 @@ def create_app(
             subagent_manager=subagent_manager,
             subagent_model_factory=subagent_model_factory,
             available_models=resolved_model_manager.describe_available_models(),
+            context_window=context_window,
+            context_window_source=context_window_source,
+            model_label=resolved_model_manager.active_model_label(),
+            model_display=resolved_model_manager.active_model_display(),
         )
         task_manager.start_runner(task, runner.run())
         return {

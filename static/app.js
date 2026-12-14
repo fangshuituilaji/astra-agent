@@ -89,6 +89,27 @@
   const toolsModalBackdrop = $("toolsModalBackdrop");
   const toolsModalClose = $("toolsModalClose");
   const toolsModalWorkspace = $("toolsModalWorkspace");
+  const ctxSlot = $("ctxSlot");
+  const ctxRingTrigger = $("ctxRingTrigger");
+  const ctxRingArc = $("ctxRingArc");
+  const ctxRingPctLabel = $("ctxRingPctLabel");
+  const ctxRingPopover = $("ctxRingPopover");
+  const ctxPctValue = $("ctxPctValue");
+  const ctxRatioValue = $("ctxRatioValue");
+  const ctxStatusBadge = $("ctxStatusBadge");
+  const ctxSegSys = $("ctxSegSys");
+  const ctxSegHist = $("ctxSegHist");
+  const ctxSegTool = $("ctxSegTool");
+  const ctxSegDraft = $("ctxSegDraft");
+  const ctxModelMeta = $("ctxModelMeta");
+  const ctxRemainValue = $("ctxRemainValue");
+  const ctxValSys = $("ctxValSys");
+  const ctxValHist = $("ctxValHist");
+  const ctxValTool = $("ctxValTool");
+  const ctxValDraft = $("ctxValDraft");
+  const ctxCacheBadge = $("ctxCacheBadge");
+  const ctxWarnBox = $("ctxWarnBox");
+  const ctxNewSessionBtn = $("ctxNewSessionBtn");
   const DEFAULT_SECURITY_NOTE_HTML = securityNote ? securityNote.innerHTML : "";
 
   const WS_KEY = "myagent.workspace";
@@ -96,6 +117,10 @@
   const SUBAGENT_IDLE_LIMIT_MS = 300_000;
   const RING_RADIUS = 5.2;
   const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+  const CTX_RING_RADIUS = 7.75;
+  const CTX_RING_CIRCUMFERENCE = 2 * Math.PI * CTX_RING_RADIUS;
+  const IMAGE_ESTIMATED_TOKENS = 1200;
+  const DEFAULT_CONTEXT_WINDOW = 128000;
 
   const STATUS = {
     idle: { text: "等待任务", cls: "" },
@@ -169,6 +194,9 @@
   let sidebarCollapsed = false;
   let toastTimer = null;
   let toastHideTimer = null;
+  let contextUsageState = null;
+  let streamingDeltaChars = 0;
+  let ctxPopoverOpen = false;
   const MAX_ATTACHMENTS = 6;
 
   const EFFORT_LABELS = {
@@ -312,6 +340,188 @@
     elapsedEl.textContent = formatElapsed(end - startedAt);
   }
 
+  function formatTokens(value) {
+    const num = Math.max(0, Math.round(Number(value) || 0));
+    if (num >= 1_000_000) {
+      const m = num / 1_000_000;
+      return `${Number.isInteger(m) ? m : m.toFixed(2).replace(/0$/, "").replace(/\.$/, "")}M`;
+    }
+    if (num >= 1000) {
+      const k = num / 1000;
+      return k >= 100 ? `${Math.round(k)}K` : `${k.toFixed(1).replace(/\.0$/, "")}K`;
+    }
+    return String(num);
+  }
+
+  function estimateTextTokensJS(text) {
+    const str = String(text || "");
+    if (!str) return 0;
+    const cjkMatches = str.match(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g);
+    const cjkCount = cjkMatches ? cjkMatches.length : 0;
+    const otherCount = Math.max(0, str.length - cjkCount);
+    return Math.round(cjkCount * 0.85 + otherCount * 0.28);
+  }
+
+  function estimateDraftTokens() {
+    const textTokens = estimateTextTokensJS(inputEl ? inputEl.value : "");
+    const imageTokens = pendingAttachments.length * IMAGE_ESTIMATED_TOKENS;
+    return textTokens + imageTokens;
+  }
+
+  function setCtxPopoverOpen(open) {
+    ctxPopoverOpen = Boolean(open);
+    if (ctxPopoverOpen) {
+      closeModelPicker();
+      setWorkspaceOpen(false);
+    }
+    if (ctxRingTrigger) {
+      ctxRingTrigger.classList.toggle("open", ctxPopoverOpen);
+      ctxRingTrigger.setAttribute("aria-expanded", String(ctxPopoverOpen));
+    }
+    if (ctxRingPopover) ctxRingPopover.hidden = !ctxPopoverOpen;
+  }
+
+  function buildEffectiveContextSnapshot() {
+    const base = contextUsageState || {};
+    const limit = Math.max(
+      1024,
+      Number(base.context_window)
+        || (lastModelState && Number(lastModelState.context_window))
+        || DEFAULT_CONTEXT_WINDOW,
+    );
+    const breakdown = base.breakdown || {};
+    const sysTokens = Math.max(0, Number(breakdown.system) || 0);
+    const baseHistTokens = Math.max(0, Number(breakdown.history) || 0);
+    const toolTokens = Math.max(0, Number(breakdown.tools) || 0);
+    const streamExtra = running ? Math.round(streamingDeltaChars * 0.5) : 0;
+    const histTokens = baseHistTokens + streamExtra;
+    const draftTokens = estimateDraftTokens();
+    const baseUsed = Math.max(0, Number(base.used_tokens) || 0);
+    const used = baseUsed + streamExtra + draftTokens;
+    const remaining = Math.max(0, limit - used);
+    const pctRaw = limit > 0 ? Math.min(100, (used / limit) * 100) : 0;
+    const pct = Number(pctRaw.toFixed(1));
+    const pctInt = Math.round(pctRaw);
+    const level = pct >= 85 ? "danger" : pct >= 60 ? "warn" : "safe";
+    const statusText = running || base.streaming
+      ? "实时写入中"
+      : level === "danger"
+        ? "接近上限"
+        : level === "warn"
+          ? "中等偏高"
+          : "空间充裕";
+    return {
+      used,
+      limit,
+      remaining,
+      pct,
+      pctInt,
+      level,
+      statusText,
+      streaming: Boolean(running || base.streaming),
+      sysTokens,
+      histTokens,
+      toolTokens,
+      draftTokens,
+      cachedTokens: Math.max(0, Number(base.cached_tokens) || 0),
+      cacheHitRate: Math.max(0, Number(base.cache_hit_rate) || 0),
+      hasCacheMetrics: Boolean(base.has_cache_metrics),
+      usedSource: base.used_source || "empty",
+      modelDisplay: (lastModelState && (lastModelState.model_display || lastModelState.model))
+        || base.model_display
+        || base.model
+        || "默认模型",
+    };
+  }
+
+  function renderContextRing() {
+    if (!ctxRingTrigger || !ctxRingArc) return;
+    const m = buildEffectiveContextSnapshot();
+    const color = m.level === "danger"
+      ? "#dc2626"
+      : m.level === "warn"
+        ? "#d97706"
+        : "var(--accent)";
+    const offset = CTX_RING_CIRCUMFERENCE * (1 - Math.min(100, m.pct) / 100);
+
+    ctxRingTrigger.style.setProperty("--ring-color", color);
+    ctxRingArc.setAttribute("stroke-dasharray", CTX_RING_CIRCUMFERENCE.toFixed(2));
+    ctxRingArc.style.strokeDashoffset = offset.toFixed(2);
+    if (ctxRingPctLabel) ctxRingPctLabel.textContent = `${m.pctInt}%`;
+    ctxRingTrigger.classList.toggle("level-warn", m.level === "warn");
+    ctxRingTrigger.classList.toggle("level-danger", m.level === "danger");
+    ctxRingTrigger.classList.toggle("show-pct", m.pct >= 60 || m.streaming);
+    ctxRingTrigger.classList.toggle("is-streaming", m.streaming);
+    ctxRingTrigger.title = `上下文占用 ${formatTokens(m.used)} / ${formatTokens(m.limit)}（${m.pct}%）`;
+
+    if (ctxPctValue) {
+      ctxPctValue.textContent = `${Number.isInteger(m.pct) ? m.pct.toFixed(0) : m.pct.toFixed(1)}%`;
+    }
+    if (ctxRatioValue) {
+      ctxRatioValue.textContent = `${formatTokens(m.used)} / ${formatTokens(m.limit)}`;
+    }
+    if (ctxStatusBadge) {
+      ctxStatusBadge.textContent = m.statusText;
+      ctxStatusBadge.className = `ctx-badge ${m.level}`;
+    }
+    const segPct = (val) => `${Math.min(100, Math.max(0, (val / m.limit) * 100)).toFixed(2)}%`;
+    if (ctxSegSys) ctxSegSys.style.width = segPct(m.sysTokens);
+    if (ctxSegHist) ctxSegHist.style.width = segPct(m.histTokens);
+    if (ctxSegTool) ctxSegTool.style.width = segPct(m.toolTokens);
+    if (ctxSegDraft) ctxSegDraft.style.width = segPct(m.draftTokens);
+
+    if (ctxModelMeta) ctxModelMeta.textContent = `${m.modelDisplay} · ${formatTokens(m.limit)} 窗口`;
+    if (ctxRemainValue) ctxRemainValue.textContent = `剩余 ${formatTokens(m.remaining)}`;
+
+    if (ctxValSys) ctxValSys.textContent = formatTokens(m.sysTokens);
+    if (ctxValHist) ctxValHist.textContent = formatTokens(m.histTokens);
+    if (ctxValTool) ctxValTool.textContent = formatTokens(m.toolTokens);
+    if (ctxValDraft) ctxValDraft.textContent = m.draftTokens ? `+${formatTokens(m.draftTokens)}` : "0";
+
+    if (ctxCacheBadge) {
+      if (m.hasCacheMetrics) {
+        ctxCacheBadge.classList.remove("empty");
+        const ratePct = Math.round(m.cacheHitRate * 100);
+        ctxCacheBadge.textContent = `${ratePct}% · ${formatTokens(m.cachedTokens)}`;
+      } else {
+        ctxCacheBadge.classList.add("empty");
+        ctxCacheBadge.textContent = m.usedSource === "empty" ? "暂无" : "估算中";
+      }
+    }
+    if (ctxWarnBox) ctxWarnBox.hidden = m.pct < 85;
+    if (ctxNewSessionBtn) {
+      ctxNewSessionBtn.disabled = running;
+      ctxNewSessionBtn.title = running ? "任务运行中，请先停止当前任务" : "保存当前对话并开启新会话";
+    }
+  }
+
+  function applyContextUsage(payload) {
+    if (payload && typeof payload === "object") {
+      contextUsageState = payload;
+    } else {
+      contextUsageState = null;
+    }
+    streamingDeltaChars = 0;
+    renderContextRing();
+  }
+
+  function syncContextWindowWithModelState(data) {
+    if (!data || typeof data !== "object") return;
+    if (!contextUsageState) {
+      renderContextRing();
+      return;
+    }
+    const nextLimit = Number(data.context_window) || contextUsageState.context_window || DEFAULT_CONTEXT_WINDOW;
+    contextUsageState = {
+      ...contextUsageState,
+      context_window: nextLimit,
+      context_window_source: data.context_window_source || contextUsageState.context_window_source,
+      model: data.model || contextUsageState.model,
+      model_display: data.model_display || data.model || contextUsageState.model_display,
+    };
+    renderContextRing();
+  }
+
   function setRunning(value) {
     running = value;
     // 允许运行期间继续输入并中途发送新消息（中断当前请求并保留上下文缓存继续执行）。
@@ -333,6 +543,7 @@
     stopBtn.disabled = false;
     stopBtn.textContent = "停止";
     syncModelControlsDisabled();
+    renderContextRing();
   }
 
   function clearTyping() {
@@ -449,6 +660,7 @@
     workspaceOpen = Boolean(open);
     if (workspaceOpen) {
       closeModelPicker();
+      setCtxPopoverOpen(false);
       renderWorkspaceRecentList();
     }
     if (workspacePicker) workspacePicker.classList.toggle("open", workspaceOpen);
@@ -1058,6 +1270,8 @@
     const entry = startStreamingMessage(messageId, timestamp);
     if (!entry) return;
     entry.rawText += delta;
+    streamingDeltaChars += delta.length;
+    renderContextRing();
     if (entry.rafId === null) {
       entry.rafId = window.requestAnimationFrame(() => flushStreamingMessage(messageId));
     }
@@ -1456,6 +1670,8 @@
     const text = wrapper.querySelector(".thinking-text");
     if (text.textContent === "思考中…") text.textContent = "";
     text.textContent += delta;
+    streamingDeltaChars += delta.length;
+    renderContextRing();
   }
 
   function setThinkingSummary(id, data) {
@@ -1691,6 +1907,10 @@
         applySessionTitleEvent(data);
         break;
       }
+      case "context.usage": {
+        applyContextUsage(data);
+        break;
+      }
       case "task.completed": {
         finishRun("completed", data);
         break;
@@ -1717,6 +1937,7 @@
     clearTyping();
     clearStreamingMessages();
     turnHasOutput = false;
+    streamingDeltaChars = 0;
     if (data && data.finished_at) finishedAt = Date.parse(data.finished_at) || Date.now();
     setStatus(status);
     stopTimer(null);
@@ -1934,6 +2155,7 @@
     if (!modelPicker || !modelPickerMenu || !modelPickerTrigger) return;
     if (running || savingModels || refreshingModels) return;
     setWorkspaceOpen(false);
+    setCtxPopoverOpen(false);
     pickerOpen = true;
     modelPicker.classList.add("open");
     modelPickerMenu.hidden = false;
@@ -2016,6 +2238,7 @@
       if (DEFAULT_SECURITY_NOTE_HTML) securityNote.innerHTML = DEFAULT_SECURITY_NOTE_HTML;
     }
     syncModelControlsDisabled();
+    syncContextWindowWithModelState(data);
   }
 
   async function refreshModels() {
@@ -2082,6 +2305,11 @@
 
   function applyConfig(state) {
     applyModelState(state);
+    if (state.context_usage) {
+      applyContextUsage(state.context_usage);
+    } else {
+      renderContextRing();
+    }
     if (Array.isArray(state.jobs)) {
       renderBackgroundJobs(state.jobs);
     }
@@ -2113,6 +2341,9 @@
   }
 
   function renderFromState(state) {
+    if (state.context_usage) {
+      applyContextUsage(state.context_usage);
+    }
     const task = state.task;
     const session = state.session || {};
     const transcript = session.transcript || [];
@@ -2250,6 +2481,7 @@
     composerAttachmentsEl.innerHTML = "";
     if (!pendingAttachments.length) {
       composerAttachmentsEl.hidden = true;
+      renderContextRing();
       return;
     }
     composerAttachmentsEl.hidden = false;
@@ -2289,6 +2521,7 @@
       chip.append(previewBtn, removeBtn);
       composerAttachmentsEl.appendChild(chip);
     });
+    renderContextRing();
   }
 
   async function uploadImageFiles(fileList) {
@@ -3098,6 +3331,11 @@
       renderSubagents(Array.isArray(payload.subagents) ? payload.subagents : []);
       setActiveView("chat");
       showIntro();
+      if (payload.context_usage) {
+        applyContextUsage(payload.context_usage);
+      } else {
+        applyContextUsage(null);
+      }
       if (Array.isArray(payload.workspace_groups)) {
         renderSessionGroups(payload.workspace_groups);
       } else {
@@ -3218,6 +3456,21 @@
     if (modelPickerMenu) {
       modelPickerMenu.addEventListener("click", (event) => event.stopPropagation());
     }
+    if (ctxRingTrigger) {
+      ctxRingTrigger.addEventListener("click", (event) => {
+        event.stopPropagation();
+        setCtxPopoverOpen(!ctxPopoverOpen);
+      });
+    }
+    if (ctxRingPopover) {
+      ctxRingPopover.addEventListener("click", (event) => event.stopPropagation());
+    }
+    if (ctxNewSessionBtn) {
+      ctxNewSessionBtn.addEventListener("click", () => {
+        setCtxPopoverOpen(false);
+        newSession();
+      });
+    }
     document.addEventListener("click", (event) => {
       if (pickerOpen && modelPicker && (!(event.target instanceof Node) || !modelPicker.contains(event.target))) {
         closeModelPicker();
@@ -3225,9 +3478,16 @@
       if (workspaceOpen && workspacePicker && (!(event.target instanceof Node) || !workspacePicker.contains(event.target))) {
         setWorkspaceOpen(false);
       }
+      if (ctxPopoverOpen && ctxSlot && (!(event.target instanceof Node) || !ctxSlot.contains(event.target))) {
+        setCtxPopoverOpen(false);
+      }
     });
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
+        if (ctxPopoverOpen) {
+          setCtxPopoverOpen(false);
+          return;
+        }
         if (imageLightbox && !imageLightbox.hidden) {
           closeLightbox();
           return;
@@ -3331,7 +3591,7 @@
       const target = event.target;
       if (
         target instanceof Element &&
-        target.closest(".workspace-picker, .model-picker, .composer-popover, .composer-attachments, .view-switch, textarea, input, button, a, select, [contenteditable='true']")
+        target.closest(".workspace-picker, .model-picker, .ctx-slot, .composer-popover, .composer-attachments, .view-switch, textarea, input, button, a, select, [contenteditable='true']")
       ) {
         return;
       }
@@ -3342,7 +3602,10 @@
       if (!inputEl.disabled) inputEl.focus({ preventScroll: true });
     });
     inputEl.addEventListener("focus", clearDocumentSelection);
-    inputEl.addEventListener("input", autoSize);
+    inputEl.addEventListener("input", () => {
+      autoSize();
+      renderContextRing();
+    });
     inputEl.addEventListener("keydown", (event) => {
       if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Enter" && !event.shiftKey) {

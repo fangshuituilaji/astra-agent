@@ -12,6 +12,11 @@ from urllib.parse import urlparse
 import httpx
 
 from app.config import Settings
+from app.context_usage import (
+    DEFAULT_CONTEXT_WINDOW,
+    extract_context_window,
+    resolve_context_window,
+)
 
 
 logger = logging.getLogger("myagent.magpie")
@@ -64,6 +69,8 @@ class ModelInfo:
     reasoning: bool = True
     reasoning_levels: tuple[str, ...] = ()
     tool_call: bool = True
+    context_window: int = DEFAULT_CONTEXT_WINDOW
+    context_window_source: str = "default"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -75,6 +82,8 @@ class ModelInfo:
             "reasoning": self.reasoning,
             "reasoning_levels": list(self.reasoning_levels),
             "tool_call": self.tool_call,
+            "context_window": self.context_window,
+            "context_window_source": self.context_window_source,
         }
 
 
@@ -210,6 +219,11 @@ def parse_magpie_models(payload: Any) -> list[ModelInfo]:
             reasoning = bool(levels)
         raw_tool_call = item.get("tool_call")
         tool_call = raw_tool_call if isinstance(raw_tool_call, bool) else True
+        context_window, context_window_source = resolve_context_window(
+            model_id,
+            owned_by=owned_by,
+            metadata_limit=extract_context_window(item),
+        )
         models.append(
             ModelInfo(
                 id=model_id,
@@ -220,6 +234,8 @@ def parse_magpie_models(payload: Any) -> list[ModelInfo]:
                 reasoning=reasoning,
                 reasoning_levels=levels,
                 tool_call=tool_call,
+                context_window=context_window,
+                context_window_source=context_window_source,
             )
         )
     return models
