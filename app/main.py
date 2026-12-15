@@ -170,6 +170,7 @@ def create_app(
         try:
             yield
         finally:
+            await task_manager.stop_all_tasks()
             await subagent_manager.stop_all()
             await job_manager.stop_all()
             await resolved_model_manager.aclose()
@@ -254,10 +255,16 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
-    def _build_state_payload() -> dict[str, Any]:
-        payload = task_manager.state_payload()
+    def _build_state_payload(session_id: str | None = None) -> dict[str, Any]:
+        payload = task_manager.state_payload(session_id=session_id)
         models_info = resolved_model_manager.models_payload()
-        session_obj = task_manager.session
+        session_obj = (
+            task_manager.get_session_by_id(session_id)
+            if session_id
+            else task_manager.session
+        )
+        if session_obj is None:
+            session_obj = task_manager.session
         context_window, context_window_source = resolved_model_manager.active_context_window()
         context_usage = build_context_usage_snapshot(
             messages=session_obj.messages,
@@ -285,9 +292,12 @@ def create_app(
         return payload
 
     @app.get("/api/state")
-    async def get_state() -> dict[str, Any]:
+    async def get_state(session_id: str | None = Query(default=None)) -> Any:
         await _ensure_models_initialized()
-        return _build_state_payload()
+        try:
+            return _build_state_payload(session_id=session_id)
+        except SessionNotFoundError as exc:
+            return JSONResponse(status_code=404, content=_error_detail(str(exc)))
 
     @app.get("/api/models")
     async def get_models(refresh: bool = Query(default=False)) -> dict[str, Any]:
@@ -300,7 +310,9 @@ def create_app(
         if task_manager.is_running:
             return JSONResponse(
                 status_code=409,
-                content=_error_detail("任务运行中，暂不可切换模型。请先停止当前任务。"),
+                content=_error_detail(
+                    "当前会话任务运行中，暂不可切换模型。请先停止当前任务，或新建/切换其他会话后再切换模型。"
+                ),
             )
         await _ensure_models_initialized()
         try:
@@ -446,16 +458,30 @@ def create_app(
 
     # 子 Agent 仅提供只读观测接口：禁止用户修改模型、提示词、配置或发送消息。
     @app.get("/api/subagents")
-    async def list_subagents() -> dict[str, Any]:
+    async def list_subagents(session_id: str | None = Query(default=None)) -> Any:
+        if session_id:
+            target_session = task_manager.get_session_by_id(session_id)
+            if target_session is None:
+                return JSONResponse(
+                    status_code=404,
+                    content=_error_detail(f"会话不存在：{session_id}"),
+                )
+        else:
+            target_session = task_manager.session
         return {
-            "subagents": subagent_manager.list_for_session(task_manager.session),
+            "subagents": subagent_manager.list_for_session(target_session),
         }
 
     @app.get("/api/subagents/{subagent_id}")
-    async def get_subagent_detail(subagent_id: str) -> Any:
-        detail = subagent_manager.get_detail(
-            subagent_id, session=task_manager.session
+    async def get_subagent_detail(
+        subagent_id: str, session_id: str | None = Query(default=None)
+    ) -> Any:
+        target_session = (
+            task_manager.get_session_by_id(session_id)
+            if session_id
+            else task_manager.session
         )
+        detail = subagent_manager.get_detail(subagent_id, session=target_session)
         if detail is None:
             return JSONResponse(
                 status_code=404,
@@ -532,7 +558,16 @@ def create_app(
 
         try:
             task = task_manager.create_task(
-                payload.prompt, workspace, attachments=resolved_attachments
+                payload.prompt,
+                workspace,
+                attachments=resolved_attachments,
+                session_id=payload.session_id,
+                create_new_session=payload.new_session,
+            )
+        except SessionNotFoundError as exc:
+            return JSONResponse(
+                status_code=404,
+                content=_error_detail(str(exc)),
             )
         except TaskConflictError as exc:
             return JSONResponse(
@@ -540,6 +575,7 @@ def create_app(
                 content=_error_detail(str(exc)),
             )
 
+        task_session = task_manager.get_task_session(task)
         subagent_model_factory: SubAgentModelFactory
         if app.state.model is not None:
             injected_factory = getattr(app.state.model, "build_subagent_client", None)
@@ -565,12 +601,37 @@ def create_app(
 
                 subagent_model_factory = _injected_subagent_factory
         else:
-            subagent_model_factory = resolved_model_manager.build_subagent_client
+            # 锁定该会话启动时的主模型与思考强度快照，避免并发切换其他会话模型时污染子 Agent 默认继承。
+            snapshot_selection = resolved_model_manager.selection
+            snapshot_main_key = (
+                f"{snapshot_selection.main_source}::{snapshot_selection.main_model}"
+                if snapshot_selection.main_source and snapshot_selection.main_model
+                else snapshot_selection.main_model
+            )
+            snapshot_effort = snapshot_selection.reasoning_effort
+
+            def _snapshot_subagent_factory(
+                requested_model: str | None,
+                requested_effort: str | None,
+            ) -> tuple[ModelClient, dict[str, Any]]:
+                cleaned_model = (requested_model or "").strip() or None
+                cleaned_effort = (requested_effort or "").strip().lower() or None
+                if cleaned_model is None:
+                    return resolved_model_manager.build_subagent_client(
+                        snapshot_main_key,
+                        cleaned_effort or snapshot_effort,
+                    )
+                return resolved_model_manager.build_subagent_client(
+                    cleaned_model,
+                    cleaned_effort,
+                )
+
+            subagent_model_factory = _snapshot_subagent_factory
 
         context_window, context_window_source = resolved_model_manager.active_context_window()
         runner = AgentRunner(
             task=task,
-            session=task_manager.session,
+            session=task_session,
             model=active_model,
             registry=tool_registry,
             thinking_config=thinking_config,
@@ -589,7 +650,7 @@ def create_app(
         return {
             "task_id": task.id,
             "status": task.state.value,
-            "session": task_manager.session.summary(),
+            "session": task_session.summary(),
             "attachments": resolved_attachments,
         }
 

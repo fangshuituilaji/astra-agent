@@ -18,8 +18,12 @@ from app.sessions import (
 )
 
 
+MAX_CONCURRENT_SESSIONS = 16
+MAX_RETAINED_TASKS = 200
+
+
 class TaskConflictError(Exception):
-    """已有任务运行时又提交了新任务或尝试切换会话。"""
+    """当前会话已有任务运行、达到并发上限或尝试删除运行中会话。"""
 
 
 class TaskAlreadyFinishedError(TaskConflictError):
@@ -506,14 +510,16 @@ class TaskRecord:
 
 
 class TaskManager:
-    """管理当前运行任务与持久化多会话（同一时间只运行一个任务）。"""
+    """管理多会话并发运行任务与持久化多会话（同一会话内互斥，跨会话可并行）。"""
 
     def __init__(self, store: SessionStore | None = None) -> None:
         self.store = store
         self._memory_records: dict[str, dict[str, Any]] = {}
         self._summaries: dict[str, dict[str, Any]] = {}
+        self._live_sessions: dict[str, Session] = {}
+        self._tasks_by_id: dict[str, TaskRecord] = {}
+        self._session_tasks: dict[str, TaskRecord] = {}
         self.session = self._new_draft_session()
-        self.current_task: TaskRecord | None = None
         self.workspace: str | None = None
         if self.store is not None:
             self._load_existing_summaries()
@@ -547,49 +553,214 @@ class TaskManager:
         return copy.deepcopy(record) if record is not None else None
 
     @property
-    def is_running(self) -> bool:
-        task = self.current_task
+    def current_task(self) -> TaskRecord | None:
+        """返回当前激活视图会话的最近任务（无任务时为 None）。"""
+        return self._session_tasks.get(self.session.id)
+
+    def get_session_task(self, session_id: str) -> TaskRecord | None:
+        return self._session_tasks.get(session_id)
+
+    def is_session_running(self, session_id: str) -> bool:
+        task = self._session_tasks.get(session_id)
         return task is not None and task.state in (TaskState.PENDING, TaskState.RUNNING)
+
+    @property
+    def is_running(self) -> bool:
+        """当前激活视图会话是否处于运行中。"""
+        return self.is_session_running(self.session.id)
+
+    @property
+    def running_tasks(self) -> list[TaskRecord]:
+        """返回所有处于待处理或运行中的并发任务（按创建时间倒序）。"""
+        active = [
+            task
+            for task in self._session_tasks.values()
+            if task.state in (TaskState.PENDING, TaskState.RUNNING)
+        ]
+        active.sort(key=lambda item: item.created_at, reverse=True)
+        return active
+
+    @property
+    def has_any_running(self) -> bool:
+        return bool(self.running_tasks)
+
+    def get_task_session(self, task: TaskRecord) -> Session:
+        """获取指定任务关联的实时内存 Session 实例。"""
+        if task.session_id == self.session.id:
+            return self.session
+        live = self._live_sessions.get(task.session_id)
+        if live is not None:
+            return live
+        loaded = self.get_session_by_id(task.session_id)
+        if loaded is not None:
+            return loaded
+        return self.session
+
+    def get_session_by_id(self, session_id: str) -> Session | None:
+        """按 ID 获取实时或持久化的 Session 对象；不存在时返回 None。"""
+        cleaned = (session_id or "").strip()
+        if not cleaned:
+            return None
+        if self.session.id == cleaned:
+            return self.session
+        live = self._live_sessions.get(cleaned)
+        if live is not None:
+            return live
+        record = self._load_stored_record(cleaned)
+        if record is None:
+            return None
+        loaded = Session.from_dict(record)
+        loaded._on_change = self.persist_session
+        return loaded
+
+    def running_sessions_payload(self) -> list[dict[str, Any]]:
+        """返回所有运行中会话的概要列表，供侧栏与「任务」视图统一渲染。"""
+        items: list[dict[str, Any]] = []
+        for task in self.running_tasks:
+            session_obj = self._live_sessions.get(task.session_id)
+            if session_obj is None and self.session.id == task.session_id:
+                session_obj = self.session
+            title = (
+                session_obj.title
+                if session_obj is not None
+                else str(self._summaries.get(task.session_id, {}).get("title") or "运行中会话")
+            )
+            workspace = (
+                session_obj.workspace
+                if session_obj is not None and session_obj.workspace
+                else task.workspace
+            )
+            items.append(
+                {
+                    "session_id": task.session_id,
+                    "task_id": task.id,
+                    "title": title,
+                    "workspace": workspace,
+                    "status": task.state.value,
+                    "created_at": task.created_at,
+                    "started_at": task.started_at,
+                    "tool_count": task.tool_count,
+                    "prompt": task.prompt,
+                }
+            )
+        return items
+
+    def _prune_inactive_cache(self) -> None:
+        """清理已结束且非当前激活会话的内存缓存，控制长期运行内存占用。"""
+        stale_sessions = [
+            sid
+            for sid in list(self._live_sessions)
+            if sid != self.session.id and not self.is_session_running(sid)
+        ]
+        for sid in stale_sessions:
+            self._live_sessions.pop(sid, None)
+
+        if len(self._tasks_by_id) > MAX_RETAINED_TASKS:
+            referenced = {task.id for task in self._session_tasks.values()}
+            removable = [
+                tid
+                for tid, task in self._tasks_by_id.items()
+                if task.state.is_terminal and tid not in referenced
+            ]
+            overflow = len(self._tasks_by_id) - MAX_RETAINED_TASKS
+            for tid in removable[:overflow]:
+                self._tasks_by_id.pop(tid, None)
+
+    def _resolve_target_session(
+        self,
+        *,
+        session_id: str | None = None,
+        create_new_session: bool = False,
+    ) -> Session:
+        if session_id:
+            if self.session.id == session_id:
+                return self.session
+            live = self._live_sessions.get(session_id)
+            if live is not None:
+                return live
+            record = self._load_stored_record(session_id)
+            if record is None:
+                raise SessionNotFoundError(f"会话不存在：{session_id}")
+            loaded = Session.from_dict(record)
+            loaded._on_change = self.persist_session
+            return loaded
+        if create_new_session:
+            if not self.session.has_content and not self.is_session_running(self.session.id):
+                return self.session
+            if self.session.has_content:
+                self.persist_session(self.session)
+                if self.is_session_running(self.session.id):
+                    self._live_sessions[self.session.id] = self.session
+            fresh = self._new_draft_session()
+            self.session = fresh
+            return fresh
+        return self.session
 
     def create_task(
         self,
         prompt: str,
         workspace: str,
         attachments: list[dict[str, Any]] | None = None,
+        *,
+        session_id: str | None = None,
+        create_new_session: bool = False,
     ) -> TaskRecord:
-        if self.is_running:
-            raise TaskConflictError("已有任务正在运行，请先停止或等待任务结束。")
+        target = self._resolve_target_session(
+            session_id=session_id,
+            create_new_session=create_new_session,
+        )
+        if self.is_session_running(target.id):
+            raise TaskConflictError(
+                "当前会话已有任务正在运行，请直接发送消息插话或等待任务结束。"
+            )
+        if len(self.running_tasks) >= MAX_CONCURRENT_SESSIONS:
+            raise TaskConflictError(
+                f"同时运行的会话数已达上限（{MAX_CONCURRENT_SESSIONS} 个），请先等待或停止部分会话。"
+            )
+
         att_list = copy.deepcopy(list(attachments or []))
-        is_first_turn = not self.session.has_content
-        self.session.workspace = workspace
-        if is_first_turn and self.session.title_source == "draft":
+        is_first_turn = not target.has_content
+        target.workspace = workspace
+        if is_first_turn and target.title_source == "draft":
             title_seed = prompt or (
                 f"查看图片 {att_list[0].get('filename') or ''}".strip()
                 if att_list
                 else "新会话"
             )
-            self.session.title = fallback_session_title(title_seed)
-            self.session.title_source = "pending"
+            target.title = fallback_session_title(title_seed)
+            target.title_source = "pending"
         task = TaskRecord(
             prompt=prompt,
             workspace=workspace,
             attachments=att_list,
-            session_id=self.session.id,
+            session_id=target.id,
             is_first_turn=is_first_turn,
         )
-        self.current_task = task
-        self.workspace = workspace
-        self.session.record_user(task.id, prompt, attachments=att_list or None)
+        self._live_sessions[target.id] = target
+        self._tasks_by_id[task.id] = task
+        self._session_tasks[target.id] = task
+        if target is self.session:
+            self.workspace = workspace
+        target.record_user(task.id, prompt, attachments=att_list or None)
         return task
 
     def get_task(self, task_id: str) -> TaskRecord:
-        task = self.current_task
-        if task is None or task.id != task_id:
+        task = self._tasks_by_id.get(task_id)
+        if task is None:
             raise TaskNotFoundError(f"任务不存在：{task_id}")
         return task
 
     def start_runner(self, task: TaskRecord, coroutine: Any) -> None:
-        task.runner = asyncio.create_task(coroutine, name=f"myagent-task-{task.id}")
+        runner_task = asyncio.create_task(coroutine, name=f"myagent-task-{task.id}")
+        task.runner = runner_task
+
+        def _on_done(_finished: asyncio.Task[None]) -> None:
+            session_obj = self._live_sessions.get(task.session_id)
+            if session_obj is not None and session_obj.has_content:
+                self.persist_session(session_obj)
+            self._prune_inactive_cache()
+
+        runner_task.add_done_callback(_on_done)
 
     async def stop_task(self, task_id: str) -> TaskRecord:
         task = self.get_task(task_id)
@@ -598,6 +769,29 @@ class TaskManager:
         task.request_stop()
         await self.terminate_process(task)
         return task
+
+    async def stop_all_tasks(self, timeout: float = 3.0) -> None:
+        """应用关闭时统一终止全部运行中的并发任务。"""
+        active = self.running_tasks
+        if not active:
+            return
+        runners: list[asyncio.Task[None]] = []
+        for task in active:
+            task.request_stop()
+            await self.terminate_process(task)
+            if task.runner is not None and not task.runner.done():
+                runners.append(task.runner)
+        if runners:
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*runners, return_exceptions=True),
+                    timeout=timeout,
+                )
+            except asyncio.TimeoutError:
+                for runner in runners:
+                    if not runner.done():
+                        runner.cancel()
+                await asyncio.gather(*runners, return_exceptions=True)
 
     async def steer_task(
         self,
@@ -624,42 +818,56 @@ class TaskManager:
             task.current_process = None
 
     def reset_session(self) -> None:
-        """开启新的空白草稿会话，同时保留已持久化的历史会话。"""
-        if self.is_running:
-            raise TaskConflictError("任务运行中，无法新建会话。请先停止当前任务。")
+        """开启新的空白草稿会话；已有运行中会话继续在后台执行。"""
         if self.session.has_content:
             self.persist_session(self.session)
+            if self.is_session_running(self.session.id):
+                self._live_sessions[self.session.id] = self.session
         self.session = self._new_draft_session()
-        self.current_task = None
+        self._prune_inactive_cache()
 
     def select_session(self, session_id: str) -> Session:
-        if self.is_running:
-            raise TaskConflictError("任务运行中，无法切换会话。请先停止当前任务。")
-        if self.session.id == session_id and self.session.has_content:
+        """切换到指定历史或运行中会话，不影响其他并发运行会话。"""
+        if self.session.id == session_id and (
+            self.session.has_content or self.is_session_running(session_id)
+        ):
             return self.session
-        record = self._load_stored_record(session_id)
-        if record is None:
-            raise SessionNotFoundError(f"会话不存在：{session_id}")
+        live = self._live_sessions.get(session_id)
+        if live is not None:
+            loaded = live
+        else:
+            record = self._load_stored_record(session_id)
+            if record is None:
+                raise SessionNotFoundError(f"会话不存在：{session_id}")
+            loaded = Session.from_dict(record)
+            loaded._on_change = self.persist_session
         if self.session.has_content:
             self.persist_session(self.session)
-        loaded = Session.from_dict(record)
-        loaded._on_change = self.persist_session
+            if self.is_session_running(self.session.id):
+                self._live_sessions[self.session.id] = self.session
         self.session = loaded
-        self.current_task = None
+        if self.is_session_running(loaded.id):
+            self._live_sessions[loaded.id] = loaded
         if loaded.workspace:
             self.workspace = loaded.workspace
         self._summaries[loaded.id] = loaded.summary()
+        self._prune_inactive_cache()
         return loaded
 
     def rename_session(self, session_id: str, title: str) -> dict[str, Any]:
         cleaned = " ".join((title or "").split())
         if not cleaned:
             raise ValueError("会话标题不能为空。")
+        target: Session | None = None
         if self.session.id == session_id and self.session.has_content:
-            self.session.title = cleaned
-            self.session.title_source = "user"
-            self.session.save()
-            return self.session.summary()
+            target = self.session
+        elif session_id in self._live_sessions:
+            target = self._live_sessions[session_id]
+        if target is not None:
+            target.title = cleaned
+            target.title_source = "user"
+            target.save()
+            return target.summary()
         record = self._load_stored_record(session_id)
         if record is None:
             raise SessionNotFoundError(f"会话不存在：{session_id}")
@@ -677,14 +885,19 @@ class TaskManager:
         source: str = "auto",
     ) -> dict[str, Any] | None:
         """写入自动生成的标题；若用户已手动改名则不覆盖。"""
+        target: Session | None = None
         if self.session.id == session_id and self.session.has_content:
-            if self.session.title_source == "user":
+            target = self.session
+        elif session_id in self._live_sessions:
+            target = self._live_sessions[session_id]
+        if target is not None:
+            if target.title_source == "user":
                 return None
             if source == "auto" and title.strip():
-                self.session.title = title.strip()
-            self.session.title_source = source
-            self.session.save()
-            return self.session.summary()
+                target.title = title.strip()
+            target.title_source = source
+            target.save()
+            return target.summary()
 
         record = self._load_stored_record(session_id)
         if record is None:
@@ -700,52 +913,82 @@ class TaskManager:
         return session.summary()
 
     def delete_session(self, session_id: str) -> None:
-        if self.is_running and self.session.id == session_id:
-            raise TaskConflictError("当前会话有任务正在运行，请先停止后再删除。")
+        if self.is_session_running(session_id):
+            raise TaskConflictError("该会话有任务正在运行，请先停止后再删除。")
         existed = session_id in self._summaries
         if self.store is not None:
             existed = self.store.delete_record(session_id) or existed
         else:
             existed = (self._memory_records.pop(session_id, None) is not None) or existed
         self._summaries.pop(session_id, None)
+        self._live_sessions.pop(session_id, None)
+        self._session_tasks.pop(session_id, None)
         if not existed and self.session.id != session_id:
             raise SessionNotFoundError(f"会话不存在：{session_id}")
         if self.session.id == session_id:
             self.session = self._new_draft_session()
-            self.current_task = None
 
     def list_sessions_payload(self) -> dict[str, Any]:
+        enriched: list[dict[str, Any]] = []
+        for raw_summary in self._summaries.values():
+            sid = str(raw_summary.get("id") or "")
+            task = self._session_tasks.get(sid)
+            is_run = task is not None and task.state in (
+                TaskState.PENDING,
+                TaskState.RUNNING,
+            )
+            entry = dict(raw_summary)
+            entry["running"] = is_run
+            entry["task_id"] = task.id if is_run else None
+            entry["status"] = task.state.value if is_run else (task.state.value if task else "idle")
+            enriched.append(entry)
+
         summaries = sorted(
-            self._summaries.values(),
+            enriched,
             key=lambda item: (
                 str(item.get("updated_at") or ""),
                 str(item.get("created_at") or ""),
             ),
             reverse=True,
         )
+        running_sessions = self.running_sessions_payload()
         return {
             "active_session_id": self.session.id if self.session.has_content else None,
             "sessions": summaries,
             "workspace_groups": group_sessions_by_workspace(summaries),
+            "running_sessions": running_sessions,
+            "running_count": len(running_sessions),
         }
 
-    def state_payload(self) -> dict[str, Any]:
+    def state_payload(self, session_id: str | None = None) -> dict[str, Any]:
+        if session_id:
+            target = self.get_session_by_id(session_id)
+            if target is None:
+                raise SessionNotFoundError(f"会话不存在：{session_id}")
+        else:
+            target = self.session
         listing = self.list_sessions_payload()
+        task = self._session_tasks.get(target.id)
+        running = self.is_session_running(target.id)
+        workspace = target.workspace or (self.workspace if target is self.session else None)
         return {
             "session": {
-                "id": self.session.id,
-                "title": self.session.title,
-                "title_source": self.session.title_source,
-                "workspace": self.session.workspace,
-                "created_at": self.session.created_at,
-                "updated_at": self.session.updated_at,
-                "tool_count": self.session.tool_count,
-                "has_content": self.session.has_content,
-                "transcript": list(self.session.transcript),
+                "id": target.id,
+                "title": target.title,
+                "title_source": target.title_source,
+                "workspace": target.workspace,
+                "created_at": target.created_at,
+                "updated_at": target.updated_at,
+                "tool_count": target.tool_count,
+                "has_content": target.has_content,
+                "transcript": list(target.transcript),
             },
             "sessions": listing["sessions"],
             "workspace_groups": listing["workspace_groups"],
-            "task": self.current_task.snapshot() if self.current_task else None,
-            "workspace": self.workspace,
-            "running": self.is_running,
+            "running_sessions": listing["running_sessions"],
+            "running_count": listing["running_count"],
+            "any_running": listing["running_count"] > 0,
+            "task": task.snapshot() if task else None,
+            "workspace": workspace,
+            "running": running,
         }

@@ -417,13 +417,23 @@ class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
         from app.tasks import TaskConflictError
 
         task = self.manager.create_task("第一个任务", self.workspace)
+        first_session_id = self.manager.session.id
         task.state = TaskState.RUNNING
         with self.assertRaises(TaskConflictError):
             self.manager.create_task("第二个任务", self.workspace)
-        with self.assertRaises(TaskConflictError):
-            self.manager.reset_session()
+
+        # 运行中允许新建空白草稿并发起第二个会话任务，且原任务仍在后台保持运行
+        self.manager.reset_session()
+        self.assertIsNone(self.manager.current_task)
+        self.assertEqual(self.manager.session.transcript, [])
+        self.assertTrue(self.manager.is_session_running(first_session_id))
+
+        second_task = self.manager.create_task("并发第二个任务", self.workspace)
+        second_task.state = TaskState.RUNNING
+        self.assertEqual(len(self.manager.running_tasks), 2)
 
         task.state = TaskState.COMPLETED
+        second_task.state = TaskState.COMPLETED
         self.manager.reset_session()
         self.assertIsNone(self.manager.current_task)
         self.assertEqual(self.manager.session.transcript, [])

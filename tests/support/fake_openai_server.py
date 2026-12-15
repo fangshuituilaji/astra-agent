@@ -424,6 +424,15 @@ class Handler(BaseHTTPRequestHandler):
                     "- 第三段确认整句完整结束。"
                 ),
             )
+        if "并发" in prompt:
+            if tool_count == 0:
+                cmd = "ping -n 4 127.0.0.1" if os.name == "nt" else "sleep 3"
+                return SHORT_REASONING, tool_response(
+                    "run_command", {"command": cmd, "timeout_seconds": 30}
+                )
+            return SHORT_REASONING, text_response(
+                f"并发任务已完成（收到指令：`{prompt}`，模型：`{req_model}`）。"
+            )
         if "模型回显" in prompt:
             return (
                 LONG_REASONING_SENTENCE * 10,

@@ -30,11 +30,21 @@ class TaskCreateRequest(BaseModel):
     prompt: str = Field(default="", max_length=PROMPT_MAX_LENGTH)
     workspace: str = Field(min_length=1, max_length=WORKSPACE_MAX_LENGTH)
     attachments: list[str] = Field(default_factory=list, max_length=MAX_TASK_ATTACHMENTS)
+    session_id: str | None = Field(default=None, max_length=64)
+    new_session: bool = False
 
     @field_validator("prompt")
     @classmethod
     def strip_prompt(cls, value: str) -> str:
         return value.strip()
+
+    @field_validator("session_id")
+    @classmethod
+    def normalize_session_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
 
     @field_validator("workspace")
     @classmethod

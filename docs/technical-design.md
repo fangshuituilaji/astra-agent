@@ -1,6 +1,6 @@
 # MyAgent 技术文档
 
-> 当前基线版本：`v0.5.4`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
+> 当前基线版本：`v0.6.0`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
 >
 > 写作约定：本文件是 MyAgent 的唯一详尽技术参考，完整记录系统架构、数据格式、协议约定、安全边界与构建机制。已落地实现的内容使用正常字重；后续版本新增或计划变更的技术设计使用**粗体**标注，并与版本控制文档中的对应版本条目相呼应；版本发布后转为正常字重。
 
@@ -69,7 +69,7 @@ FastAPI（app/main.py）
 - 桌面启动器（`app/desktop.py`）：迁移旧配置、配置落盘日志、探测端口、后台线程启动 Uvicorn、轮询就绪后打开原生窗口，通过 `js_api` 暴露目录选择桥接，关窗时优雅停止服务。
 - 前端工作台（`static/`）：只通过 HTTP/SSE 与后端通信，负责按目录渲染历史会话列表、内联修改标题、渲染 Markdown 回复、折叠展示思考与工具记录、处理停止/新建/切换与页面刷新恢复。
 - API 层（`app/main.py`）：负责请求限流（2 MB 上限）、参数验证、静态资源防缓存与路由分发，不承载 Agent 决策逻辑。
-- 会话与任务管理层（`app/tasks.py`、`app/sessions.py`）：保证同一时刻只运行一个任务，负责多会话持久化、崩溃残留态清理、目录分组、切换与并发改名保护。
+- 会话与任务管理层（`app/tasks.py`、`app/sessions.py`）：按 `session_id` 独立调度与隔离多会话并发任务（同会话内保持互斥与中途插话，跨会话支持最多 `MAX_CONCURRENT_SESSIONS = 16` 个并发执行，服务关闭时通过 `stop_all_tasks()` 统一优雅终止），负责实时内存会话缓存（`_live_sessions`）、多会话持久化、崩溃残留态清理、目录分组、自由切换与并发改名保护。
 - Agent Runner（`app/agent.py`）：编排模型调用、并发标题生成、思考追踪与工具执行循环。
 - 思考摘要器（`app/thinking.py`）：管理流式 `reasoning_content` 缓冲、回看标点分段、并发信号量、超时与降级收尾。
 - 工具注册与执行层（`app/tools/`）：提供 JSON Schema 定义、参数校验、真实路径越界检查与非交互子进程控制。
@@ -80,7 +80,7 @@ FastAPI（app/main.py）
 ```text
 myagent/
 ├─ app/
-│  ├─ __init__.py             # 版本号 __version__（当前 0.5.4）
+│  ├─ __init__.py             # 版本号 __version__（当前 0.6.0）
 │  ├─ main.py                 # FastAPI 入口、防缓存静态服务、HTTP API（含附件、后台任务与只读子 Agent 观测）与 SSE
 │  ├─ config.py               # 环境变量、~/.myagent 路径分层、原子 config.json 读写与旧配置迁移
 │  ├─ context_usage.py        # 模型上下文窗口上限解析、本地轻量 Token 估算、usage 校准与分段快照构造
@@ -141,6 +141,7 @@ myagent/
 │  ├─ test_technical_design.py
 │  ├─ test_context_usage.py
 │  ├─ test_context_window_demos.py
+│  ├─ test_concurrent_sessions.py
 │  └─ support/fake_openai_server.py   # 支持流式思考、摘要、无思考标题与记忆回显的本地假模型
 ├─ requirements.txt
 ├─ requirements-build.txt
@@ -161,7 +162,7 @@ myagent/
 
 ### 5.2 执行步骤
 
-1. `TaskManager.create_task` 校验无并发运行任务、设置会话工作目录；若为新会话首条输入，则用首句截断设置临时标题并标记 `title_source = "pending"`，随后记录 `user` 展示项并立即落盘。
+1. `TaskManager.create_task` 解析目标会话（支持显式 `session_id`、新建草稿 `create_new_session` 或默认当前视图会话），校验目标会话未在运行中且总并发会话数未达 `MAX_CONCURRENT_SESSIONS`（16），设置会话工作目录并将其登记入 `_live_sessions` 与 `_session_tasks` / `_tasks_by_id`；若为新会话首条输入，则用首句截断设置临时标题并标记 `title_source = "pending"`，随后记录 `user` 展示项并立即落盘。`POST /api/tasks` 同时在任务启动瞬间快照主模型与思考强度传入闭包版 `subagent_model_factory`，避免并发期间切换其他会话模型污染运行中会话的子 Agent 默认继承。
 2. `AgentRunner.run` 将任务切入 `running`，把 `{"role": "user", "content": prompt}` 追加到 `session.messages` 并落盘。
 3. 若本轮是会话首条输入且 `title_source == "pending"`，异步派发并发标题任务（详见第 7 节），不阻塞主模型调用。
 4. 进入主循环：流式调用 `DeepSeekClient.stream`，逐块接收 `reasoning_content`（交给 `ThinkingTracker`）、`content` 和 `tool_calls` 增量。
@@ -325,26 +326,26 @@ pending → running → completed
 |---|---|---|
 | `GET` | `/` | 返回注入内容哈希 `?v=<hash>` 的工作台 HTML（`Cache-Control: no-store`） |
 | `GET` | `/static/{path}` | 返回静态资源（`NoCacheStaticFiles`，统一带 `Cache-Control: no-store`） |
-| `GET` | `/api/state` | 获取当前激活会话、任务快照、版本、当前主/摘要模型与 Magpie 状态、`context_usage` 上下文窗口快照、工具列表、所有会话摘要与工作目录分组 |
+| `GET` | `/api/state` | 获取指定（可选 `?session_id=`）或当前激活会话、任务快照、并发 `running_sessions`/`running_count`/`any_running`、版本、当前主/摘要模型与 Magpie 状态、`context_usage` 上下文窗口快照、工具列表、所有会话摘要与工作目录分组；指定 `session_id` 不存在返回 `404` |
 | `GET` | `/api/models` | 获取可用模型目录（Magpie + 直连回退）、Magpie 连接状态与当前模型选择；传 `?refresh=1` 强制重新探测 Magpie `/v1/models` |
-| `PATCH` | `/api/models/selection` | 热切换主对话模型、思考强度（`reasoning_effort`）与思考摘要模型（支持 `follow` / `custom`）并持久化至 `config.json`（含 `model_efforts`）；任务运行中返回 `409`，模型或 effort 不支持返回 `422` |
+| `PATCH` | `/api/models/selection` | 热切换主对话模型、思考强度（`reasoning_effort`）与思考摘要模型（支持 `follow` / `custom`）并持久化至 `config.json`（含 `model_efforts`）；当前视图会话运行中返回 `409`（可新建或切至空闲会话切换），模型或 effort 不支持返回 `422` |
 | `POST` | `/api/attachments` | 上传图片（支持原始二进制 `image/*` 或 JSON Base64，上限 10 MB，魔数校验），返回附件元数据与预览 `url` |
 | `GET` | `/api/attachments/{attachment_id}` | 返回已持久化图片文件（带 `Cache-Control: private, max-age=3600`），供输入区/消息气泡/工具卡片预览与灯箱展示 |
 | `GET` | `/api/workspace/file` | 受工作目录沙界约束的只读图片预览接口：经 `resolve_path` 防越界（`403`）、检查 10 MB 上限（`413`）及 `detect_image_info` 位图魔数校验（仅允许 PNG/JPEG/WEBP/GIF/BMP，拒绝 `.env`/`.svg` 等返回 `415`），返回 `Cache-Control: no-cache` 与 `X-Content-Type-Options: nosniff` |
 | `GET` | `/api/jobs` | 列出所有后台长时间命令状态、耗时、PID 与退出码 |
 | `GET` | `/api/jobs/{job_id}/log` | 获取指定后台任务的最新日志尾部或按 `offset` 增量读取 |
 | `POST` | `/api/jobs/{job_id}/stop` | 从工作台一键终止指定后台任务及其子进程树 |
-| `GET` | `/api/subagents` | 只读列出当前会话全部子 Agent 的摘要状态、主模型定义的模型、当前步骤与工具统计 |
-| `GET` | `/api/subagents/{subagent_id}` | 只读获取指定子 Agent 的完整配置、思考原文、工具调用时间线与最终输出（无任何用户写接口） |
-| `POST` | `/api/tasks` | 提交任务（支持 `prompt` 与 `attachments` 列表，允许纯图或图文混发）并启动执行（`202`）；任务运行中返回 `409`，配置缺失返回 `503` |
+| `GET` | `/api/subagents` | 只读列出指定（可选 `?session_id=`）或当前会话全部子 Agent 的摘要状态、主模型定义的模型、当前步骤与工具统计 |
+| `GET` | `/api/subagents/{subagent_id}` | 只读获取指定子 Agent（支持可选 `?session_id=`）的完整配置、思考原文、工具调用时间线与最终输出（无任何用户写接口） |
+| `POST` | `/api/tasks` | 提交任务（支持 `prompt`、`attachments`、显式 `session_id` 与 `new_session` 标志，允许纯图或图文混发）并启动执行（`202`）；目标会话运行中或总并发达 `MAX_CONCURRENT_SESSIONS`（16）返回 `409`，目标 `session_id` 不存在返回 `404`，配置缺失返回 `503` |
 | `GET` | `/api/tasks/{task_id}/events` | 订阅任务 SSE 事件流，支持 `Last-Event-ID` 断点续传与 15 秒心跳 |
 | `POST` | `/api/tasks/{task_id}/steer` | 任务运行中用户直接发送新消息（支持文本与图片附件），立即中断当前请求/工具并在保留前缀缓存的前提下追加上下文继续执行（`202`）；任务恰已结束返回 `409`（`code="task_finished"`）供前端自动回退 `/api/tasks` |
 | `POST` | `/api/tasks/{task_id}/stop` | 幂等请求停止当前任务并终止子进程 |
-| `POST` | `/api/session/new` | 进入新的空白草稿会话（已有历史保留在磁盘）；运行中返回 `409` |
-| `GET` | `/api/sessions` | 获取所有持久化会话摘要及按工作目录分组的 `workspace_groups` |
-| `POST` | `/api/sessions/{session_id}/select` | 切换并加载指定历史会话（含完整上下文与工作目录）；运行中返回 `409`，不存在返回 `404` |
-| `PATCH` | `/api/sessions/{session_id}` | 手动修改会话标题（`{"title": "..."}`），锁定 `title_source="user"` |
-| `DELETE` | `/api/sessions/{session_id}` | 删除指定历史会话文件；若删除当前会话则切回草稿态；运行中会话返回 `409` |
+| `POST` | `/api/session/new` | 进入新的空白草稿会话（已有运行中会话继续在后台执行并保留在 `_live_sessions`，历史保留在磁盘） |
+| `GET` | `/api/sessions` | 获取所有持久化会话摘要（含实时 `running`/`task_id`/`status`）、`running_sessions` 并发摘要列表及按工作目录分组的 `workspace_groups` |
+| `POST` | `/api/sessions/{session_id}/select` | 切换并加载指定历史或后台运行中会话（优先返回 `_live_sessions` 实时内存对象，不影响其他并发会话）；不存在返回 `404` |
+| `PATCH` | `/api/sessions/{session_id}` | 手动修改会话标题（`{"title": "..."}`），优先同步更新实时内存会话并锁定 `title_source="user"` |
+| `DELETE` | `/api/sessions/{session_id}` | 删除指定历史会话文件；若删除当前会话则切回草稿态；目标会话运行中（含后台运行）返回 `409` |
 
 ### 9.2 SSE 事件
 
@@ -376,10 +377,10 @@ pending → running → completed
 
 ### 10.1 界面布局与交互
 
-- 纯白可折叠左侧栏：顶部四芒星渐变图标与收起按钮（`#collapseSidebar`），收起后顶栏自动显示展开按钮（`#expandSidebar`）；上方提供“发起新对话”胶囊按钮；中部为独立滚动的按工作目录分组历史会话区（使用圆润 SVG 折叠箭头 `#chevronDown`，分组头支持展开/收起、当前工作目录高亮、每条会话支持点击切换恢复、悬停编辑图标或双击内联改名、删除）；左下角仅保留「内置工具与环境」入口（`#openToolsBtn`），点击弹出居中毛玻璃弹窗（`#toolsModal`）展示工具清单与本地安全边界。
+- 纯白可折叠左侧栏：顶部四芒星渐变图标与收起按钮（`#collapseSidebar`），收起后顶栏自动显示展开按钮（`#expandSidebar`）；上方提供“发起新对话”胶囊按钮（运行期间随时可用，配合 `viewSwitchSeq` 防乱序响应与按会话草稿缓存 `sessionDrafts` 支持多会话无阻断自由切换）；中部为独立滚动的按工作目录分组历史会话区（使用圆润 SVG 折叠箭头 `#chevronDown`，分组头支持展开/收起、当前工作目录高亮、组内含运行中会话时展示呼吸圆点，每条会话支持运行中旋转弧线指示 `.session-running-spin` 并锁定运行项删除、点击切换恢复并重连 SSE 续播、悬停编辑图标或双击内联改名、删除）；左下角仅保留「内置工具与环境」入口（`#openToolsBtn`），点击弹出居中毛玻璃弹窗（`#toolsModal`）展示工具清单与本地安全边界。
 - 极简顶栏与原地实时重命名：右上角完全留空；左上角仅展示当前会话标题（`#crumbTitle`）与编辑按钮（`#editCrumbTitle`），无论侧栏展开或收起，点击编辑按钮或双击标题均可直接在顶栏原地展开下划线生长输入框（`#crumbTitleInput`），提交后通过 `PATCH /api/sessions/{session_id}` 持久化并双向实时同步至侧栏。
 - 对话区、无框流程行与悬浮胶囊输入：空状态（`.hero-mode`）采用柔和浅天蓝径向弥散光晕并居中展示欢迎语、快捷提示词与无硬边框悬浮胶囊输入区；进入对话后平滑切换为宽屏纯净阅读流，工具调用与 `THINKING` 思考行去除外框、耗时文本与步骤间竖向连线，以 `26px` 左侧轨道（中心 `13px`）与 `40px` 内容左边缘建立双基准像素对齐。工具行在 `.step-dot` 中以琥珀旋转开环弧线（`.step-spin`）表现运行态、以闭合纯色净环（`.step-ring`，绿=成功、红=失败、灰=已停止）表现终态，右侧承载 `15px` 大写轻徽章（`.tool-badge`）、参数摘要与 SVG 展开箭头；`THINKING` 行不渲染状态点，由星标直落左侧轨道，右侧以包含 `#brain` 大脑图标的 `15px` 柔紫轻徽章（`.thinking-badge`）与摘要文本承接，展开态支持自由划词复制；AI 回复、用户消息气泡与输入框统一采用 `16px` 排版字号。输入胶囊集中承载图片上传/粘贴/拖拽、工作目录胶囊（`#workspaceChip` 仅显示末级文件夹名，支持最近目录与桌面原生选择框）、统一模型弹层（`#modelPicker`，集中切换主对话模型、分段式思考强度、思考摘要模型与刷新列表）以及发送按钮左侧的极简上下文环形微表（`#ctxRingTrigger` 展示 `20×20` 进度圈、流式波纹与安全/琥珀/红色状态阶，实时累加草稿与待发图片预估 Token，点击弹出 `#ctxRingPopover` 四分段明细与缓存命中面板并在 `>=85%` 提供「新开会话」快捷按钮）。
-- 「对话 / 任务」分段切换：输入区下方居中提供带平滑指示滑块的 `[ 对话 | 任务 ]` 分段切换胶囊，切换至 `#tasksView` 展示当前任务运行状态、工具调用计数、实时耗时、近 5 分钟内活跃/结束的子 Agent 任务卡片（带环形闲置倒计时与超时折叠清理）及后台长耗时任务列表（支持实时日志弹窗与一键停止）。
+- 「对话 / 任务」分段切换：输入区下方居中提供带平滑指示滑块的 `[ 对话 | 任务 ]` 分段切换胶囊，切换至 `#tasksView` 展示当前任务运行状态、工具调用计数、实时耗时、**运行中会话**总览卡片（`#runningSessionsList`，集中列出所有并发运行会话并提供「切回查看」与「停止」操作，存在后台运行会话时每 1.8s 自动轮询 `/api/sessions` 同步）、近 5 分钟内活跃/结束的子 Agent 任务卡片（带环形闲置倒计时与超时折叠清理）及后台长耗时任务列表（支持实时日志弹窗与一键停止）。
 
 ### 10.2 离线安全 Markdown 与数学公式渲染器（`static/markdown.js`）
 

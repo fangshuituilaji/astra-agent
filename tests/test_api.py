@@ -391,6 +391,7 @@ class ApiTestCase(unittest.TestCase):
             )
             self.assertEqual(first.status_code, 202)
             task_id = first.json()["task_id"]
+            first_session_id = first.json()["session"]["id"]
             self.assertTrue(model.started.wait(timeout=3))
 
             conflict = client.post(
@@ -400,13 +401,20 @@ class ApiTestCase(unittest.TestCase):
             self.assertEqual(conflict.status_code, 409)
             self.assertIn("正在运行", conflict.json()["detail"])
 
-            reset_conflict = client.post("/api/session/new")
-            self.assertEqual(reset_conflict.status_code, 409)
+            # 允许在有任务运行时新建空白草稿，原会话继续在后台运行
+            reset_while_running = client.post("/api/session/new")
+            self.assertEqual(reset_while_running.status_code, 200)
+            reset_state = reset_while_running.json()
+            self.assertIsNone(reset_state["task"])
+            self.assertEqual(reset_state["running_count"], 1)
+            self.assertTrue(reset_state["any_running"])
 
             stopped = client.post(f"/api/tasks/{task_id}/stop")
             self.assertEqual(stopped.status_code, 200)
             self.assertTrue(stopped.json()["stop_requested"])
 
+            # 切回原会话等待进入终态
+            client.post(f"/api/sessions/{first_session_id}/select")
             state = self.wait_for_terminal(client, task_id)
             self.assertEqual(state["task"]["status"], "stopped")
 

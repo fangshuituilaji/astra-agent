@@ -229,6 +229,15 @@ button { cursor: pointer; }
   flex: none;
 }
 
+.ws-group-running-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--step-amber);
+  flex: none;
+  animation: pulse 1.2s infinite;
+}
+
 .ws-group-list { padding: 2px 0 0 6px; }
 .ws-group.collapsed .ws-group-list { display: none; }
 
@@ -251,6 +260,13 @@ button { cursor: pointer; }
   color: var(--sky-active-ink);
   font-weight: 600;
 }
+.session-item.is-running .session-title {
+  color: var(--ink);
+  font-weight: 560;
+}
+.session-item.active.is-running .session-title {
+  color: var(--sky-active-ink);
+}
 
 .session-item-icon {
   width: 14px;
@@ -262,6 +278,22 @@ button { cursor: pointer; }
 }
 .session-item.active .session-item-icon { color: var(--sky-active-ink); }
 .session-item-icon svg { width: 14px; height: 14px; }
+.session-running-spin {
+  width: 12px;
+  height: 12px;
+  border: 1.75px solid rgba(217, 119, 6, 0.22);
+  border-top-color: var(--step-amber);
+  border-radius: 50%;
+  animation: spin .85s linear infinite;
+}
+.session-action.delete:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.session-action.delete:disabled:hover {
+  background: transparent;
+  color: #747775;
+}
 
 .session-title {
   flex: 1;
@@ -2204,6 +2236,68 @@ kbd {
 }
 
 .subagents-list { display: flex; flex-direction: column; gap: 10px; }
+
+.running-sessions-list { display: flex; flex-direction: column; gap: 10px; }
+.running-session-card {
+  border: 1px solid #e1e9f6;
+  border-radius: 16px;
+  background: #f8fafd;
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  transition: border-color .15s ease, background .15s ease;
+}
+.running-session-card:hover { border-color: #c6d8f5; background: #f4f8ff; }
+.running-session-card.current { border-color: #b7d3fa; background: #f2f7ff; }
+.running-session-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.running-session-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.running-session-head .job-dot {
+  background: var(--step-amber);
+  animation: pulse 1.1s infinite;
+}
+.running-session-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.running-session-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--sky-active-ink);
+  background: var(--sky-active);
+  border-radius: 999px;
+  padding: 1px 8px;
+  flex: none;
+}
+.running-session-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.running-session-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
 
 .subagent-card {
   border: 1px solid #e1e9f6;

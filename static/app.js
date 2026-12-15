@@ -56,6 +56,10 @@
   const jobsCountBadge = $("jobsCountBadge");
   const refreshJobsBtn = $("refreshJobs");
   const jobsListEl = $("jobsList");
+  const runningSessionsSectionHead = $("runningSessionsSectionHead");
+  const runningSessionsCountBadge = $("runningSessionsCountBadge");
+  const runningSessionsEmptyHint = $("runningSessionsEmptyHint");
+  const runningSessionsListEl = $("runningSessionsList");
   const subagentsSectionHead = $("subagentsSectionHead");
   const subagentsCountBadge = $("subagentsCountBadge");
   const refreshSubagentsBtn = $("refreshSubagents");
@@ -190,6 +194,10 @@
   let subagentsPollTimer = null;
   let subagentsIdleTimer = null;
   let activeSubagentId = null;
+  let runningSessions = [];
+  let runningSessionsPollTimer = null;
+  let viewSwitchSeq = 0;
+  const sessionDrafts = new Map();
   let activeView = "chat";
   let sidebarCollapsed = false;
   let toastTimer = null;
@@ -490,8 +498,8 @@
     }
     if (ctxWarnBox) ctxWarnBox.hidden = m.pct < 85;
     if (ctxNewSessionBtn) {
-      ctxNewSessionBtn.disabled = running;
-      ctxNewSessionBtn.title = running ? "任务运行中，请先停止当前任务" : "保存当前对话并开启新会话";
+      ctxNewSessionBtn.disabled = false;
+      ctxNewSessionBtn.title = "保存当前对话并开启新会话";
     }
   }
 
@@ -710,6 +718,42 @@
     crumbTitleInput.style.width = `${Math.max(6, width + 2.4)}em`;
   }
 
+  function isSessionItemRunning(item) {
+    if (!item || !item.id) return false;
+    if (Boolean(item.running)) return true;
+    if (item.id === activeSessionId && running) return true;
+    return runningSessions.some((entry) => entry && entry.session_id === item.id);
+  }
+
+  function isSessionIdRunning(sessionId) {
+    if (!sessionId) return false;
+    if (sessionId === activeSessionId && running) return true;
+    if (runningSessions.some((entry) => entry && entry.session_id === sessionId)) return true;
+    return workspaceGroups.some((group) =>
+      (group.sessions || []).some((item) => item && item.id === sessionId && Boolean(item.running)),
+    );
+  }
+
+  function draftKeyForSession(sessionId) {
+    return sessionId || "__draft__";
+  }
+
+  function saveCurrentSessionDraft() {
+    if (!inputEl) return;
+    const key = draftKeyForSession(activeSessionId);
+    const value = inputEl.value;
+    if (value) sessionDrafts.set(key, value);
+    else sessionDrafts.delete(key);
+  }
+
+  function restoreSessionDraft(sessionId) {
+    if (!inputEl) return;
+    const key = draftKeyForSession(sessionId);
+    inputEl.value = sessionDrafts.get(key) || "";
+    autoSize();
+    renderContextRing();
+  }
+
   function renderSessionGroups(groups = workspaceGroups) {
     workspaceGroups = Array.isArray(groups) ? groups : [];
     if (!sessionGroupsEl) return;
@@ -726,8 +770,10 @@
     const currentWsKey = normalizeWorkspaceKey(workspaceInput.value);
     workspaceGroups.forEach((group) => {
       const groupKey = group.workspace_key || normalizeWorkspaceKey(group.workspace);
+      const groupSessions = group.sessions || [];
+      const groupHasRunning = groupSessions.some((item) => isSessionItemRunning(item));
       const groupEl = document.createElement("div");
-      groupEl.className = `ws-group${collapsedGroups.has(groupKey) ? " collapsed" : ""}`;
+      groupEl.className = `ws-group${collapsedGroups.has(groupKey) ? " collapsed" : ""}${groupHasRunning ? " has-running" : ""}`;
       groupEl.dataset.workspaceKey = groupKey;
       groupEl.dataset.workspace = group.workspace || "";
 
@@ -735,9 +781,9 @@
       head.type = "button";
       head.className = `ws-group-head${currentWsKey && groupKey === currentWsKey ? " current" : ""}`;
       head.title = group.workspace || group.label || "";
-      head.innerHTML = `<span class="ws-group-caret">${icon("chevronDown")}</span><span class="ws-group-icon">${icon("folder")}</span><span class="ws-group-name"></span><span class="ws-group-count"></span>`;
+      head.innerHTML = `<span class="ws-group-caret">${icon("chevronDown")}</span><span class="ws-group-icon">${icon("folder")}</span><span class="ws-group-name"></span>${groupHasRunning ? `<span class="ws-group-running-dot" title="该目录有会话正在运行"></span>` : ""}<span class="ws-group-count"></span>`;
       head.querySelector(".ws-group-name").textContent = group.label || group.workspace || "未指定目录";
-      head.querySelector(".ws-group-count").textContent = String((group.sessions || []).length);
+      head.querySelector(".ws-group-count").textContent = String(groupSessions.length);
       head.addEventListener("click", () => {
         if (collapsedGroups.has(groupKey)) collapsedGroups.delete(groupKey);
         else collapsedGroups.add(groupKey);
@@ -746,15 +792,20 @@
 
       const listEl = document.createElement("div");
       listEl.className = "ws-group-list";
-      (group.sessions || []).forEach((item) => {
+      groupSessions.forEach((item) => {
+        const isItemRunning = isSessionItemRunning(item);
         const row = document.createElement("div");
-        row.className = `session-item${item.id === activeSessionId ? " active" : ""}`;
+        row.className = `session-item${item.id === activeSessionId ? " active" : ""}${isItemRunning ? " is-running" : ""}`;
         row.dataset.sessionId = item.id;
-        row.title = item.title || "新会话";
+        row.title = isItemRunning ? `${item.title || "新会话"}（运行中）` : (item.title || "新会话");
 
         const itemIcon = document.createElement("span");
         itemIcon.className = "session-item-icon";
-        itemIcon.innerHTML = icon("chat");
+        if (isItemRunning) {
+          itemIcon.innerHTML = `<span class="session-running-spin" aria-hidden="true"></span>`;
+        } else {
+          itemIcon.innerHTML = icon("chat");
+        }
 
         const titleEl = document.createElement("span");
         titleEl.className = "session-title";
@@ -777,8 +828,9 @@
         const delBtn = document.createElement("button");
         delBtn.type = "button";
         delBtn.className = "session-action delete";
-        delBtn.title = "删除会话";
-        delBtn.setAttribute("aria-label", "删除会话");
+        delBtn.disabled = isItemRunning;
+        delBtn.title = isItemRunning ? "运行中，请先停止后再删除" : "删除会话";
+        delBtn.setAttribute("aria-label", isItemRunning ? "运行中不可删除" : "删除会话");
         delBtn.innerHTML = icon("trash");
         delBtn.addEventListener("click", (event) => {
           event.stopPropagation();
@@ -872,8 +924,8 @@
       const response = await fetch("/api/sessions");
       const payload = await readJson(response);
       if (!response.ok) return;
-      if (payload.active_session_id) {
-        activeSessionId = payload.active_session_id;
+      if (Array.isArray(payload.running_sessions)) {
+        renderRunningSessions(payload.running_sessions);
       }
       if (activeSessionId && Array.isArray(payload.sessions)) {
         const current = payload.sessions.find((item) => item.id === activeSessionId);
@@ -885,6 +937,116 @@
     } catch (_err) {
       // 忽略静默刷新失败
     }
+  }
+
+  function syncRunningSessionsPolling() {
+    const hasRunning = runningSessions.length > 0 || running;
+    if (hasRunning && !runningSessionsPollTimer) {
+      runningSessionsPollTimer = setInterval(refreshSessions, 1800);
+    } else if (!hasRunning && runningSessionsPollTimer) {
+      clearInterval(runningSessionsPollTimer);
+      runningSessionsPollTimer = null;
+    }
+  }
+
+  function renderRunningSessions(items) {
+    runningSessions = Array.isArray(items) ? items : [];
+    updateTasksBadge();
+    if (runningSessionsCountBadge) {
+      runningSessionsCountBadge.className = `gateway-badge${runningSessions.length ? " connected" : " direct"}`;
+      runningSessionsCountBadge.textContent = runningSessions.length
+        ? `运行中 ${runningSessions.length}`
+        : "共 0";
+    }
+    if (!runningSessionsListEl) {
+      syncRunningSessionsPolling();
+      return;
+    }
+    if (runningSessionsSectionHead) runningSessionsSectionHead.hidden = false;
+    if (!runningSessions.length) {
+      if (runningSessionsEmptyHint) runningSessionsEmptyHint.hidden = false;
+      runningSessionsListEl.hidden = true;
+      runningSessionsListEl.innerHTML = "";
+      syncRunningSessionsPolling();
+      return;
+    }
+    if (runningSessionsEmptyHint) runningSessionsEmptyHint.hidden = true;
+    runningSessionsListEl.hidden = false;
+    runningSessionsListEl.innerHTML = "";
+    runningSessions.forEach((item) => {
+      const card = document.createElement("div");
+      const isCurrent = item.session_id === activeSessionId;
+      card.className = `running-session-card${isCurrent ? " current" : ""}`;
+      card.dataset.sessionId = item.session_id;
+      card.dataset.taskId = item.task_id;
+
+      const main = document.createElement("div");
+      main.className = "running-session-main";
+
+      const head = document.createElement("div");
+      head.className = "running-session-head";
+      const dot = document.createElement("span");
+      dot.className = "job-dot";
+      const title = document.createElement("span");
+      title.className = "running-session-title";
+      title.textContent = item.title || "运行中会话";
+      title.title = item.prompt || item.title || "";
+      head.append(dot, title);
+      if (isCurrent) {
+        const badge = document.createElement("span");
+        badge.className = "running-session-badge";
+        badge.textContent = "当前视图";
+        head.appendChild(badge);
+      }
+
+      const meta = document.createElement("div");
+      meta.className = "running-session-meta";
+      const wsName = workspaceBasename(item.workspace || "");
+      const stLabel = JOB_STATUS_TEXT[item.status] || item.status || "运行中";
+      const toolsCount = Number(item.tool_count) || 0;
+      meta.textContent = `${wsName} · ${stLabel} · ${toolsCount} 次工具`;
+      meta.title = item.workspace || "";
+
+      main.append(head, meta);
+
+      const actions = document.createElement("div");
+      actions.className = "running-session-actions";
+      if (!isCurrent) {
+        const jumpBtn = document.createElement("button");
+        jumpBtn.type = "button";
+        jumpBtn.className = "job-btn";
+        jumpBtn.textContent = "切回查看";
+        jumpBtn.addEventListener("click", () => selectSession(item.session_id));
+        actions.appendChild(jumpBtn);
+      }
+      const stopSessionBtn = document.createElement("button");
+      stopSessionBtn.type = "button";
+      stopSessionBtn.className = "job-btn stop";
+      stopSessionBtn.textContent = "停止";
+      stopSessionBtn.addEventListener("click", async () => {
+        stopSessionBtn.disabled = true;
+        stopSessionBtn.textContent = "停止中…";
+        try {
+          const resp = await fetch(`/api/tasks/${encodeURIComponent(item.task_id)}/stop`, {
+            method: "POST",
+          });
+          if (!resp.ok) {
+            const errPayload = await readJson(resp);
+            throw new Error(errPayload.detail || `停止失败（HTTP ${resp.status}）`);
+          }
+          await refreshSessions();
+        } catch (err) {
+          stopSessionBtn.disabled = false;
+          stopSessionBtn.textContent = "停止";
+          addNotice("failed", err.message);
+        }
+      });
+      actions.appendChild(stopSessionBtn);
+
+      card.append(main, actions);
+      runningSessionsListEl.appendChild(card);
+    });
+    syncRunningSessionsPolling();
   }
 
   function applySessionTitleEvent(data) {
@@ -913,19 +1075,18 @@
 
   async function selectSession(sessionId) {
     if (!sessionId) return;
-    if (running) {
-      addNotice("info", "任务正在运行，请先停止当前任务后再切换会话。");
-      return;
-    }
     if (sessionId === activeSessionId) {
       setActiveView("chat");
       return;
     }
+    const seq = ++viewSwitchSeq;
+    saveCurrentSessionDraft();
     try {
       const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/select`, {
         method: "POST",
       });
       const state = await readJson(response);
+      if (seq !== viewSwitchSeq) return;
       if (!response.ok) {
         throw new Error(state.detail || `切换会话失败（HTTP ${response.status}）`);
       }
@@ -942,6 +1103,7 @@
       }
       setActiveView("chat");
       renderFromState(state);
+      restoreSessionDraft(sessionId);
       renderSubagents(Array.isArray(state.subagents) ? state.subagents : []);
       inputEl.focus();
     } catch (err) {
@@ -951,8 +1113,8 @@
 
   async function deleteSession(sessionId) {
     if (!sessionId) return;
-    if (running && sessionId === activeSessionId) {
-      addNotice("info", "当前会话有任务正在运行，请先停止后再删除。");
+    if (isSessionIdRunning(sessionId)) {
+      addNotice("info", "该会话有任务正在运行，请先停止后再删除。");
       return;
     }
     try {
@@ -963,6 +1125,7 @@
       if (!response.ok) {
         throw new Error(state.detail || `删除会话失败（HTTP ${response.status}）`);
       }
+      sessionDrafts.delete(sessionId);
       if (sessionId === activeSessionId) {
         closeEvents();
         taskId = null;
@@ -973,8 +1136,12 @@
         renderedSteerIds.clear();
         messagesEl.innerHTML = "";
         renderFromState(state);
+        restoreSessionDraft(null);
         renderSubagents(Array.isArray(state.subagents) ? state.subagents : []);
       } else {
+        if (Array.isArray(state.running_sessions)) {
+          renderRunningSessions(state.running_sessions);
+        }
         renderSessionGroups(state.workspace_groups || []);
       }
     } catch (err) {
@@ -1076,6 +1243,7 @@
     syncHeroMode();
     requestAnimationFrame(syncAllViewSwitchInks);
     if (activeView === "tasks") {
+      refreshSessions();
       refreshJobs();
       refreshSubagents();
     }
@@ -1223,18 +1391,34 @@
     target.textContent = text;
   }
 
-  function addAssistantMessage(text, timestamp) {
-    appendMessage("agent", (content) => {
+  function addAssistantMessage(text, timestamp, messageId = null) {
+    if (messageId) {
+      const existing = messagesEl.querySelector(`.message.agent[data-message-id="${CSS.escape(messageId)}"]`);
+      if (existing) {
+        const body = existing.querySelector(".text.markdown");
+        if (body) renderAssistantMarkdown(body, text);
+        return;
+      }
+    }
+    const wrapper = appendMessage("agent", (content) => {
       const body = document.createElement("div");
       renderAssistantMarkdown(body, text);
       content.appendChild(body);
     }, "MyAgent", timestamp);
+    if (messageId && wrapper) wrapper.dataset.messageId = messageId;
   }
 
   function startStreamingMessage(messageId, timestamp) {
     if (!messageId) return null;
     const existing = streamingMessages.get(messageId);
     if (existing) return existing;
+    const domExisting = messagesEl.querySelector(`.message.agent[data-message-id="${CSS.escape(messageId)}"]`);
+    if (domExisting) {
+      const body = domExisting.querySelector(".text.markdown");
+      const restored = { wrapper: domExisting, body, rawText: "", rafId: null };
+      streamingMessages.set(messageId, restored);
+      return restored;
+    }
     clearTyping();
     turnHasOutput = true;
     let bodyEl = null;
@@ -1280,7 +1464,16 @@
   function finishStreamingMessage(messageId, finalContent, timestamp) {
     const entry = messageId ? streamingMessages.get(messageId) : null;
     if (!entry) {
-      if (finalContent) addAssistantMessage(finalContent, timestamp);
+      const domExisting = messageId
+        ? messagesEl.querySelector(`.message.agent[data-message-id="${CSS.escape(messageId)}"]`)
+        : null;
+      if (domExisting) {
+        const body = domExisting.querySelector(".text.markdown");
+        if (body && finalContent) renderAssistantMarkdown(body, finalContent);
+        domExisting.classList.remove("streaming");
+        return;
+      }
+      if (finalContent) addAssistantMessage(finalContent, timestamp, messageId);
       return;
     }
     if (entry.rafId !== null) {
@@ -1860,13 +2053,15 @@
       }
       case "tool.started": {
         clearTyping();
+        const key = toolKey(data.tool_call_id, event.task_id);
+        const alreadyStarted = toolCards.has(key);
         addToolCard({
           tool_call_id: data.tool_call_id,
           name: data.name,
           arguments: data.arguments,
           status: "running",
         }, event.task_id);
-        incrementToolCount();
+        if (!alreadyStarted) incrementToolCount();
         break;
       }
       case "tool.finished": {
@@ -2310,6 +2505,9 @@
     } else {
       renderContextRing();
     }
+    if (Array.isArray(state.running_sessions)) {
+      renderRunningSessions(state.running_sessions);
+    }
     if (Array.isArray(state.jobs)) {
       renderBackgroundJobs(state.jobs);
     }
@@ -2349,8 +2547,13 @@
     const transcript = session.transcript || [];
     const hasContent = Boolean(session.has_content || transcript.length);
     activeSessionId = hasContent ? (session.id || null) : null;
+    if (Array.isArray(state.running_sessions)) {
+      renderRunningSessions(state.running_sessions);
+    }
     if (Array.isArray(state.workspace_groups)) {
       renderSessionGroups(state.workspace_groups);
+    } else {
+      renderSessionGroups();
     }
 
     if (!task) {
@@ -2363,6 +2566,7 @@
       updateToolCount(messagesEl.querySelectorAll(".tool").length);
       setStatus("idle");
       setRunning(false);
+      syncRunningSessionsPolling();
       startedAt = null;
       finishedAt = null;
       stopTimer(null);
@@ -2392,6 +2596,7 @@
       taskId = task.task_id;
       setStatus(task.status);
       setRunning(true);
+      syncRunningSessionsPolling();
       startTimer(task.started_at || task.created_at);
       showTyping();
       connectEvents(task.task_id);
@@ -2404,6 +2609,7 @@
     taskId = task.task_id;
     setStatus(task.status);
     setRunning(false);
+    syncRunningSessionsPolling();
     startedAt = Date.parse(task.started_at || task.created_at) || Date.now();
     stopTimer(task.finished_at || task.started_at || task.created_at);
     scrollBottom(true);
@@ -2621,8 +2827,9 @@
   function updateTasksBadge(bump = false) {
     const runningJobs = backgroundJobs.filter((j) => j.status === "running").length;
     const runningSubs = subagents.filter((s) => s.status === "running" || s.status === "pending").length;
-    const runningTotal = runningJobs + runningSubs;
-    const totalCount = backgroundJobs.length + subagents.length;
+    const runningSessionsCount = runningSessions.length;
+    const runningTotal = runningJobs + runningSubs + runningSessionsCount;
+    const totalCount = backgroundJobs.length + subagents.length + runningSessionsCount;
     const badgeCount = runningTotal || totalCount;
     if (viewTabTasksCount) {
       viewTabTasksCount.hidden = !badgeCount;
@@ -2846,8 +3053,12 @@
   }
 
   async function refreshSubagents() {
+    if (!activeSessionId) {
+      renderSubagents([]);
+      return;
+    }
     try {
-      const response = await fetch("/api/subagents");
+      const response = await fetch(`/api/subagents?session_id=${encodeURIComponent(activeSessionId)}`);
       const payload = await readJson(response);
       if (!response.ok) return;
       renderSubagents(payload.subagents || []);
@@ -2988,7 +3199,8 @@
   async function loadSubagentDetail(subagentId) {
     if (!subagentId || !subagentModalBody) return;
     try {
-      const response = await fetch(`/api/subagents/${encodeURIComponent(subagentId)}`);
+      const query = activeSessionId ? `?session_id=${encodeURIComponent(activeSessionId)}` : "";
+      const response = await fetch(`/api/subagents/${encodeURIComponent(subagentId)}${query}`);
       const payload = await readJson(response);
       if (!response.ok) {
         throw new Error(payload.detail || `读取子 Agent 进展失败（HTTP ${response.status}）`);
@@ -3241,6 +3453,8 @@
           prompt,
           workspace,
           attachments: readyAttachments.map((att) => att.id),
+          session_id: activeSessionId || null,
+          new_session: !activeSessionId,
         }),
       });
       const payload = await readJson(response);
@@ -3253,12 +3467,14 @@
         ? payload.attachments
         : readyAttachments;
       addUserMessage(prompt, null, sentAttachments);
+      sessionDrafts.delete(draftKeyForSession(activeSessionId));
       inputEl.value = "";
       clearPendingAttachments();
       autoSize();
       taskId = payload.task_id;
       if (payload.session && payload.session.id) {
         activeSessionId = payload.session.id;
+        sessionDrafts.delete(draftKeyForSession(activeSessionId));
         setCrumb(payload.session.title || truncate(prompt || "查看图片", 28), true);
       } else {
         setCrumb(truncate(prompt || "查看图片", 28), true);
@@ -3270,6 +3486,7 @@
       clearStreamingMessages();
       setStatus(payload.status === "pending" ? "pending" : "running");
       setRunning(true);
+      syncRunningSessionsPolling();
       startTimer(null);
       showTyping();
       refreshSessions();
@@ -3300,13 +3517,12 @@
   }
 
   async function newSession() {
-    if (running) {
-      addNotice("info", "任务正在运行，请先停止当前任务。");
-      return;
-    }
+    const seq = ++viewSwitchSeq;
+    saveCurrentSessionDraft();
     try {
       const response = await fetch("/api/session/new", { method: "POST" });
       const payload = await readJson(response);
+      if (seq !== viewSwitchSeq) return;
       if (!response.ok) {
         throw new Error(payload.detail || `请求失败（HTTP ${response.status}）`);
       }
@@ -3328,9 +3544,14 @@
       setCrumb("新任务", false);
       messagesEl.innerHTML = "";
       closeSubagentModal();
+      if (Array.isArray(payload.running_sessions)) {
+        renderRunningSessions(payload.running_sessions);
+      }
+      syncRunningSessionsPolling();
       renderSubagents(Array.isArray(payload.subagents) ? payload.subagents : []);
       setActiveView("chat");
       showIntro();
+      restoreSessionDraft(null);
       if (payload.context_usage) {
         applyContextUsage(payload.context_usage);
       } else {
