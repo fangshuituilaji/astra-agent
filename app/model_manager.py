@@ -49,6 +49,33 @@ class ModelSelection:
             "summary_model": self.summary_model,
         }
 
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any] | None) -> "ModelSelection | None":
+        if not isinstance(payload, dict):
+            return None
+        main_source = str(payload.get("main_source") or "").strip() or None
+        main_model = str(payload.get("main_model") or "").strip() or None
+        reasoning_effort = str(payload.get("reasoning_effort") or "").strip().lower() or None
+        summary_mode = str(payload.get("summary_mode") or "follow").strip().lower()
+        if summary_mode not in ("follow", "custom"):
+            summary_mode = "follow"
+        summary_source = str(payload.get("summary_source") or "").strip() or None
+        summary_model = str(payload.get("summary_model") or "").strip() or None
+        if summary_mode != "custom" or not summary_model:
+            summary_mode = "follow"
+            summary_source = None
+            summary_model = None
+        if not main_model and summary_mode == "follow":
+            return None
+        return cls(
+            main_source=main_source,
+            main_model=main_model,
+            reasoning_effort=reasoning_effort,
+            summary_mode=summary_mode,
+            summary_source=summary_source,
+            summary_model=summary_model,
+        )
+
 
 class ModelManager:
     """统一管理 Magpie 模型目录、.env 直连回退及主模型/思考强度/摘要模型热切换。"""
@@ -260,8 +287,20 @@ class ModelManager:
         self.selection = self._resolve_selection(base)
         return self.catalog
 
-    def update_selection(
+    def resolve_session_selection(
+        self, raw: dict[str, Any] | ModelSelection | None
+    ) -> ModelSelection:
+        """按会话持久化配置解析有效模型选择；未指定时回退全局默认选择。"""
+        if raw is None:
+            return self.selection
+        parsed = raw if isinstance(raw, ModelSelection) else ModelSelection.from_dict(raw)
+        if parsed is None:
+            return self.selection
+        return self._resolve_selection(parsed)
+
+    def compute_updated_selection(
         self,
+        base: ModelSelection,
         *,
         main_model: str | None = None,
         main_source: str | None = None,
@@ -269,17 +308,16 @@ class ModelManager:
         summary_mode: str | None = None,
         summary_model: str | None = None,
         summary_source: str | None = None,
+        persist_default: bool = True,
     ) -> ModelSelection:
-        """校验并更新主对话模型、思考强度（effort）与思考摘要模型，并持久化到 config.json。"""
+        """基于给定配置校验并计算新的模型选择，可选同步更新全局默认偏好。"""
         next_main_info: ModelInfo | None
         if main_model is not None:
             next_main_info = self._find_model(main_model, main_source)
             if next_main_info is None:
                 raise ValueError(f"模型不可用或未注册：{main_model}")
         else:
-            next_main_info = self._find_model(
-                self.selection.main_model, self.selection.main_source
-            )
+            next_main_info = self._find_model(base.main_model, base.main_source)
             if next_main_info is None:
                 next_main_info = self._pick_default_main()
             if next_main_info is None:
@@ -305,13 +343,21 @@ class ModelManager:
                 self._model_efforts[
                     _model_key(next_main_info.source, next_main_info.id)
                 ] = next_effort
+        elif (
+            base.main_model == next_main_info.id
+            and (not base.main_source or base.main_source == next_main_info.source)
+            and base.reasoning_effort
+        ):
+            next_effort = self.effective_effort_for(
+                next_main_info, explicit=base.reasoning_effort
+            )
         else:
             next_effort = self.effective_effort_for(next_main_info)
 
-        next_summary_mode = self.selection.summary_mode
+        next_summary_mode = base.summary_mode
         next_summary_info = (
-            self._find_model(self.selection.summary_model, self.selection.summary_source)
-            if self.selection.summary_mode == "custom"
+            self._find_model(base.summary_model, base.summary_source)
+            if base.summary_mode == "custom"
             else None
         )
 
@@ -341,12 +387,35 @@ class ModelManager:
             summary_source=next_summary_info.source if next_summary_info else None,
             summary_model=next_summary_info.id if next_summary_info else None,
         )
-        self.selection = updated
-        self._saved_selection = updated
-        persisted = updated.to_dict()
-        persisted["model_efforts"] = dict(self._model_efforts)
-        update_user_config({"model_selection": persisted}, self.config_file)
+        if persist_default:
+            self.selection = updated
+            self._saved_selection = updated
+            persisted = updated.to_dict()
+            persisted["model_efforts"] = dict(self._model_efforts)
+            update_user_config({"model_selection": persisted}, self.config_file)
         return updated
+
+    def update_selection(
+        self,
+        *,
+        main_model: str | None = None,
+        main_source: str | None = None,
+        reasoning_effort: str | None = None,
+        summary_mode: str | None = None,
+        summary_model: str | None = None,
+        summary_source: str | None = None,
+    ) -> ModelSelection:
+        """校验并更新主对话模型、思考强度（effort）与思考摘要模型，并持久化到 config.json。"""
+        return self.compute_updated_selection(
+            self.selection,
+            main_model=main_model,
+            main_source=main_source,
+            reasoning_effort=reasoning_effort,
+            summary_mode=summary_mode,
+            summary_model=summary_model,
+            summary_source=summary_source,
+            persist_default=True,
+        )
 
     @property
     def is_ready(self) -> bool:
@@ -530,18 +599,17 @@ class ModelManager:
         }
         return client, meta
 
-    def build_client(self) -> OpenAICompatClient:
-        """按当前激活的主模型、思考强度与摘要模型构造并复用客户端连接池。"""
-        main_endpoint = self._endpoint_for(
-            self.selection.main_source, self.selection.main_model
-        )
+    def build_client(self, selection: ModelSelection | None = None) -> OpenAICompatClient:
+        """按指定（或当前激活）的主模型、思考强度与摘要模型构造并复用客户端连接池。"""
+        sel = selection or self.selection
+        main_endpoint = self._endpoint_for(sel.main_source, sel.main_model)
         if main_endpoint is None:
             raise ModelError(self.config_error or "模型未配置，无法执行任务。")
 
         summary_endpoint = main_endpoint
-        if self.selection.summary_mode == "custom" and self.selection.summary_model:
+        if sel.summary_mode == "custom" and sel.summary_model:
             resolved_summary = self._endpoint_for(
-                self.selection.summary_source, self.selection.summary_model
+                sel.summary_source, sel.summary_model
             )
             if resolved_summary is not None:
                 summary_endpoint = resolved_summary
@@ -553,7 +621,7 @@ class ModelManager:
         cache_key = (
             main_endpoint,
             summary_endpoint,
-            self.selection.reasoning_effort,
+            sel.reasoning_effort,
             loop_id,
         )
         cached = self._client_cache.get(cache_key)
@@ -567,7 +635,7 @@ class ModelManager:
         client = OpenAICompatClient(
             main_endpoint=main_endpoint,
             summary_endpoint=summary_endpoint,
-            reasoning_effort=self.selection.reasoning_effort,
+            reasoning_effort=sel.reasoning_effort,
         )
         self._client_cache[cache_key] = client
         return client
@@ -579,68 +647,81 @@ class ModelManager:
         for client in clients:
             await client.aclose()
 
-    def active_model_label(self) -> str:
-        return self.selection.main_model or self.settings.model_label
+    def active_model_label(self, selection: ModelSelection | None = None) -> str:
+        sel = selection or self.selection
+        return sel.main_model or self.settings.model_label
 
-    def active_model_display(self) -> str:
-        info = self._find_model(self.selection.main_model, self.selection.main_source)
+    def active_model_display(self, selection: ModelSelection | None = None) -> str:
+        sel = selection or self.selection
+        info = self._find_model(sel.main_model, sel.main_source)
         if info is not None:
             return info.label
-        return self.active_model_label()
+        return self.active_model_label(sel)
 
-    def active_summary_model_id(self) -> str | None:
-        if self.selection.summary_mode == "custom" and self.selection.summary_model:
-            return self.selection.summary_model
-        return self.selection.main_model
+    def active_summary_model_id(
+        self, selection: ModelSelection | None = None
+    ) -> str | None:
+        sel = selection or self.selection
+        if sel.summary_mode == "custom" and sel.summary_model:
+            return sel.summary_model
+        return sel.main_model
 
-    def active_summary_display(self) -> str:
-        if self.selection.summary_mode == "custom" and self.selection.summary_model:
-            info = self._find_model(
-                self.selection.summary_model, self.selection.summary_source
-            )
-            return info.label if info is not None else self.selection.summary_model
-        if self.selection.main_model:
-            return f"跟随主模型（{self.active_model_display()}）"
+    def active_summary_display(self, selection: ModelSelection | None = None) -> str:
+        sel = selection or self.selection
+        if sel.summary_mode == "custom" and sel.summary_model:
+            info = self._find_model(sel.summary_model, sel.summary_source)
+            return info.label if info is not None else sel.summary_model
+        if sel.main_model:
+            return f"跟随主模型（{self.active_model_display(sel)}）"
         return "跟随主模型"
 
-    def active_context_window(self) -> tuple[int, str]:
-        """返回当前激活主模型的上下文窗口上限及解析来源。"""
-        info = self._find_model(self.selection.main_model, self.selection.main_source)
+    def active_context_window(
+        self, selection: ModelSelection | None = None
+    ) -> tuple[int, str]:
+        """返回指定（或当前激活）主模型的上下文窗口上限及解析来源。"""
+        sel = selection or self.selection
+        info = self._find_model(sel.main_model, sel.main_source)
         if info is not None:
             return info.context_window, info.context_window_source
         if self.settings.model:
             return resolve_context_window(self.settings.model)
         return DEFAULT_CONTEXT_WINDOW, "default"
 
-    def models_payload(self) -> dict[str, Any]:
+    def models_payload(self, selection: ModelSelection | None = None) -> dict[str, Any]:
+        sel = selection or self.selection
         available = self.available_models()
-        active_info = self._find_model(
-            self.selection.main_model, self.selection.main_source
-        )
-        context_window, context_window_source = self.active_context_window()
+        active_info = self._find_model(sel.main_model, sel.main_source)
+        context_window, context_window_source = self.active_context_window(sel)
         models_list: list[dict[str, Any]] = []
         model_efforts: dict[str, str] = {}
         for item in available:
             eff = self.effective_effort_for(item)
+            if (
+                active_info is not None
+                and item.id == active_info.id
+                and item.source == active_info.source
+                and sel.reasoning_effort
+            ):
+                eff = sel.reasoning_effort
             entry = item.to_dict()
             entry["active_effort"] = eff
             models_list.append(entry)
             if eff is not None:
                 model_efforts[_model_key(item.source, item.id)] = eff
         return {
-            "model": self.active_model_label(),
-            "model_display": self.active_model_display(),
-            "model_source": self.selection.main_source,
+            "model": self.active_model_label(sel),
+            "model_display": self.active_model_display(sel),
+            "model_source": sel.main_source,
             "context_window": context_window,
             "context_window_source": context_window_source,
-            "reasoning_effort": self.selection.reasoning_effort,
+            "reasoning_effort": sel.reasoning_effort,
             "reasoning_levels": (
                 list(active_info.reasoning_levels) if active_info is not None else []
             ),
             "model_efforts": model_efforts,
-            "summary_model": self.active_summary_model_id() or "未配置",
-            "summary_model_display": self.active_summary_display(),
-            "summary_follows_main": self.selection.summary_mode != "custom",
+            "summary_model": self.active_summary_model_id(sel) or "未配置",
+            "summary_model_display": self.active_summary_display(sel),
+            "summary_follows_main": sel.summary_mode != "custom",
             "config_error": self.config_error,
             "magpie": {
                 "enabled": self.settings.magpie_enabled,
@@ -650,6 +731,6 @@ class ModelManager:
                 "model_count": len(self.catalog.models),
                 "error": self.catalog.error if self.settings.magpie_enabled else None,
             },
-            "selection": self.selection.to_dict(),
+            "selection": sel.to_dict(),
             "models": models_list,
         }

@@ -405,6 +405,155 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
         finally:
             gateway.stop()
 
+    def test_sessions_keep_independent_models_efforts_and_summary_across_switches_and_restart(self):
+        gateway = _RecordedGatewayServer()
+        addr, _ = gateway.start()
+        try:
+            gateway_file = self.root / "gateway.json"
+            gateway_file.write_text(
+                json.dumps({"addr": addr, "version": "0.1.6109"}),
+                encoding="utf-8",
+            )
+            magpie_settings = load_settings(
+                {
+                    "MAGPIE_ENABLED": "true",
+                    "MAGPIE_GATEWAY_FILE": str(gateway_file),
+                }
+            )
+            app = create_app(
+                settings=magpie_settings,
+                sessions_dir=self.sessions_dir,
+                config_file=self.config_file,
+            )
+            with TestClient(app) as client:
+                # 1) 会话 A 选用 deepseek/deepseek-flash（effort=none，summary=follow）
+                p_a = client.patch(
+                    "/api/models/selection",
+                    json={
+                        "main_source": "magpie",
+                        "main_model": "deepseek/deepseek-flash",
+                        "reasoning_effort": "none",
+                        "summary_mode": "follow",
+                    },
+                )
+                self.assertEqual(p_a.status_code, 200)
+                t_a1 = client.post(
+                    "/api/tasks",
+                    json={"prompt": "会话A首轮", "workspace": str(self.ws_a)},
+                )
+                self.assertEqual(t_a1.status_code, 202)
+                sess_a = t_a1.json()["session"]["id"]
+                self.wait_session_idle(client, sess_a)
+
+                # 2) 新建会话 B，改为 kimi/k3.1-pro（effort=high，summary=auto/step-5）
+                client.post("/api/session/new")
+                p_b = client.patch(
+                    "/api/models/selection",
+                    json={
+                        "main_source": "magpie",
+                        "main_model": "kimi/k3.1-pro",
+                        "reasoning_effort": "high",
+                        "summary_mode": "custom",
+                        "summary_source": "magpie",
+                        "summary_model": "auto/step-5",
+                    },
+                )
+                self.assertEqual(p_b.status_code, 200)
+                t_b1 = client.post(
+                    "/api/tasks",
+                    json={"prompt": "会话B首轮", "workspace": str(self.ws_b)},
+                )
+                self.assertEqual(t_b1.status_code, 202)
+                sess_b = t_b1.json()["session"]["id"]
+                self.wait_session_idle(client, sess_b)
+
+                # 3) 切回会话 A，确认状态与网关实际请求仍使用 deepseek/deepseek-flash + none
+                sel_a = client.post(f"/api/sessions/{sess_a}/select")
+                self.assertEqual(sel_a.status_code, 200)
+                self.assertEqual(sel_a.json()["model"], "deepseek/deepseek-flash")
+                self.assertEqual(sel_a.json()["reasoning_effort"], "none")
+                self.assertTrue(sel_a.json()["summary_follows_main"])
+
+                req_count_before = len(gateway.requests)
+                t_a2 = client.post(
+                    "/api/tasks",
+                    json={
+                        "prompt": "会话A追问",
+                        "workspace": str(self.ws_a),
+                        "session_id": sess_a,
+                    },
+                )
+                self.assertEqual(t_a2.status_code, 202)
+                self.wait_session_idle(client, sess_a)
+                new_stream_reqs = [
+                    r for r in gateway.requests[req_count_before:] if r.get("stream")
+                ]
+                self.assertTrue(new_stream_reqs)
+                self.assertEqual(new_stream_reqs[-1]["model"], "deepseek/deepseek-flash")
+                self.assertEqual(new_stream_reqs[-1]["reasoning_effort"], "none")
+
+                # 4) 按 session_id 修改 B 为 auto/step-5 + xhigh，确认不污染 A
+                patch_b = client.patch(
+                    "/api/models/selection",
+                    json={
+                        "session_id": sess_b,
+                        "main_source": "magpie",
+                        "main_model": "auto/step-5",
+                        "reasoning_effort": "xhigh",
+                    },
+                )
+                self.assertEqual(patch_b.status_code, 200)
+                self.assertEqual(patch_b.json()["model"], "auto/step-5")
+
+                models_a = client.get(f"/api/models?session_id={sess_a}").json()
+                models_b = client.get(f"/api/models?session_id={sess_b}").json()
+                self.assertEqual(models_a["model"], "deepseek/deepseek-flash")
+                self.assertEqual(models_a["reasoning_effort"], "none")
+                self.assertEqual(models_b["model"], "auto/step-5")
+                self.assertEqual(models_b["reasoning_effort"], "xhigh")
+
+                # 切回 B 发追问，确认网关收到 auto/step-5 + xhigh
+                sel_b = client.post(f"/api/sessions/{sess_b}/select")
+                self.assertEqual(sel_b.status_code, 200)
+                self.assertEqual(sel_b.json()["model"], "auto/step-5")
+                req_count_b = len(gateway.requests)
+                t_b2 = client.post(
+                    "/api/tasks",
+                    json={
+                        "prompt": "会话B追问",
+                        "workspace": str(self.ws_b),
+                        "session_id": sess_b,
+                    },
+                )
+                self.assertEqual(t_b2.status_code, 202)
+                self.wait_session_idle(client, sess_b)
+                b_stream_reqs = [
+                    r for r in gateway.requests[req_count_b:] if r.get("stream")
+                ]
+                self.assertTrue(b_stream_reqs)
+                self.assertEqual(b_stream_reqs[-1]["model"], "auto/step-5")
+                self.assertEqual(b_stream_reqs[-1]["reasoning_effort"], "xhigh")
+
+            # 5) 模拟重启软件，确认 A 与 B 各自的独立模型配置与摘要模型完整恢复
+            app_restarted = create_app(
+                settings=magpie_settings,
+                sessions_dir=self.sessions_dir,
+                config_file=self.config_file,
+            )
+            with TestClient(app_restarted) as client:
+                state_a = client.post(f"/api/sessions/{sess_a}/select").json()
+                self.assertEqual(state_a["model"], "deepseek/deepseek-flash")
+                self.assertEqual(state_a["reasoning_effort"], "none")
+                self.assertTrue(state_a["summary_follows_main"])
+
+                state_b = client.post(f"/api/sessions/{sess_b}/select").json()
+                self.assertEqual(state_b["model"], "auto/step-5")
+                self.assertEqual(state_b["reasoning_effort"], "xhigh")
+                self.assertFalse(state_b["summary_follows_main"])
+                self.assertEqual(state_b["summary_model"], "auto/step-5")
+        finally:
+            gateway.stop()
+
 
 class ConcurrentTaskManagerUnitTests(unittest.IsolatedAsyncioTestCase):
     async def test_concurrent_limit_and_lifespan_stop_all(self):

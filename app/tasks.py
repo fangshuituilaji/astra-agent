@@ -48,6 +48,7 @@ class Session:
     workspace: str = ""
     system_prompt: str | None = None
     system_prompt_workspace: str = ""
+    model_selection: dict[str, Any] | None = None
     messages: list[dict[str, Any]] = field(default_factory=list)
     transcript: list[dict[str, Any]] = field(default_factory=list)
     subagents: list[dict[str, Any]] = field(default_factory=list)
@@ -97,6 +98,8 @@ class Session:
         if self.system_prompt:
             payload["system_prompt"] = self.system_prompt
             payload["system_prompt_workspace"] = self.system_prompt_workspace
+        if self.model_selection:
+            payload["model_selection"] = copy.deepcopy(self.model_selection)
         if self.last_usage:
             payload["last_usage"] = copy.deepcopy(self.last_usage)
         return payload
@@ -127,6 +130,12 @@ class Session:
             if isinstance(raw_last_usage, dict)
             else None
         )
+        raw_model_selection = data.get("model_selection")
+        model_selection = (
+            copy.deepcopy(raw_model_selection)
+            if isinstance(raw_model_selection, dict)
+            else None
+        )
         return cls(
             id=str(data.get("id") or uuid4().hex),
             title=title,
@@ -134,6 +143,7 @@ class Session:
             workspace=str(data.get("workspace") or ""),
             system_prompt=system_prompt,
             system_prompt_workspace=system_prompt_workspace,
+            model_selection=model_selection,
             messages=copy.deepcopy(list(data.get("messages") or [])),
             transcript=transcript,
             subagents=subagents,
@@ -150,6 +160,7 @@ class Session:
         self.workspace = ""
         self.system_prompt = None
         self.system_prompt_workspace = ""
+        self.model_selection = None
         self.messages.clear()
         self.transcript.clear()
         self.subagents.clear()
@@ -665,6 +676,52 @@ class TaskManager:
             overflow = len(self._tasks_by_id) - MAX_RETAINED_TASKS
             for tid in removable[:overflow]:
                 self._tasks_by_id.pop(tid, None)
+
+    def peek_target_session(
+        self,
+        *,
+        session_id: str | None = None,
+        create_new_session: bool = False,
+    ) -> Session | None:
+        """只读定位任务将关联的已有会话；若需新开草稿则返回 None。"""
+        if session_id:
+            found = self.get_session_by_id(session_id)
+            if found is None:
+                raise SessionNotFoundError(f"会话不存在：{session_id}")
+            return found
+        if create_new_session:
+            if not self.session.has_content and not self.is_session_running(self.session.id):
+                return self.session
+            return None
+        return self.session
+
+    def set_session_model_selection(
+        self,
+        session_id: str | None,
+        selection: dict[str, Any],
+    ) -> Session:
+        """将模型配置绑定到指定会话（或当前激活草稿/会话），存在内容时立即持久化。"""
+        cleaned_selection = copy.deepcopy(selection)
+        if not session_id or session_id == self.session.id:
+            self.session.model_selection = cleaned_selection
+            if self.session.has_content:
+                self.session.save()
+            return self.session
+        live = self._live_sessions.get(session_id)
+        if live is not None:
+            live.model_selection = cleaned_selection
+            if live.has_content:
+                live.save()
+            return live
+        record = self._load_stored_record(session_id)
+        if record is None:
+            raise SessionNotFoundError(f"会话不存在：{session_id}")
+        loaded = Session.from_dict(record)
+        loaded._on_change = self.persist_session
+        loaded.model_selection = cleaned_selection
+        if loaded.has_content:
+            loaded.save()
+        return loaded
 
     def _resolve_target_session(
         self,

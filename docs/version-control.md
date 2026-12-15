@@ -1,6 +1,6 @@
 # MyAgent 版本控制文档
 
-> 当前最新发布版本：`v0.6.0`（与 `app/__init__.py` 中的 `__version__` 保持一致）
+> 当前最新发布版本：`v0.6.1`（与 `app/__init__.py` 中的 `__version__` 保持一致）
 
 ## 1. 版本号与文档联动规则
 
@@ -18,6 +18,7 @@
 
 | 版本 | 日期 | 状态 | 核心主题 |
 |---|---|---|---|
+| `v0.6.1` | 2026-12-15 | 已发布 | 修复不同会话共用同一模型的缺陷，实现会话级独立模型配置（`Session.model_selection` 独立持久化主模型/思考强度/摘要模型，按 `session_id` 隔离切换、并发路由与上下文窗口重算，切回历史会话或重启自动恢复各自模型配置） |
 | `v0.6.0` | 2026-12-15 | 已发布 | 多会话并发运行与独立状态管理（后端按会话隔离运行任务与启动期模型快照、支持运行中自由新建/切换会话与 SSE 续播、侧栏实时运行旋转指示及「任务」视图运行中会话总览、兼容多标签 `session_id` 隔离） |
 | `v0.5.4` | 2026-12-14 | 已发布 | 会话栏实时上下文窗口环形微表与构成明细面板（按 Magpie 元数据与模型族推断窗口上限、真实 `usage` 校准与流式/输入草稿实时估算、`last_usage` 会话持久化、`context.usage` SSE 推送及临界「新开会话」快捷重置） |
 | `v0.5.3` | 2026-12-13 | 已发布 | 加固 Prompt 缓存亲和与前缀稳定性（请求体透传标准 `user` 与 `x-prompt-cache-key`、会话级冻结 `system_prompt` 与有序模型目录防前缀漂移、兼容顶层 `usage.cached_tokens`、`ModelManager` Keep-Alive 客户端连接池复用与优雅关闭） |
@@ -33,6 +34,14 @@
 | `v0.2.1` | 2026-12-12 | 已发布 | 修复桌面端命令工具弹出黑框窗口与 AI 输出文本无法选择复制的问题 |
 | `v0.2.0` | 2026-12-12 | 已发布 | Markdown 安全渲染、静态资源防缓存、多目录持久化会话、自动/手动标题、`.myagent` 统一与 Windows 安装包 |
 | `v0.1.0` | 2026-12-10 | 已发布 | 本地工作台闭环、思考流式分段摘要与原生桌面启动器 |
+
+---
+
+### v0.6.1（2026-12-15 · 已发布）
+
+修复多会话模式下不同会话共用同一全局模型配置的缺陷，实现会话级独立模型记忆与路由：
+- 会话独立模型持久化与隔离路由（`app/tasks.py`、`app/model_manager.py`、`app/schemas.py`、`app/main.py`）：`Session` 新增 `model_selection` 字段随会话 JSON 独立落盘；`ModelManager` 新增 `resolve_session_selection`、`compute_updated_selection` 并支持按指定 `ModelSelection` 构造客户端与计算上下文窗口及面板数据；`GET /api/models` 与 `PATCH /api/models/selection` 支持 `session_id` 作用域（仅锁定目标运行中会话，修改时写入目标会话并同步更新新会话默认偏好），`POST /api/tasks`、`GET /api/state`、`POST /api/sessions/{id}/select` 与 `POST /api/session/new` 均按目标会话独立生效并路由模型请求。
+- 前端模型选择器按会话实时同步（`static/app.js`）：`selectSession()`、`newSession()` 与 `deleteSession()` 收到服务端状态后自动调用 `applyModelState` 刷新主模型、思考强度、摘要模型与上下文环形微表；`saveModelSelection()` 与 `refreshModels()` 携带 `session_id` 操作当前会话，彻底隔离多会话并发与切换时的模型状态。
 
 ---
 

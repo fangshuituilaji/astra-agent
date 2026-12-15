@@ -1102,6 +1102,9 @@
         applyWorkspaceValue(state.session.workspace);
       }
       setActiveView("chat");
+      if (Array.isArray(state.models)) {
+        applyModelState(state);
+      }
       renderFromState(state);
       restoreSessionDraft(sessionId);
       renderSubagents(Array.isArray(state.subagents) ? state.subagents : []);
@@ -1135,6 +1138,9 @@
         thinkingCards.clear();
         renderedSteerIds.clear();
         messagesEl.innerHTML = "";
+        if (Array.isArray(state.models)) {
+          applyModelState(state);
+        }
         renderFromState(state);
         restoreSessionDraft(null);
         renderSubagents(Array.isArray(state.subagents) ? state.subagents : []);
@@ -2441,7 +2447,8 @@
     refreshingModels = true;
     syncModelControlsDisabled();
     try {
-      const response = await fetch("/api/models?refresh=1");
+      const qs = activeSessionId ? `&session_id=${encodeURIComponent(activeSessionId)}` : "";
+      const response = await fetch(`/api/models?refresh=1${qs}`);
       const payload = await readJson(response);
       if (!response.ok) {
         throw new Error(payload.detail || `刷新模型列表失败（HTTP ${response.status}）`);
@@ -2468,7 +2475,10 @@
       const response = await fetch("/api/models/selection", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(patch),
+        body: JSON.stringify({
+          ...patch,
+          session_id: activeSessionId || null,
+        }),
       });
       const payload = await readJson(response);
       if (!response.ok) {
@@ -3537,6 +3547,9 @@
       updateToolCount(0);
       setStatus("idle");
       setRunning(false);
+      if (Array.isArray(payload.models)) {
+        applyModelState(payload);
+      }
       startedAt = null;
       finishedAt = null;
       stopTimer(null);

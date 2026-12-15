@@ -112,12 +112,21 @@ class SessionRenameRequest(BaseModel):
 
 
 class ModelSelectionRequest(BaseModel):
+    session_id: str | None = Field(default=None, max_length=64)
     main_model: str | None = Field(default=None, max_length=200)
     main_source: Literal["magpie", "direct"] | None = None
     reasoning_effort: str | None = Field(default=None, max_length=32)
     summary_mode: Literal["follow", "custom"] | None = None
     summary_model: str | None = Field(default=None, max_length=200)
     summary_source: Literal["magpie", "direct"] | None = None
+
+    @field_validator("session_id")
+    @classmethod
+    def normalize_optional_session_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
 
     @field_validator("main_model", "summary_model")
     @classmethod

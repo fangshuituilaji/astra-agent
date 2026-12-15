@@ -39,7 +39,7 @@ from app.config import (
 )
 from app.context_usage import build_context_usage_snapshot
 from app.model import ModelClient, ModelError
-from app.model_manager import ModelManager
+from app.model_manager import ModelManager, ModelSelection
 from app.schemas import (
     ModelSelectionRequest,
     SessionRenameRequest,
@@ -255,9 +255,12 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    def _session_selection(session_obj: Any) -> ModelSelection:
+        raw = getattr(session_obj, "model_selection", None) if session_obj is not None else None
+        return resolved_model_manager.resolve_session_selection(raw)
+
     def _build_state_payload(session_id: str | None = None) -> dict[str, Any]:
         payload = task_manager.state_payload(session_id=session_id)
-        models_info = resolved_model_manager.models_payload()
         session_obj = (
             task_manager.get_session_by_id(session_id)
             if session_id
@@ -265,7 +268,11 @@ def create_app(
         )
         if session_obj is None:
             session_obj = task_manager.session
-        context_window, context_window_source = resolved_model_manager.active_context_window()
+        sel = _session_selection(session_obj)
+        models_info = resolved_model_manager.models_payload(selection=sel)
+        context_window, context_window_source = resolved_model_manager.active_context_window(
+            selection=sel
+        )
         context_usage = build_context_usage_snapshot(
             messages=session_obj.messages,
             system_prompt=session_obj.system_prompt,
@@ -300,14 +307,37 @@ def create_app(
             return JSONResponse(status_code=404, content=_error_detail(str(exc)))
 
     @app.get("/api/models")
-    async def get_models(refresh: bool = Query(default=False)) -> dict[str, Any]:
+    async def get_models(
+        refresh: bool = Query(default=False),
+        session_id: str | None = Query(default=None),
+    ) -> Any:
         if refresh or resolved_model_manager.needs_initial_refresh:
             await resolved_model_manager.refresh()
-        return resolved_model_manager.models_payload()
+        if session_id:
+            target_session = task_manager.get_session_by_id(session_id)
+            if target_session is None:
+                return JSONResponse(
+                    status_code=404,
+                    content=_error_detail(f"会话不存在：{session_id}"),
+                )
+        else:
+            target_session = task_manager.session
+        return resolved_model_manager.models_payload(
+            selection=_session_selection(target_session)
+        )
 
     @app.patch("/api/models/selection")
     async def update_model_selection(payload: ModelSelectionRequest) -> Any:
-        if task_manager.is_running:
+        if payload.session_id:
+            target_session = task_manager.get_session_by_id(payload.session_id)
+            if target_session is None:
+                return JSONResponse(
+                    status_code=404,
+                    content=_error_detail(f"会话不存在：{payload.session_id}"),
+                )
+        else:
+            target_session = task_manager.session
+        if task_manager.is_session_running(target_session.id):
             return JSONResponse(
                 status_code=409,
                 content=_error_detail(
@@ -315,18 +345,27 @@ def create_app(
                 ),
             )
         await _ensure_models_initialized()
+        base_sel = _session_selection(target_session)
         try:
-            resolved_model_manager.update_selection(
+            updated = resolved_model_manager.compute_updated_selection(
+                base_sel,
                 main_model=payload.main_model,
                 main_source=payload.main_source,
                 reasoning_effort=payload.reasoning_effort,
                 summary_mode=payload.summary_mode,
                 summary_model=payload.summary_model,
                 summary_source=payload.summary_source,
+                persist_default=True,
             )
+            task_manager.set_session_model_selection(
+                target_session.id if payload.session_id else None,
+                updated.to_dict(),
+            )
+        except SessionNotFoundError as exc:
+            return JSONResponse(status_code=404, content=_error_detail(str(exc)))
         except ValueError as exc:
             return JSONResponse(status_code=422, content=_error_detail(str(exc)))
-        return resolved_model_manager.models_payload()
+        return resolved_model_manager.models_payload(selection=updated)
 
     @app.post("/api/attachments", status_code=201)
     async def upload_attachment(request: Request) -> Any:
@@ -528,11 +567,26 @@ def create_app(
 
     @app.post("/api/tasks", status_code=202)
     async def create_task(payload: TaskCreateRequest) -> Any:
+        try:
+            peeked_session = task_manager.peek_target_session(
+                session_id=payload.session_id,
+                create_new_session=payload.new_session,
+            )
+        except SessionNotFoundError as exc:
+            return JSONResponse(
+                status_code=404,
+                content=_error_detail(str(exc)),
+            )
+        task_selection = _session_selection(peeked_session)
+
         active_model = app.state.model
         if active_model is None:
             await _ensure_models_initialized()
+            task_selection = _session_selection(peeked_session)
             try:
-                active_model = resolved_model_manager.build_client()
+                active_model = resolved_model_manager.build_client(
+                    selection=task_selection
+                )
             except ModelError as exc:
                 return JSONResponse(
                     status_code=503,
@@ -576,20 +630,25 @@ def create_app(
             )
 
         task_session = task_manager.get_task_session(task)
+        if task_session.model_selection is None and task_selection.main_model:
+            task_session.model_selection = task_selection.to_dict()
+            task_session.save()
+
         subagent_model_factory: SubAgentModelFactory
         if app.state.model is not None:
             injected_factory = getattr(app.state.model, "build_subagent_client", None)
             if callable(injected_factory):
                 subagent_model_factory = injected_factory
             else:
+                model_label_snap = resolved_model_manager.active_model_label(
+                    selection=task_selection
+                )
+
                 def _injected_subagent_factory(
                     requested_model: str | None,
                     requested_effort: str | None,
                 ) -> tuple[ModelClient, dict[str, Any]]:
-                    label = (
-                        (requested_model or "").strip()
-                        or resolved_model_manager.active_model_label()
-                    )
+                    label = (requested_model or "").strip() or model_label_snap
                     return app.state.model, {
                         "model": label,
                         "model_display": label,
@@ -602,13 +661,12 @@ def create_app(
                 subagent_model_factory = _injected_subagent_factory
         else:
             # 锁定该会话启动时的主模型与思考强度快照，避免并发切换其他会话模型时污染子 Agent 默认继承。
-            snapshot_selection = resolved_model_manager.selection
             snapshot_main_key = (
-                f"{snapshot_selection.main_source}::{snapshot_selection.main_model}"
-                if snapshot_selection.main_source and snapshot_selection.main_model
-                else snapshot_selection.main_model
+                f"{task_selection.main_source}::{task_selection.main_model}"
+                if task_selection.main_source and task_selection.main_model
+                else task_selection.main_model
             )
-            snapshot_effort = snapshot_selection.reasoning_effort
+            snapshot_effort = task_selection.reasoning_effort
 
             def _snapshot_subagent_factory(
                 requested_model: str | None,
@@ -628,7 +686,9 @@ def create_app(
 
             subagent_model_factory = _snapshot_subagent_factory
 
-        context_window, context_window_source = resolved_model_manager.active_context_window()
+        context_window, context_window_source = resolved_model_manager.active_context_window(
+            selection=task_selection
+        )
         runner = AgentRunner(
             task=task,
             session=task_session,
@@ -643,8 +703,8 @@ def create_app(
             available_models=resolved_model_manager.describe_available_models(),
             context_window=context_window,
             context_window_source=context_window_source,
-            model_label=resolved_model_manager.active_model_label(),
-            model_display=resolved_model_manager.active_model_display(),
+            model_label=resolved_model_manager.active_model_label(selection=task_selection),
+            model_display=resolved_model_manager.active_model_display(selection=task_selection),
         )
         task_manager.start_runner(task, runner.run())
         return {

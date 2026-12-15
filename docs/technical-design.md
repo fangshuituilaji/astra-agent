@@ -1,6 +1,6 @@
 # MyAgent 技术文档
 
-> 当前基线版本：`v0.6.0`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
+> 当前基线版本：`v0.6.1`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
 >
 > 写作约定：本文件是 MyAgent 的唯一详尽技术参考，完整记录系统架构、数据格式、协议约定、安全边界与构建机制。已落地实现的内容使用正常字重；后续版本新增或计划变更的技术设计使用**粗体**标注，并与版本控制文档中的对应版本条目相呼应；版本发布后转为正常字重。
 
@@ -80,7 +80,7 @@ FastAPI（app/main.py）
 ```text
 myagent/
 ├─ app/
-│  ├─ __init__.py             # 版本号 __version__（当前 0.6.0）
+│  ├─ __init__.py             # 版本号 __version__（当前 0.6.1）
 │  ├─ main.py                 # FastAPI 入口、防缓存静态服务、HTTP API（含附件、后台任务与只读子 Agent 观测）与 SSE
 │  ├─ config.py               # 环境变量、~/.myagent 路径分层、原子 config.json 读写与旧配置迁移
 │  ├─ context_usage.py        # 模型上下文窗口上限解析、本地轻量 Token 估算、usage 校准与分段快照构造
@@ -238,6 +238,7 @@ myagent/
   "tool_count": 2,
   "system_prompt": "...",
   "system_prompt_workspace": "C:\\Users\\21526\\Desktop\\本地任务",
+  "model_selection": { "main_source": "magpie", "main_model": "deepseek/deepseek-flash", "reasoning_effort": "high", "summary_mode": "follow", "summary_source": null, "summary_model": null },
   "last_usage": { "prompt_tokens": 12400, "completion_tokens": 800, "total_tokens": 13200, "cached_tokens": 9600, "cache_hit_rate": 0.7742, "message_count": 4 },
   "messages": [ ... ],
   "transcript": [ ... ]
@@ -327,8 +328,8 @@ pending → running → completed
 | `GET` | `/` | 返回注入内容哈希 `?v=<hash>` 的工作台 HTML（`Cache-Control: no-store`） |
 | `GET` | `/static/{path}` | 返回静态资源（`NoCacheStaticFiles`，统一带 `Cache-Control: no-store`） |
 | `GET` | `/api/state` | 获取指定（可选 `?session_id=`）或当前激活会话、任务快照、并发 `running_sessions`/`running_count`/`any_running`、版本、当前主/摘要模型与 Magpie 状态、`context_usage` 上下文窗口快照、工具列表、所有会话摘要与工作目录分组；指定 `session_id` 不存在返回 `404` |
-| `GET` | `/api/models` | 获取可用模型目录（Magpie + 直连回退）、Magpie 连接状态与当前模型选择；传 `?refresh=1` 强制重新探测 Magpie `/v1/models` |
-| `PATCH` | `/api/models/selection` | 热切换主对话模型、思考强度（`reasoning_effort`）与思考摘要模型（支持 `follow` / `custom`）并持久化至 `config.json`（含 `model_efforts`）；当前视图会话运行中返回 `409`（可新建或切至空闲会话切换），模型或 effort 不支持返回 `422` |
+| `GET` | `/api/models` | 获取可用模型目录（Magpie + 直连回退）、Magpie 连接状态与目标会话模型选择（支持可选 `?session_id=`，不存在返回 `404`）；传 `?refresh=1` 强制重新探测 Magpie `/v1/models` |
+| `PATCH` | `/api/models/selection` | 按目标会话（支持 `session_id`，缺省作用于当前视图会话）热切换主对话模型、思考强度（`reasoning_effort`）与思考摘要模型（支持 `follow` / `custom`），写入目标会话 `model_selection` 并同步更新 `config.json`（含 `model_efforts`）作为新会话默认偏好；目标会话运行中返回 `409`，模型或 effort 不支持返回 `422` |
 | `POST` | `/api/attachments` | 上传图片（支持原始二进制 `image/*` 或 JSON Base64，上限 10 MB，魔数校验），返回附件元数据与预览 `url` |
 | `GET` | `/api/attachments/{attachment_id}` | 返回已持久化图片文件（带 `Cache-Control: private, max-age=3600`），供输入区/消息气泡/工具卡片预览与灯箱展示 |
 | `GET` | `/api/workspace/file` | 受工作目录沙界约束的只读图片预览接口：经 `resolve_path` 防越界（`403`）、检查 10 MB 上限（`413`）及 `detect_image_info` 位图魔数校验（仅允许 PNG/JPEG/WEBP/GIF/BMP，拒绝 `.env`/`.svg` 等返回 `415`），返回 `Cache-Control: no-cache` 与 `X-Content-Type-Options: nosniff` |
