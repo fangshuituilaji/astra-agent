@@ -133,8 +133,14 @@ class FourDocsGovernanceTests(unittest.TestCase):
             "提交与交付后",
             "删除本次已修复",
             "未完成条目保持原样",
+            "requirements_docx.py list",
+            "requirements_docx.py remove",
+            "workflow_check.py status",
+            "workflow_check.py check-docs",
+            "workflow_check.py check-artifacts",
         ):
             self.assertIn(step, self.agents)
+        self.assertNotIn("标准流程的确定性步骤使用", self.agents)
 
     def test_testing_doc_partitions_by_feature_with_acceptance_criteria(self):
         for section in (
