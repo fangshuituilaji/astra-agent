@@ -103,6 +103,16 @@ class FourDocsGovernanceTests(unittest.TestCase):
         self.assertIn(tag, self.version_doc)
         self.assertIn("v0.1.0", self.version_doc)
 
+    def test_in_progress_version_is_linked_to_product_and_technical_docs(self):
+        tags = re.findall(
+            r"^\|\s*`(v\d+\.\d+\.\d+)`\s*\|\s*[^|]+\|\s*(?:开发中|规划中)\s*\|",
+            self.version_doc,
+            re.MULTILINE,
+        )
+        for tag in tags:
+            self.assertIn(tag, self.product)
+            self.assertIn(tag, self.technical)
+
     def test_bold_convention_for_new_features_is_documented_and_baseline_is_clean(self):
         for doc in (self.product, self.technical, self.version_doc, self.agents):
             self.assertIn("正常字重", doc)
