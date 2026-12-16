@@ -1,6 +1,6 @@
 # MyAgent 技术文档
 
-> 当前基线版本：`v0.6.1`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
+> 当前基线版本：`v0.6.2`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
 >
 > 写作约定：本文件是 MyAgent 的唯一详尽技术参考，完整记录系统架构、数据格式、协议约定、安全边界与构建机制。已落地实现的内容使用正常字重；后续版本新增或计划变更的技术设计使用**粗体**标注，并与版本控制文档中的对应版本条目相呼应；版本发布后转为正常字重。
 
@@ -80,7 +80,7 @@ FastAPI（app/main.py）
 ```text
 myagent/
 ├─ app/
-│  ├─ __init__.py             # 版本号 __version__（当前 0.6.1）
+│  ├─ __init__.py             # 版本号 __version__（当前 0.6.2）
 │  ├─ main.py                 # FastAPI 入口、防缓存静态服务、HTTP API（含附件、后台任务与只读子 Agent 观测）与 SSE
 │  ├─ config.py               # 环境变量、~/.myagent 路径分层、原子 config.json 读写与旧配置迁移
 │  ├─ context_usage.py        # 模型上下文窗口上限解析、本地轻量 Token 估算、usage 校准与分段快照构造
@@ -291,7 +291,7 @@ myagent/
 | `run_command` | `command`、`timeout_seconds`、`background`、`initial_wait_seconds` | 前台返回退出码/stdout/stderr；`background=true` 立即返回 `job_id`、PID、状态、初始日志与落盘日志路径 | 工作目录固定为当前工作区；`stdin=DEVNULL` 禁交互；Windows 统一 `CREATE_NO_WINDOW`；后台模式不受单轮超时限制（并发上限 16） |
 | `command_status` | `job_id`（可选）、`tail_lines`、`offset`、`wait_seconds` | 单个后台任务状态、耗时、退出码、尾部或按字节偏移增量日志；不传 `job_id` 时返回全部后台任务列表 | 日志落盘于 `~/.myagent/jobs/<job_id>.log`，单次读取上限 64 KB；等待时间上限 30 秒 |
 | `stop_command` | `job_id` | 终止后的任务状态与末尾日志 | Windows 调用 `taskkill /F /T /PID`（带 `CREATE_NO_WINDOW`）终止完整进程树；服务关闭时自动清理所有运行中后台进程 |
-| `run_subagent` | `task`、`name`、`model`、`reasoning_effort`、`system_prompt`、`background` | 同步模式返回子 Agent 最终输出、所用模型、轮次、工具次数与耗时；`background=true` 立即返回 `subagent_id` 与初始状态，**子 Agent 完成后自动回传最终输出并唤醒主 Agent 继续回复** | 仅暴露给主模型（子 Agent 仅使用 `build_subagent_registry()` 6 个基础工具防止递归）；并发上限 8；动态按 `ModelManager.build_subagent_client` 路由至主模型指定的任意已注册模型；跳过 `ThinkingTracker` 不调用摘要模型；对用户严格只读不可修改 |
+| `run_subagent` | `task`、`name`、`model`、`reasoning_effort`、`system_prompt`、`background` | 同步模式返回子 Agent 最终输出、所用模型、轮次、工具次数与耗时；`background=true` 立即返回 `subagent_id` 与初始状态，子 Agent 完成后自动回传最终输出并唤醒主 Agent 继续回复 | 仅暴露给主模型（子 Agent 仅使用 `build_subagent_registry()` 6 个基础工具防止递归）；并发上限 8；动态按 `ModelManager.build_subagent_client` 路由至主模型指定的任意已注册模型；跳过 `ThinkingTracker` 不调用摘要模型；对用户严格只读不可修改 |
 | `subagent_status` | `subagent_id`（可选）、`wait_seconds` | 单个子 Agent 状态、当前步骤、最近工具与最终结果；不传 `subagent_id` 时返回当前会话全部子 Agent 列表 | 仅暴露给主模型；等待时间上限 60 秒 |
 
 ### 8.4 自主子 Agent 编排与只读约束（`app/subagents.py`、`app/tools/subagents.py`）
@@ -301,7 +301,7 @@ myagent/
 - 零思考摘要模型调用：子 Agent 运行时不创建 `ThinkingTracker` 也不调用 `summarize()` / `generate_title()`，直接将流式 `reasoning_content` 原文记录在 `SubAgentRecord.transcript` 中供上下文回传与「任务」视图只读展示。
 - 对用户只读与停止联动：后端仅暴露 `GET /api/subagents` 与 `GET /api/subagents/{subagent_id}` 只读查询接口（不提供任何用户修改模型、提示词、配置或发送消息的写接口），快照显式携带 `user_modifiable: false` 与 `uses_summary_model: false`；前端「任务」视图与详情弹窗不渲染任何可编辑控件。子 Agent 进展随会话原子持久化于 `session.subagents`（重启加载时经 `sanitize_loaded_subagents` 清理残留运行态并补齐 `finished_at`），并在用户停止主任务或应用关闭时联动终止子 Agent 及其前台子进程树。
 - 超 5 分钟闲置自动清理：`SubAgentManager.list_for_session` 默认启用 `SUBAGENT_FINISHED_TTL_SECONDS = 300.0`，自动过滤已结束（`completed` / `failed` / `stopped`）且距 `finished_at` 超过 5 分钟的子 Agent（正在 `pending`/`running` 的任务永不剔除）；前端卡片同步展示环形倒计时并在超时后平滑折叠移出列表与角标；`SubAgentManager.get_detail`（`/api/subagents/{subagent_id}`）与主模型工具 `subagent_status`（传 `max_finished_age_seconds=None`）仍保留完整记录以供历史工具卡片回看。
-- **后台子 Agent 完成回传与主 Agent 自动续跑（v0.6.2）**：`SubAgentManager` 在后台子 Agent 进入终态时触发完成回调：`completed` 将完整 `result`、`failed` 将明确错误信息回传父任务/会话（`stopped` 不触发唤醒）。父任务仍在运行时，在工具/模型轮次安全边界把通知注入主 Agent 上下文并继续循环；父任务已结束且会话空闲时，在同一会话创建内部续跑任务（不产生用户消息气泡，沿用该会话 `model_selection` 与工作目录快照）；会话正忙时将通知排队，避免并发启动同会话任务。前端 `static/app.js` 自动检测续跑任务并重连 SSE 续播主 Agent 回复；只读接口、会话持久化、5 分钟清理与停止联动约束不变。
+- 后台子 Agent 完成回传与主 Agent 自动续跑：`SubAgentManager` 在后台子 Agent 进入终态时触发完成回调：`completed` 将完整 `result`、`failed` 将明确错误信息回传父任务/会话（`stopped` 不触发唤醒）。父任务仍在运行时，在工具/模型轮次安全边界把通知注入主 Agent 上下文并继续循环；父任务已结束且会话空闲时，在同一会话创建内部续跑任务（不产生用户消息气泡，沿用该会话 `model_selection` 与工作目录快照）；会话正忙时将通知排队，避免并发启动同会话任务。前端 `static/app.js` 自动检测续跑任务并重连 SSE 续播主 Agent 回复；只读接口、会话持久化、5 分钟清理与停止联动约束不变。
 
 ### 8.2 多模态图片上下文协议（`app/attachments.py`、`app/agent.py`）
 
@@ -370,7 +370,7 @@ pending → running → completed
 | `tool.finished` | 工具执行完成（成功或失败） |
 | `subagent.started` | 主模型派发的子 Agent 开始运行（携带名称、定义模型、思考强度与初始状态） |
 | `subagent.updated` | 子 Agent 执行进展更新（思考流、工具开始/完成、当前步骤或输出增量） |
-| `subagent.finished` | 子 Agent 进入终态（完成、失败或随主任务停止），**后台完成时触发主 Agent 自动续跑** |
+| `subagent.finished` | 子 Agent 进入终态（完成、失败或随主任务停止），后台完成时触发主 Agent 自动续跑 |
 | `task.completed` | 任务正常完成 |
 | `task.failed` | 模型或运行异常导致任务失败 |
 | `task.stopped` | 用户手动停止任务 |
