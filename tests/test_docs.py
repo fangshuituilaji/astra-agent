@@ -129,6 +129,10 @@ class FourDocsGovernanceTests(unittest.TestCase):
             "`dist/MyAgent-Setup.exe`",
             "纯文档改动不重新打包",
             "中文 Git commit",
+            "myagent-workflow",
+            "提交与交付后",
+            "删除本次已修复",
+            "未完成条目保持原样",
         ):
             self.assertIn(step, self.agents)
 
