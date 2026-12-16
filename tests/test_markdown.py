@@ -465,6 +465,21 @@ class MarkdownRendererTests(unittest.TestCase):
             self.assertNotIn('src="javascript:', unsafe_html.lower())
             self.assertNotIn('src="data:', unsafe_html.lower())
 
+        busted = run_markdown_js(
+            [
+                "![本地图](experiment_outputs/plot.png)",
+                "![带参数](/api/workspace/file?path=plot.png&v=old)",
+                "![附件图](/api/attachments/att_12345678)",
+                "![外链](https://example.com/plot.webp)",
+            ],
+            options={"workspace": r"C:\Users\demo\proj", "cacheBust": "rev42"},
+        )
+        self.assertIn("v=rev42", busted[0])
+        self.assertIn('src="/api/workspace/file?path=plot.png&amp;v=rev42"', busted[1])
+        self.assertNotIn('src="/api/workspace/file?path=plot.png&amp;v=old"', busted[1])
+        self.assertIn('src="/api/attachments/att_12345678"', busted[2])
+        self.assertIn('src="https://example.com/plot.webp"', busted[3])
+
 
 if __name__ == "__main__":
     unittest.main()

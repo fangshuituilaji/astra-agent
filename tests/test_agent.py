@@ -280,6 +280,70 @@ class AgentTestCase(unittest.IsolatedAsyncioTestCase):
             if item["kind"] == "tool" and item["status"] == "stopped"
         ]
         self.assertEqual(len(stopped_tools), 1)
+        tool_replies = [
+            msg for msg in self.manager.session.messages if msg.get("role") == "tool"
+        ]
+        self.assertEqual(len(tool_replies), 1)
+        self.assertEqual(tool_replies[0]["tool_call_id"], "call_slow")
+        payload = json.loads(tool_replies[0]["content"])
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["error"]["code"], "stopped")
+
+        # 停止后在同一会话继续下一轮对话，所有 assistant.tool_calls 均已闭合
+        task2, runner2 = self.make_task("继续下一轮")
+        model2 = ScriptedModel([ModelReply(content="第二轮已完成。")])
+        runner2.model = model2
+        await runner2.run()
+        self.assertEqual(task2.state, TaskState.COMPLETED)
+        sent_messages = model2.calls[0]["messages"]
+        call_idx = next(
+            i for i, m in enumerate(sent_messages)
+            if m.get("role") == "assistant" and m.get("tool_calls")
+        )
+        self.assertEqual(sent_messages[call_idx + 1]["role"], "tool")
+        self.assertEqual(sent_messages[call_idx + 1]["tool_call_id"], "call_slow")
+
+    async def test_cancelled_task_during_multi_tool_closes_all_tool_call_ids(self):
+        task, runner = self.make_task()
+        runner.model = ScriptedModel(
+            [
+                ModelReply(
+                    content=None,
+                    tool_calls=[
+                        ToolCallRequest(
+                            id="call_slow_1",
+                            name="run_command",
+                            arguments=json.dumps(
+                                {
+                                    "command": "ping -n 30 127.0.0.1" if os.name == "nt" else "sleep 30",
+                                    "timeout_seconds": 60,
+                                }
+                            ),
+                        ),
+                        ToolCallRequest(
+                            id="call_pending_2",
+                            name="list_files",
+                            arguments='{"path":"."}',
+                        ),
+                    ],
+                )
+            ]
+        )
+        running = asyncio.create_task(runner.run())
+        for _ in range(100):
+            if task.current_process is not None:
+                break
+            await asyncio.sleep(0.05)
+        self.assertIsNotNone(task.current_process)
+        running.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await running
+        tool_ids = [
+            msg.get("tool_call_id")
+            for msg in self.manager.session.messages
+            if msg.get("role") == "tool"
+        ]
+        self.assertEqual(tool_ids, ["call_slow_1", "call_pending_2"])
 
     async def test_long_reasoning_is_streamed_and_summarized(self):
         reasoning = "我先检查目录结构，确认可以读取的文件。" * 40

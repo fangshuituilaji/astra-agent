@@ -14,6 +14,8 @@ from app.sessions import (
     SessionStore,
     fallback_session_title,
     group_sessions_by_workspace,
+    repair_unclosed_tool_calls,
+    sanitize_loaded_messages,
     sanitize_loaded_transcript,
 )
 
@@ -144,7 +146,7 @@ class Session:
             system_prompt=system_prompt,
             system_prompt_workspace=system_prompt_workspace,
             model_selection=model_selection,
-            messages=copy.deepcopy(list(data.get("messages") or [])),
+            messages=sanitize_loaded_messages(list(data.get("messages") or [])),
             transcript=transcript,
             subagents=subagents,
             last_usage=last_usage,
@@ -359,13 +361,25 @@ class Session:
         )
         self.save()
 
-    def close_running_tools(self, message: str = "任务已停止。") -> None:
+    def close_running_tools(
+        self,
+        message: str = "任务已停止。",
+        code: str = "stopped",
+    ) -> None:
         changed = False
         for item in self.transcript:
             if item.get("kind") == "tool" and item.get("status") == "running":
                 item["status"] = "stopped"
-                item["error"] = {"code": "stopped", "message": message}
+                item["error"] = {"code": code, "message": message}
                 changed = True
+        repaired, msg_changed = repair_unclosed_tool_calls(
+            self.messages,
+            code=code,
+            message=message,
+        )
+        if msg_changed:
+            self.messages = repaired
+            changed = True
         if changed:
             self.save()
 

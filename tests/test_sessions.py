@@ -78,7 +78,28 @@ class SessionStoreUnitTests(unittest.TestCase):
                 "created_at": "2026-12-12T01:00:00.000Z",
                 "updated_at": "2026-12-12T01:05:00.000Z",
                 "tool_count": 1,
-                "messages": [{"role": "user", "content": "hi"}],
+                "messages": [
+                    {"role": "user", "content": "hi"},
+                    {
+                        "role": "assistant",
+                        "content": None,
+                        "reasoning_content": "",
+                        "tool_calls": [
+                            {"id": "c_done", "type": "function", "function": {"name": "list_files", "arguments": "{}"}},
+                            {"id": "c_unclosed", "type": "function", "function": {"name": "read_file", "arguments": "{}"}},
+                        ],
+                    },
+                    {"role": "tool", "tool_call_id": "c_done", "content": '{"ok":true}'},
+                    {"role": "user", "content": "继续"},
+                    {
+                        "role": "assistant",
+                        "content": None,
+                        "reasoning_content": "",
+                        "tool_calls": [
+                            {"id": "c_tail", "type": "function", "function": {"name": "list_files", "arguments": "{}"}},
+                        ],
+                    },
+                ],
                 "transcript": [
                     {
                         "kind": "tool",
@@ -104,6 +125,30 @@ class SessionStoreUnitTests(unittest.TestCase):
             self.assertEqual(loaded["title"], "测试持久化")
             self.assertEqual(loaded["transcript"][0]["status"], "stopped")
             self.assertEqual(loaded["transcript"][1]["summary_status"], "stopped")
+            # 未闭合的 c_unclosed 与 c_tail 应分别补齐，且 c_done 保持原位置
+            roles_and_ids = [
+                (m.get("role"), m.get("tool_call_id")) for m in loaded["messages"]
+            ]
+            self.assertEqual(
+                roles_and_ids,
+                [
+                    ("user", None),
+                    ("assistant", None),
+                    ("tool", "c_done"),
+                    ("tool", "c_unclosed"),
+                    ("user", None),
+                    ("assistant", None),
+                    ("tool", "c_tail"),
+                ],
+            )
+            repaired_payload = json.loads(loaded["messages"][3]["content"])
+            self.assertFalse(repaired_payload["ok"])
+            self.assertEqual(repaired_payload["error"]["code"], "stopped")
+            session_obj = Session.from_dict(record)
+            self.assertEqual(
+                [(m.get("role"), m.get("tool_call_id")) for m in session_obj.messages],
+                roles_and_ids,
+            )
             self.assertEqual(len(store.list_records()), 1)
 
             with self.assertRaises(ValueError):

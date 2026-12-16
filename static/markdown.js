@@ -220,13 +220,26 @@
     return cleaned;
   }
 
+  function appendWorkspaceCacheBust(url, cacheBust) {
+    const token = cacheBust == null ? "" : String(cacheBust).trim();
+    if (!token || !/^\/api\/workspace\/file\b/.test(url)) {
+      return url;
+    }
+    const cleaned = url.replace(/([?&])v=[^&#]*/g, "$1").replace(/[?&]+$/, "").replace(/\?&/, "?");
+    const sep = cleaned.includes("?") ? "&" : "?";
+    return `${cleaned}${sep}v=${encodeURIComponent(token)}`;
+  }
+
   function sanitizeImageUrl(raw, options = null) {
     let cleaned = String(raw || "").replace(/[\u0000-\u001F\u007F]+/g, "").trim();
     if (!cleaned || /["'<>]/.test(cleaned)) return null;
     if (DANGEROUS_SCHEME_RE.test(cleaned)) return null;
 
+    const cacheBust = options && options.cacheBust ? String(options.cacheBust).trim() : "";
+
     if (SAFE_IMAGE_API_RE.test(cleaned)) {
-      return /\s/.test(cleaned) ? null : cleaned;
+      if (/\s/.test(cleaned)) return null;
+      return appendWorkspaceCacheBust(cleaned, cacheBust);
     }
     if (SAFE_IMAGE_URL_RE.test(cleaned)) {
       return /\s/.test(cleaned) ? null : cleaned;
@@ -254,14 +267,14 @@
     if (options && typeof options.resolveImageUrl === "function") {
       const resolved = options.resolveImageUrl(cleaned);
       if (typeof resolved === "string" && (resolved.startsWith("/api/") || SAFE_IMAGE_URL_RE.test(resolved))) {
-        return resolved;
+        return appendWorkspaceCacheBust(resolved, cacheBust);
       }
       return null;
     }
 
     const ws = options && typeof options.workspace === "string" ? options.workspace.trim() : "";
     const wsQuery = ws ? `&workspace=${encodeURIComponent(ws)}` : "";
-    return `/api/workspace/file?path=${encodeURIComponent(cleaned)}${wsQuery}`;
+    return appendWorkspaceCacheBust(`/api/workspace/file?path=${encodeURIComponent(cleaned)}${wsQuery}`, cacheBust);
   }
 
   function isWordChar(ch) {

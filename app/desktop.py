@@ -22,6 +22,7 @@ from app.config import (
     load_settings,
     load_user_config,
     migrate_legacy_user_files,
+    resource_root,
     update_user_config,
     user_home_dir,
 )
@@ -197,7 +198,7 @@ class DesktopServer:
 
 
 class DesktopBridge:
-    """暴露给前端的桌面能力：工作目录状态与原生目录选择。"""
+    """暴露给前端的桌面能力：工作目录状态、原生目录选择与任务结束提醒。"""
 
     def __init__(
         self,
@@ -206,12 +207,14 @@ class DesktopBridge:
         needs_selection: bool,
         config_file: Path,
         dialog_factory: Callable[[str], Any] | None = None,
+        notifier: Callable[[str, str, str], bool] | None = None,
     ) -> None:
         self._app = app
         self.workspace = workspace
         self.needs_selection = needs_selection
         self._config_file = config_file
         self._dialog_factory = dialog_factory
+        self._notifier = notifier
 
     def get_workspace_state(self) -> dict[str, Any]:
         return {
@@ -240,6 +243,202 @@ class DesktopBridge:
                 return {"workspace": self.workspace, "cancelled": False}
             logger.warning("选择的目录不存在：%s", candidate)
         return {"workspace": self.workspace, "cancelled": True}
+
+    def notify_task_finished(
+        self,
+        title: str,
+        body: str,
+        status: str = "completed",
+    ) -> dict[str, Any]:
+        clean_title = (str(title or "MyAgent").strip() or "MyAgent")[:60]
+        clean_body = (str(body or "").strip() or "会话任务已结束")[:240]
+        clean_status = "failed" if str(status).strip().lower() == "failed" else "completed"
+        if self._notifier is not None:
+            try:
+                notified = bool(self._notifier(clean_title, clean_body, clean_status))
+            except Exception:  # noqa: BLE001 - 系统通知失败不应影响桌面运行
+                logger.debug("调用桌面通知回调失败。", exc_info=True)
+                notified = False
+            return {"notified": notified}
+
+        if os.name != "nt":
+            return {"notified": False}
+        threading.Thread(
+            target=send_windows_task_notification,
+            args=(clean_title, clean_body, clean_status),
+            name="myagent-notify",
+            daemon=True,
+        ).start()
+        return {"notified": True}
+
+
+def send_windows_task_notification(
+    title: str,
+    body: str,
+    status: str = "completed",
+    icon_path: Path | None = None,
+) -> bool:
+    """Windows 下零依赖发送任务栏闪烁与系统气球通知，异常时静默降级。"""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        shell32 = ctypes.windll.shell32
+        kernel32 = ctypes.windll.kernel32
+
+        class FLASHWINFO(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.UINT),
+                ("hwnd", wintypes.HWND),
+                ("dwFlags", wintypes.DWORD),
+                ("uCount", wintypes.UINT),
+                ("dwTimeout", wintypes.DWORD),
+            ]
+
+        WNDPROC = ctypes.WINFUNCTYPE(
+            ctypes.c_ssize_t,
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.WPARAM,
+            wintypes.LPARAM,
+        )
+
+        class WNDCLASSEXW(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.UINT),
+                ("style", wintypes.UINT),
+                ("lpfnWndProc", WNDPROC),
+                ("cbClsExtra", ctypes.c_int),
+                ("cbWndExtra", ctypes.c_int),
+                ("hInstance", wintypes.HINSTANCE),
+                ("hIcon", wintypes.HICON),
+                ("hCursor", wintypes.HANDLE),
+                ("hbrBackground", wintypes.HBRUSH),
+                ("lpszMenuName", wintypes.LPCWSTR),
+                ("lpszClassName", wintypes.LPCWSTR),
+                ("hIconSm", wintypes.HICON),
+            ]
+
+        class NOTIFYICONDATAW(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.DWORD),
+                ("hWnd", wintypes.HWND),
+                ("uID", wintypes.UINT),
+                ("uFlags", wintypes.UINT),
+                ("uCallbackMessage", wintypes.UINT),
+                ("hIcon", wintypes.HICON),
+                ("szTip", wintypes.WCHAR * 128),
+                ("dwState", wintypes.DWORD),
+                ("dwStateMask", wintypes.DWORD),
+                ("szInfo", wintypes.WCHAR * 256),
+                ("uVersion", wintypes.UINT),
+                ("szInfoTitle", wintypes.WCHAR * 64),
+                ("dwInfoFlags", wintypes.DWORD),
+                ("guidItem", ctypes.c_byte * 16),
+                ("hBalloonIcon", wintypes.HICON),
+            ]
+
+        user32.DefWindowProcW.argtypes = [
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.WPARAM,
+            wintypes.LPARAM,
+        ]
+        user32.DefWindowProcW.restype = ctypes.c_ssize_t
+
+        # 1. 若当前前台窗口不是 MyAgent，则触发任务栏闪烁提醒
+        target_hwnd = user32.FindWindowW(None, WINDOW_TITLE)
+        if target_hwnd:
+            fg_hwnd = user32.GetForegroundWindow()
+            if fg_hwnd != target_hwnd:
+                flash_info = FLASHWINFO(
+                    cbSize=ctypes.sizeof(FLASHWINFO),
+                    hwnd=target_hwnd,
+                    dwFlags=0x00000003 | 0x0000000C,  # FLASHW_ALL | FLASHW_TIMERNOFG
+                    uCount=3,
+                    dwTimeout=0,
+                )
+                user32.FlashWindowEx(ctypes.byref(flash_info))
+
+        # 2. 通过临时隐藏窗口发送系统托盘通知（NIF_INFO）
+        hinstance = kernel32.GetModuleHandleW(None)
+        class_name = f"MyAgentNotifyWindow_{threading.get_ident()}"
+
+        @WNDPROC
+        def _wnd_proc(hwnd: int, msg: int, wparam: int, lparam: int) -> int:
+            return int(user32.DefWindowProcW(hwnd, msg, wparam, lparam))
+
+        wnd_class = WNDCLASSEXW()
+        wnd_class.cbSize = ctypes.sizeof(WNDCLASSEXW)
+        wnd_class.lpfnWndProc = _wnd_proc
+        wnd_class.hInstance = hinstance
+        wnd_class.lpszClassName = class_name
+        atom = user32.RegisterClassExW(ctypes.byref(wnd_class))
+        if not atom:
+            return False
+
+        hwnd = user32.CreateWindowExW(
+            0,
+            class_name,
+            "MyAgentNotify",
+            0,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            hinstance,
+            None,
+        )
+        if not hwnd:
+            user32.UnregisterClassW(class_name, hinstance)
+            return False
+
+        resolved_icon = icon_path or (resource_root() / "assets" / "icon.ico")
+        hicon = None
+        loaded_custom_icon = False
+        if resolved_icon.is_file():
+            hicon = user32.LoadImageW(
+                None,
+                str(resolved_icon),
+                1,  # IMAGE_ICON
+                0,
+                0,
+                0x00000010 | 0x00000040,  # LR_LOADFROMFILE | LR_DEFAULTSIZE
+            )
+            loaded_custom_icon = bool(hicon)
+        if not hicon:
+            hicon = user32.LoadIconW(None, ctypes.c_wchar_p(32512))  # IDI_APPLICATION
+
+        nid = NOTIFYICONDATAW()
+        nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
+        nid.hWnd = hwnd
+        nid.uID = 1
+        nid.uFlags = 0x00000002 | 0x00000004 | 0x00000010  # NIF_ICON | NIF_TIP | NIF_INFO
+        nid.hIcon = hicon
+        nid.szTip = WINDOW_TITLE
+        nid.szInfo = (body or "")[:250]
+        nid.szInfoTitle = (title or WINDOW_TITLE)[:60]
+        nid.dwInfoFlags = 0x00000003 if status == "failed" else 0x00000001  # NIIF_ERROR / NIIF_INFO
+
+        try:
+            added = bool(shell32.Shell_NotifyIconW(0x00000000, ctypes.byref(nid)))  # NIM_ADD
+            if added:
+                time.sleep(0.25)
+                shell32.Shell_NotifyIconW(0x00000002, ctypes.byref(nid))  # NIM_DELETE
+            return added
+        finally:
+            if loaded_custom_icon and hicon:
+                user32.DestroyIcon(hicon)
+            user32.DestroyWindow(hwnd)
+            user32.UnregisterClassW(class_name, hinstance)
+    except Exception:  # noqa: BLE001
+        logger.debug("发送 Windows 桌面通知失败，已静默忽略。", exc_info=True)
+        return False
 
 
 def configure_desktop_logging(log_file: Path) -> Path:

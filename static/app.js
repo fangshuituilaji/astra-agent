@@ -202,9 +202,19 @@
   let sidebarCollapsed = false;
   let toastTimer = null;
   let toastHideTimer = null;
+  let toastClickHandler = null;
   let contextUsageState = null;
   let streamingDeltaChars = 0;
   let ctxPopoverOpen = false;
+  let imageBustSeq = 0;
+  let workspaceImageRev = 0;
+  let taskMutatedWorkspace = false;
+  const trackedRunningTasks = new Map();
+  const notifiedTaskIds = new Set();
+  const manuallyStoppedTaskIds = new Set();
+  let unreadFinishedCount = 0;
+  let notificationPermissionAsked = false;
+  let audioCtx = null;
   const MAX_ATTACHMENTS = 6;
 
   const EFFORT_LABELS = {
@@ -270,20 +280,218 @@
     return `${mins}:${String(secs).padStart(2, "0")}`;
   }
 
-  function showToast(message) {
+  function hideToastNow() {
+    clearTimeout(toastTimer);
+    clearTimeout(toastHideTimer);
+    toastClickHandler = null;
+    if (!toastBanner) return;
+    toastBanner.hidden = true;
+    toastBanner.className = "toast-banner";
+    toastBanner.innerHTML = "";
+  }
+
+  function showToast(message, options = null) {
     if (!toastBanner || !message) return;
     clearTimeout(toastTimer);
     clearTimeout(toastHideTimer);
-    toastBanner.classList.remove("out");
-    toastBanner.textContent = message;
+    const opts = options && typeof options === "object" ? options : {};
+    const durationMs = Number(opts.durationMs) > 0 ? Number(opts.durationMs) : 1900;
+    const variant = opts.variant === "success" || opts.variant === "error" ? opts.variant : "";
+    const actionLabel = opts.actionLabel ? String(opts.actionLabel) : "";
+    toastClickHandler = typeof opts.onClick === "function" ? opts.onClick : null;
+
+    toastBanner.className = "toast-banner";
+    if (variant) toastBanner.classList.add(variant);
+    if (toastClickHandler) toastBanner.classList.add("clickable");
+
+    toastBanner.innerHTML = "";
+    const textSpan = document.createElement("span");
+    textSpan.className = "toast-text";
+    textSpan.textContent = message;
+    toastBanner.appendChild(textSpan);
+    if (actionLabel) {
+      const actionSpan = document.createElement("span");
+      actionSpan.className = "toast-action";
+      actionSpan.textContent = actionLabel;
+      toastBanner.appendChild(actionSpan);
+    }
+
     toastBanner.hidden = false;
     toastTimer = setTimeout(() => {
       toastBanner.classList.add("out");
       toastHideTimer = setTimeout(() => {
         toastBanner.hidden = true;
-        toastBanner.classList.remove("out");
+        toastBanner.className = "toast-banner";
+        toastClickHandler = null;
       }, 250);
-    }, 1900);
+    }, durationMs);
+  }
+
+  function nextImageBustToken() {
+    imageBustSeq += 1;
+    return `${Date.now()}_${imageBustSeq}`;
+  }
+
+  function bustWorkspaceImageUrl(url, token = null) {
+    const raw = String(url || "");
+    if (!/^\/api\/workspace\/file\b/.test(raw)) return raw;
+    const bust = token || nextImageBustToken();
+    const cleaned = raw.replace(/([?&])v=[^&#]*/g, "$1").replace(/[?&]+$/, "").replace(/\?&/, "?");
+    const sep = cleaned.includes("?") ? "&" : "?";
+    return `${cleaned}${sep}v=${encodeURIComponent(bust)}`;
+  }
+
+  function playTaskFinishedSound(status) {
+    try {
+      const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContextCtor) return;
+      if (!audioCtx || audioCtx.state === "closed") {
+        audioCtx = new AudioContextCtor();
+      }
+      if (audioCtx.state === "suspended" && typeof audioCtx.resume === "function") {
+        audioCtx.resume().catch(() => {});
+      }
+      const now = audioCtx.currentTime;
+      const notes = status === "failed" ? [392, 311.13] : [587.33, 880];
+      notes.forEach((freq, idx) => {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, now + idx * 0.11);
+        gain.gain.setValueAtTime(0.0001, now + idx * 0.11);
+        gain.gain.exponentialRampToValueAtTime(0.045, now + idx * 0.11 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.11 + 0.18);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(now + idx * 0.11);
+        osc.stop(now + idx * 0.11 + 0.2);
+      });
+    } catch (_err) {
+      // 浏览器禁用自动播放或无音频设备时静默忽略
+    }
+  }
+
+  function clearUnreadTitleAlert() {
+    unreadFinishedCount = 0;
+    if (document.title !== "MyAgent") {
+      document.title = "MyAgent";
+    }
+  }
+
+  function maybeRequestBrowserNotificationPermission() {
+    if (notificationPermissionAsked || desktopApi()) return;
+    if (typeof window.Notification !== "function") return;
+    if (window.Notification.permission !== "default") return;
+    notificationPermissionAsked = true;
+    try {
+      const maybePromise = window.Notification.requestPermission();
+      if (maybePromise && typeof maybePromise.catch === "function") {
+        maybePromise.catch(() => {});
+      }
+    } catch (_err) {
+      // 忽略权限请求异常
+    }
+  }
+
+  function seedTrackedRunningTasks(items) {
+    if (!Array.isArray(items)) return;
+    items.forEach((item) => {
+      if (!item || !item.task_id) return;
+      trackedRunningTasks.set(item.task_id, {
+        sessionId: item.session_id || "",
+        title: item.title || "会话任务",
+        workspace: item.workspace || "",
+      });
+    });
+  }
+
+  function notifyTaskFinished({ taskId: finishedTaskId, sessionId, title, status, isBackground = false }) {
+    if (!finishedTaskId) return;
+    if (status !== "completed" && status !== "failed") return;
+    if (manuallyStoppedTaskIds.has(finishedTaskId) || notifiedTaskIds.has(finishedTaskId)) {
+      return;
+    }
+    notifiedTaskIds.add(finishedTaskId);
+
+    const safeTitle = truncate(title || "当前会话", 22);
+    const statusText = status === "failed" ? "任务执行失败" : "任务已完成";
+    const toastMessage = isBackground
+      ? `后台会话「${safeTitle}」${statusText}`
+      : `「${safeTitle}」${statusText}`;
+
+    showToast(toastMessage, {
+      durationMs: isBackground ? 4200 : 3200,
+      variant: status === "failed" ? "error" : "success",
+      actionLabel: isBackground && sessionId ? "点击查看" : "",
+      onClick: isBackground && sessionId ? () => selectSession(sessionId) : null,
+    });
+    playTaskFinishedSound(status);
+
+    const isUnfocused = Boolean(document.hidden || (typeof document.hasFocus === "function" && !document.hasFocus()));
+    if (!isUnfocused) return;
+
+    const api = desktopApi();
+    if (api && typeof api.notify_task_finished === "function") {
+      try {
+        Promise.resolve(api.notify_task_finished("MyAgent", toastMessage, status)).catch(() => {});
+      } catch (_err) {
+        // 忽略桌面通知 bridge 异常
+      }
+      return;
+    }
+
+    unreadFinishedCount += 1;
+    const prefix = status === "failed" ? "[失败]" : "[完成]";
+    document.title = unreadFinishedCount > 1
+      ? `${prefix}(${unreadFinishedCount}) ${safeTitle} - MyAgent`
+      : `${prefix} ${safeTitle} - MyAgent`;
+
+    if (typeof window.Notification === "function" && window.Notification.permission === "granted") {
+      try {
+        const notice = new window.Notification(`MyAgent · ${statusText}`, {
+          body: `会话「${safeTitle}」${statusText}`,
+          tag: `myagent-task-${finishedTaskId}`,
+        });
+        notice.onclick = () => {
+          try {
+            window.focus();
+          } catch (_err) {}
+          if (sessionId) selectSession(sessionId);
+          notice.close();
+        };
+      } catch (_err) {
+        // 忽略浏览器 Notification 异常
+      }
+    }
+  }
+
+  function detectFinishedTrackedTasks(runningItems, allSessions) {
+    if (!Array.isArray(runningItems) || !Array.isArray(allSessions)) return;
+    const activeIds = new Set();
+    runningItems.forEach((item) => {
+      if (item && item.task_id) activeIds.add(item.task_id);
+    });
+    const sessionMap = new Map();
+    allSessions.forEach((sess) => {
+      if (sess && sess.id) sessionMap.set(sess.id, sess);
+    });
+
+    for (const [trackedId, prev] of trackedRunningTasks.entries()) {
+      if (activeIds.has(trackedId)) continue;
+      trackedRunningTasks.delete(trackedId);
+      const sess = prev.sessionId ? sessionMap.get(prev.sessionId) : null;
+      const finalStatus = sess && sess.status ? sess.status : "completed";
+      if (finalStatus === "completed" || finalStatus === "failed") {
+        notifyTaskFinished({
+          taskId: trackedId,
+          sessionId: prev.sessionId,
+          title: (sess && sess.title) || prev.title,
+          status: finalStatus,
+          isBackground: prev.sessionId ? prev.sessionId !== activeSessionId : true,
+        });
+      }
+    }
+    seedTrackedRunningTasks(runningItems);
   }
 
   function shouldStickToBottom() {
@@ -924,6 +1132,9 @@
       const response = await fetch("/api/sessions");
       const payload = await readJson(response);
       if (!response.ok) return;
+      if (Array.isArray(payload.running_sessions) && Array.isArray(payload.sessions)) {
+        detectFinishedTrackedTasks(payload.running_sessions, payload.sessions);
+      }
       if (Array.isArray(payload.running_sessions)) {
         renderRunningSessions(payload.running_sessions);
       }
@@ -1026,6 +1237,7 @@
       stopSessionBtn.addEventListener("click", async () => {
         stopSessionBtn.disabled = true;
         stopSessionBtn.textContent = "停止中…";
+        if (item.task_id) manuallyStoppedTaskIds.add(item.task_id);
         try {
           const resp = await fetch(`/api/tasks/${encodeURIComponent(item.task_id)}/stop`, {
             method: "POST",
@@ -1388,13 +1600,44 @@
     const renderer = window.MyAgentMarkdown;
     if (renderer && typeof renderer.renderMarkdown === "function") {
       target.className = "text markdown";
+      if (!target.dataset.imgBust) {
+        target.dataset.imgBust = nextImageBustToken();
+      }
+      target.dataset.imgRev = String(workspaceImageRev);
       const ws = workspaceInput ? workspaceInput.value.trim() : "";
-      target.innerHTML = renderer.renderMarkdown(text, { workspace: ws });
+      target.innerHTML = renderer.renderMarkdown(text, {
+        workspace: ws,
+        cacheBust: target.dataset.imgBust,
+      });
       hydrateRenderedImages(target);
       return;
     }
     target.className = "text";
     target.textContent = text;
+  }
+
+  function refreshRenderedWorkspaceImages() {
+    if (!messagesEl) return;
+    const refreshToken = nextImageBustToken();
+    messagesEl.querySelectorAll(".md-img-wrap").forEach((wrap) => {
+      const rawSrc = wrap.dataset.imgSrc || "";
+      if (!/^\/api\/workspace\/file\b/.test(rawSrc)) return;
+      const body = wrap.closest(".text.markdown");
+      if (body && Number(body.dataset.imgRev || 0) >= workspaceImageRev) return;
+      const img = wrap.querySelector("img.md-img");
+      if (!img) return;
+      const nextSrc = bustWorkspaceImageUrl(rawSrc, refreshToken);
+      if (nextSrc === rawSrc) return;
+      wrap.dataset.imgSrc = nextSrc;
+      loadedImageUrls.add(nextSrc);
+      img.src = nextSrc;
+    });
+    messagesEl.querySelectorAll(".text.markdown").forEach((body) => {
+      if (Number(body.dataset.imgRev || 0) < workspaceImageRev) {
+        body.dataset.imgBust = refreshToken;
+        body.dataset.imgRev = String(workspaceImageRev);
+      }
+    });
   }
 
   function addAssistantMessage(text, timestamp, messageId = null) {
@@ -2073,6 +2316,10 @@
       case "tool.finished": {
         turnHasOutput = false;
         finishToolCard(data.tool_call_id, data, event.task_id);
+        if (["write_file", "run_command", "run_subagent"].includes(data.name) && data.ok !== false) {
+          workspaceImageRev += 1;
+          taskMutatedWorkspace = true;
+        }
         if (["run_command", "command_status", "stop_command"].includes(data.name)) {
           refreshJobs();
         }
@@ -2113,20 +2360,21 @@
         break;
       }
       case "task.completed": {
-        finishRun("completed", data);
+        finishRun("completed", data, event.task_id);
         break;
       }
       case "task.failed": {
         markThinkingStopped("error");
         addNotice("failed", data.message || data.error || "任务执行失败。");
-        finishRun("failed", data);
+        finishRun("failed", data, event.task_id);
         break;
       }
       case "task.stopped": {
+        if (event.task_id) manuallyStoppedTaskIds.add(event.task_id);
         markRunningToolsStopped(event.task_id);
         markThinkingStopped("stopped");
         addNotice("stopped", data.message || "任务已停止。");
-        finishRun("stopped", data);
+        finishRun("stopped", data, event.task_id);
         break;
       }
       default:
@@ -2134,9 +2382,14 @@
     }
   }
 
-  function finishRun(status, data) {
+  function finishRun(status, data, finishedTaskId = null) {
+    const resolvedTaskId = finishedTaskId || taskId;
     clearTyping();
     clearStreamingMessages();
+    if (taskMutatedWorkspace) {
+      refreshRenderedWorkspaceImages();
+      taskMutatedWorkspace = false;
+    }
     turnHasOutput = false;
     streamingDeltaChars = 0;
     if (data && data.finished_at) finishedAt = Date.parse(data.finished_at) || Date.now();
@@ -2145,6 +2398,19 @@
     setRunning(false);
     submitting = false;
     closeEvents();
+    if (resolvedTaskId) {
+      trackedRunningTasks.delete(resolvedTaskId);
+      if (status === "completed" || status === "failed") {
+        const titleText = crumbTitle ? crumbTitle.textContent : "当前会话";
+        notifyTaskFinished({
+          taskId: resolvedTaskId,
+          sessionId: activeSessionId,
+          title: titleText,
+          status,
+          isBackground: false,
+        });
+      }
+    }
     refreshSessions();
     refreshSubagents();
     focusInputIfIdle();
@@ -2516,6 +2782,7 @@
       renderContextRing();
     }
     if (Array.isArray(state.running_sessions)) {
+      seedTrackedRunningTasks(state.running_sessions);
       renderRunningSessions(state.running_sessions);
     }
     if (Array.isArray(state.jobs)) {
@@ -2558,6 +2825,7 @@
     const hasContent = Boolean(session.has_content || transcript.length);
     activeSessionId = hasContent ? (session.id || null) : null;
     if (Array.isArray(state.running_sessions)) {
+      seedTrackedRunningTasks(state.running_sessions);
       renderRunningSessions(state.running_sessions);
     }
     if (Array.isArray(state.workspace_groups)) {
@@ -3521,13 +3789,22 @@
       clearPendingAttachments();
       autoSize();
       taskId = payload.task_id;
-      if (payload.session && payload.session.id) {
-        activeSessionId = payload.session.id;
+      const resolvedSessId = payload.session && payload.session.id ? payload.session.id : activeSessionId;
+      const resolvedTitle = (payload.session && payload.session.title) || truncate(prompt || "查看图片", 28);
+      if (resolvedSessId) {
+        activeSessionId = resolvedSessId;
         sessionDrafts.delete(draftKeyForSession(activeSessionId));
-        setCrumb(payload.session.title || truncate(prompt || "查看图片", 28), true);
-      } else {
-        setCrumb(truncate(prompt || "查看图片", 28), true);
       }
+      setCrumb(resolvedTitle, true);
+      if (taskId) {
+        trackedRunningTasks.set(taskId, {
+          sessionId: resolvedSessId || "",
+          title: resolvedTitle,
+          workspace,
+        });
+      }
+      taskMutatedWorkspace = false;
+      maybeRequestBrowserNotificationPermission();
       updateToolCount(messagesEl.querySelectorAll(".tool").length);
       startedAt = null;
       finishedAt = null;
@@ -3550,6 +3827,7 @@
 
   async function stopTask() {
     if (!taskId) return;
+    manuallyStoppedTaskIds.add(taskId);
     stopBtn.disabled = true;
     stopBtn.textContent = "停止中…";
     try {
@@ -3630,8 +3908,9 @@
     if (!btn) return;
     const wrap = btn.closest(".md-img-wrap");
     if (!wrap || wrap.classList.contains("error")) return;
-    const src = wrap.dataset.imgSrc || "";
-    if (!src) return;
+    const rawSrc = wrap.dataset.imgSrc || "";
+    if (!rawSrc) return;
+    const src = bustWorkspaceImageUrl(rawSrc);
     const caption = wrap.dataset.imgRaw || wrap.dataset.imgAlt || "";
     openLightbox(src, caption);
   }
@@ -3859,6 +4138,19 @@
     if (chooseWorkspaceBtn) chooseWorkspaceBtn.addEventListener("click", chooseWorkspace);
     window.addEventListener("pywebviewready", setupDesktopShell);
     window.addEventListener("resize", syncAllViewSwitchInks);
+    window.addEventListener("focus", clearUnreadTitleAlert);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) clearUnreadTitleAlert();
+    });
+    if (toastBanner) {
+      toastBanner.addEventListener("click", () => {
+        const handler = toastClickHandler;
+        if (typeof handler === "function") {
+          hideToastNow();
+          handler();
+        }
+      });
+    }
     composerWrap.addEventListener("mousedown", (event) => {
       if (event.button !== 0) return;
       const target = event.target;

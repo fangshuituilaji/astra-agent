@@ -528,12 +528,28 @@ class ApiTestCase(unittest.TestCase):
         with self.make_client(ScriptedModel()) as client:
             ok = client.get(
                 "/api/workspace/file",
-                params={"path": "experiment_outputs/plot.png", "workspace": self.workspace},
+                params={"path": "experiment_outputs/plot.png", "workspace": self.workspace, "v": "1"},
             )
             self.assertEqual(ok.status_code, 200)
             self.assertEqual(ok.headers.get("content-type"), "image/png")
             self.assertEqual(ok.headers.get("x-content-type-options"), "nosniff")
+            self.assertIn("no-store", ok.headers.get("cache-control", ""))
+            self.assertNotIn("etag", ok.headers)
+            self.assertNotIn("last-modified", ok.headers)
             self.assertEqual(ok.content, png_bytes)
+
+            # 原地覆盖同名图片后立即可读到新字节
+            new_png_bytes = base64.b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mNk+M9QzwAEjAwMAC6GAwH4x4nXAAAAAElFTkSuQmCC"
+            )
+            img_path.write_bytes(new_png_bytes)
+            refreshed = client.get(
+                "/api/workspace/file",
+                params={"path": "experiment_outputs/plot.png", "workspace": self.workspace, "v": "2"},
+            )
+            self.assertEqual(refreshed.status_code, 200)
+            self.assertEqual(refreshed.content, new_png_bytes)
+            self.assertNotEqual(refreshed.content, png_bytes)
 
             traversal = client.get(
                 "/api/workspace/file",

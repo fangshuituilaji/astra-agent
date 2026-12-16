@@ -14,7 +14,7 @@ from urllib.parse import unquote
 
 from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import __version__
@@ -421,7 +421,9 @@ def create_app(
     async def get_workspace_image_file(
         path: str = Query(..., min_length=1, max_length=1000),
         workspace: str | None = Query(default=None),
+        v: str | None = Query(default=None, max_length=64),
     ) -> Any:
+        del v
         ws_root = (
             (workspace or "").strip()
             or (task_manager.session.workspace or "").strip()
@@ -445,22 +447,32 @@ def create_app(
                     ),
                 )
             with open(target, "rb") as handle:
-                head = handle.read(64)
+                raw_bytes = handle.read(MAX_IMAGE_BYTES + 1)
         except OSError:
             return JSONResponse(status_code=404, content=_error_detail("无法读取图片文件。"))
 
-        detected = detect_image_info(head)
+        if len(raw_bytes) > MAX_IMAGE_BYTES:
+            return JSONResponse(
+                status_code=413,
+                content=_error_detail(
+                    f"图片文件超过 {MAX_IMAGE_BYTES // (1024 * 1024)} MB 上限，无法预览。"
+                ),
+            )
+
+        detected = detect_image_info(raw_bytes[:64])
         if detected is None:
             return JSONResponse(
                 status_code=415,
                 content=_error_detail("仅支持内嵌预览 PNG/JPEG/WEBP/GIF/BMP 格式的真实图片文件。"),
             )
         mime_type, _ext, _w, _h = detected
-        return FileResponse(
-            path=target,
+        return Response(
+            content=raw_bytes,
             media_type=mime_type,
             headers={
-                "Cache-Control": "no-cache",
+                "Cache-Control": "no-store, no-cache, must-revalidate",
+                "Pragma": "no-cache",
+                "Expires": "0",
                 "X-Content-Type-Options": "nosniff",
             },
         )

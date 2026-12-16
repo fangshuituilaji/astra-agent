@@ -278,7 +278,10 @@ class AgentRunner:
             await self._finalize_partial_stream()
             await self._safe_cancel_thinking()
             await self._safe_cancel_title()
-            self.session.close_running_tools()
+            self.session.close_running_tools(
+                message="任务已停止，工具调用未完成。",
+                code="stopped",
+            )
             self.session.record_notice(task.id, "stopped", "任务已停止。")
             await self._publish_context_usage(streaming=False)
             await self._finish(
@@ -292,7 +295,10 @@ class AgentRunner:
             await self._safe_cancel_thinking()
             await self._safe_cancel_title()
             task.error = exc.message
-            self.session.close_running_tools()
+            self.session.close_running_tools(
+                message=exc.message or "模型请求失败，工具调用未完成。",
+                code="failed",
+            )
             self.session.record_notice(task.id, "failed", exc.message)
             await self._publish_context_usage(streaming=False)
             await self._finish(
@@ -305,7 +311,10 @@ class AgentRunner:
             await self._finalize_partial_stream()
             await self._safe_cancel_thinking()
             await self._safe_cancel_title()
-            self.session.close_running_tools()
+            self.session.close_running_tools(
+                message="任务已停止，工具调用未完成。",
+                code="stopped",
+            )
             task.error = "任务已停止。"
             self.session.record_notice(task.id, "stopped", "任务已停止。")
             await self._publish_context_usage(streaming=False)
@@ -323,7 +332,10 @@ class AgentRunner:
             await self._safe_cancel_title()
             message = f"任务执行异常：{type(exc).__name__}"
             task.error = message
-            self.session.close_running_tools()
+            self.session.close_running_tools(
+                message=message,
+                code="failed",
+            )
             self.session.record_notice(task.id, "failed", message)
             await self._publish_context_usage(streaming=False)
             await self._finish(

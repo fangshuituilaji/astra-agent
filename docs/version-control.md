@@ -18,6 +18,7 @@
 
 | 版本 | 日期 | 状态 | 核心主题 |
 |---|---|---|---|
+| `v0.7.0` | 2026-12-16 | 开发中 | 新增会话任务结束提醒（页内 Toast 与后台会话一键跳转、柔和提示音、桌面原生通知/任务栏闪烁与浏览器系统通知），并修复任务停止/崩溃后未闭合 `tool_call_id` 上下文损坏、绿色版打包携带真实 `.env` 泄露风险及工作区同名图片覆盖更新缓存问题 |
 | `v0.6.2` | 2026-12-16 | 已发布 | 修复子 Agent 输出未回传主 Agent 的缺陷（同步调用时最终输出作为 `run_subagent` 工具返回值返回并写入主 Agent 对话上下文；后台调用完成后自动回传并唤醒主 Agent 继续回复并注入完整结果，失败回传明确错误、停止不唤醒，前端自动续播续跑任务） |
 | `v0.6.1` | 2026-12-15 | 已发布 | 修复不同会话共用同一模型的缺陷，实现会话级独立模型配置（`Session.model_selection` 独立持久化主模型/思考强度/摘要模型，按 `session_id` 隔离切换、并发路由与上下文窗口重算，切回历史会话或重启自动恢复各自模型配置） |
 | `v0.6.0` | 2026-12-15 | 已发布 | 多会话并发运行与独立状态管理（后端按会话隔离运行任务与启动期模型快照、支持运行中自由新建/切换会话与 SSE 续播、侧栏实时运行旋转指示及「任务」视图运行中会话总览、兼容多标签 `session_id` 隔离） |
@@ -35,6 +36,16 @@
 | `v0.2.1` | 2026-12-12 | 已发布 | 修复桌面端命令工具弹出黑框窗口与 AI 输出文本无法选择复制的问题 |
 | `v0.2.0` | 2026-12-12 | 已发布 | Markdown 安全渲染、静态资源防缓存、多目录持久化会话、自动/手动标题、`.myagent` 统一与 Windows 安装包 |
 | `v0.1.0` | 2026-12-10 | 已发布 | 本地工作台闭环、思考流式分段摘要与原生桌面启动器 |
+
+---
+
+### v0.7.0（2026-12-16 · 开发中）
+
+聚焦安全边界加固、会话恢复可靠性、图片刷新体验与任务完成主动提醒：
+- 任务停止/崩溃后未闭合工具上下文自动修复（`app/sessions.py`、`app/tasks.py`、`app/agent.py`）：新增 `repair_unclosed_tool_calls` 与 `sanitize_loaded_messages`，在 `SessionStore._read_file`、`Session.from_dict` 加载历史会话及 `Session.close_running_tools`（覆盖 `AgentRunner.run` 的 `TaskStopped` / `CancelledError` / `ModelError` / 兜底异常分支）中，为所有未闭合的 `assistant.tool_calls` 按原序补齐结构化 JSON 错误消息（`role="tool"`），避免停止或异常重启后下一轮请求被模型接口拒绝。
+- 绿色版零密钥产物边界（`tools/build_desktop.py`、`tests/test_installer.py`、`tests/test_desktop.py`）：将 `ENV_FILES` 收敛为仅 `(".env.example",)` 并新增 `sync_dist_env_files` 显式清理残留 `dist/MyAgent/.env`，确保绿色版与安装包均不携带构建机真实 `.env`，补充自动化校验测试。
+- 工作区同名图片覆盖更新强防缓存（`app/main.py`、`static/markdown.js`、`static/app.js`）：`GET /api/workspace/file` 改为直读校验后字节返回 `Response`（去除 `ETag`/`Last-Modified`，返回 `Cache-Control: no-store, no-cache, must-revalidate`、`Pragma: no-cache`、`Expires: 0`、`X-Content-Type-Options: nosniff` 并支持可选 `v` 参数）；`sanitizeImageUrl` 支持 `options.cacheBust`；前端为每条消息绑定流式期稳定的 `data-img-bust` 令牌、在写文件/命令/子 Agent 工具完成后平滑刷新历史消息中的工作区图片，并在灯箱预览时携带最新防缓存参数。
+- 会话任务结束多通道提醒（`app/desktop.py`、`static/app.js`、`static/styles.css`）：覆盖当前会话 SSE 终态与多会话并发后台轮询终态检测（按 `task_id` 去重，手动停止 `stopped` 不打扰）；任务完成或失败时发送页内 Toast 提示（后台并发会话支持一键点击跳转切回该会话）与 Web Audio 柔和提示音；窗口不在前台时，桌面版经 `DesktopBridge.notify_task_finished` 触发零依赖 Win32 `Shell_NotifyIconW`（`NIF_INFO`）系统通知与 `FlashWindowEx` 任务栏闪烁，Web 版触发浏览器 `Notification` 与页签 `document.title` 提示。
 
 ---
 

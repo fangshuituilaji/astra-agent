@@ -34,6 +34,7 @@
 - 聚焦测试：`tests.test_agent`、`tests.test_subagents`、`tests.test_steer`、`tests.test_thinking`、`tests.test_models`、`tests.test_context_usage`
 - 浏览器验证：涉及思考展示、模型切换、正文流式输出、子 Agent 派发、运行中插话或停止中断时，用假 Magpie 网关验证模型列表拉取、主模型/思考摘要模型独立切换、刷新持久化、“流式”场景、“短思考”、“停止”场景、“子Agent”场景、“后台子Agent完成后主Agent自动续跑”场景以及“插话”场景（确认运行中输入框保持可用，直接发新消息立即中断运行中工具/请求、展示新消息气泡并保留此前上下文继续完成、刷新可恢复）
 - 达成目标与通过标准：
+  - **（`v0.7.0`）任务在工具执行阶段触发手动停止（`TaskStopped`）、任务取消（`CancelledError`）或异常（`ModelError`/未知异常）时，`session.messages` 中全部未闭合的 `tool_call_id` 必须按原序自动补齐结构化 `role="tool"` 错误消息，确保停止后下一轮续聊请求不被模型接口拒绝。**
   - 运行中通过 `POST /api/tasks/{task_id}/steer` 发送新消息时，立即取消在途流式请求或终止运行中的工具/子 Agent，此前全部 `messages` 前缀、`system` 提示词、`tools` 定义与 `prompt_cache_key`/粘性请求头 100% 字节一致，且流式中断满足严格角色交替（保留 `reasoning_content`）、多工具中断闭合全部 `tool_call_id`；任务已结束时返回 `409`（`code="task_finished"`）供前端自动回退。
   - 主模型可通过 `run_subagent` / `subagent_status` 自主派发并定义子 Agent 模型与思考强度（支持同步、同轮并行与后台模式）；子 Agent 复用 6 个基础工具（不含子 Agent 工具防递归），全程零思考摘要模型调用（长思考保留原文），所有子 Agent 接口严格只读（写方法返回 `405`），进展持久化于会话并在主任务停止时联动终止；已结束且闲置超 5 分钟的子 Agent 自动从 `list_for_session` / `/api/subagents` 与「任务」列表/角标剔除，同时保留 `/api/subagents/{id}` 只读详情回看。
   - 子 Agent 最终输出完整回传主 Agent：同步调用 `run_subagent` 时，最终输出作为工具返回值返回并写入主 Agent 对话上下文，下一轮模型请求可读到 `result` 全文；后台 `background=true` 子 Agent 完成后自动唤醒同一会话主 Agent 继续回复（父任务运行中并入当前上下文继续执行；父任务已结束则在同会话创建不产生用户气泡的内部续跑任务，会话忙时排队不并发；失败回传明确错误，停止不唤醒），前端自动续播续跑任务，`subagent_status` 返回完整结果；原有并行子 Agent、只读接口、持久化、停止联动与 5 分钟清理行为不回归。
@@ -51,7 +52,7 @@
 - 聚焦测试：`tests.test_api`、`tests.test_config`
 - 浏览器验证：涉及路由、SSE 或静态资源加载策略时，检查页面 Network 请求均带 `?v=<12位哈希>` 与 `Cache-Control: no-store`，且无控制台报错
 - 达成目标与通过标准：
-  - 任务冲突（`409`）、不存在任务/会话（`404`）、参数校验失败（`422`）、超限请求体（`413`）、配置缺失（`503`）均返回可读中文提示，API 密钥不出现在 HTML、响应体或日志中；`GET /api/workspace/file` 严格拦截目录穿越（`403`）与非位图/`.svg`/`.env` 文件（`415`），仅返回合法图片并附 `nosniff`。
+  - 任务冲突（`409`）、不存在任务/会话（`404`）、参数校验失败（`422`）、超限请求体（`413`）、配置缺失（`503`）均返回可读中文提示，API 密钥不出现在 HTML、响应体或日志中；`GET /api/workspace/file` 严格拦截目录穿越（`403`）与非位图/`.svg`/`.env` 文件（`415`），仅返回合法图片并附 `nosniff`，**（`v0.7.0`）且返回 `Cache-Control: no-store` 与无 `ETag`/`Last-Modified`，原地覆盖工作区图片后立即可读取到最新字节**。
   - `Last-Event-ID` SSE 断点续传与心跳正常，终态后连接正常关闭。
   - 配置加载严格遵循 `真实环境变量 > ~/.myagent/.env > 程序目录 .env` 优先级，支持 `MYAGENT_HOME` 隔离；`/` 与 `/static/*` 全部返回 `Cache-Control: no-store` 且资源带内容哈希。
 
@@ -59,8 +60,10 @@
 
 - 对应代码：`static/markdown.js`、`static/vendor/katex/`、`static/app.js`、`static/styles.css`、`static/index.html`
 - 聚焦测试：`tests.test_markdown`（经 Node.js 真实执行 `static/markdown.js` 与离线 KaTeX）、`tests.test_context_window_demos`
-- 浏览器验证：涉及前端任意改动必测；用假模型触发“Markdown”/“排版”、“公式”与“高上下文”场景，核对实时渲染、刷新恢复、离线 KaTeX 字体加载、会话栏上下文环形微表（草稿实时预估、流式更新、切换模型重算、临界预警与一键新开会话）与视觉无溢出
+- 浏览器验证：涉及前端任意改动必测；用假模型触发“Markdown”/“排版”、“公式”与“高上下文”场景，核对实时渲染、刷新恢复、离线 KaTeX 字体加载、会话栏上下文环形微表（草稿实时预估、流式更新、切换模型重算、临界预警与一键新开会话）与视觉无溢出；**（`v0.7.0`）核对原地覆盖工作区同名图片后对话区与灯箱无需改名即可显示最新图片，以及当前/后台会话任务完成或失败时页内 Toast、后台跳转与页签标题提醒闭环（手动停止不触发打扰提示）**
 - 达成目标与通过标准：
+  - **（`v0.7.0`）`static/markdown.js` 的 `sanitizeImageUrl` 在传入 `options.cacheBust` 时为 `/api/workspace/file` 自动附加 `v=` 防缓存参数，未传时保持原格式；`static/app.js` 在流式渲染期保持单消息图片令牌稳定、任务结束时平滑刷新旧消息工作区图片且灯箱携带最新防缓存参数。**
+  - **（`v0.7.0`）会话任务完成或失败时按 `task_id` 去重触发页内 Toast（后台并发会话支持点击切回）与柔和提示音，失焦时触发桌面通知/任务栏闪烁或浏览器系统通知与标题提示，手动停止不触发打扰提醒。**
   - 标题、段落换行、加粗/斜体/删除线、行内与围栏代码（含反斜杠路径与多反引号）、引用块、多级嵌套列表、GFM 表格（含对齐、代码与公式内 `|`/`\|`、转义 `\|`、横向滚动）、工作目录/附件图片 `![alt](src)`（含折行写法与灯箱放大）与安全外链均正确排版，标识符内下划线与单 `~` 不被误解析。
   - 行内数学公式（`\(...\)`、`$...$`）、块级数学公式（`\[...\]`、`$$...$$`、常见数学环境）及希腊字母/上下标/运算符在正文、表格、列表与引用块中均离线正常渲染，超宽块级公式支持横向滚动；代码块、货币文本（`$100`、`$5-$10`）与流式未闭合公式不被误伤，非法公式安全降级。
   - 原始 HTML（`<script>`、`<img>`、`<a>` 等）全部转义，KaTeX 强制 `trust: false` 拦截公式内危险指令，非白名单协议（`javascript:`、`data:`）与 `.svg` 不生成链接或图片，页面对话区零可执行恶意节点、零弹窗、零控制台报错。
@@ -72,7 +75,7 @@
 - 聚焦测试：`tests.test_sessions`、`tests.test_concurrent_sessions`
 - 浏览器验证：涉及会话存储、标题、侧栏或多会话并发改动必测；准备两个临时工作目录（配合隔离 `MYAGENT_HOME`），完成“双目录建会话 → 不停止会话 A 直接新建并并发启动会话 B（切换模型不冲突）→ 侧栏双运行指示与「任务」视图运行中会话总览 → 切回续看/独立停止 A 且不影响 B 完成 → 自动/手动改标题 → 重启后端进程 → 刷新恢复双目录与标题 → 切换会话追问暗号验证上下文记忆”闭环
 - 达成目标与通过标准：
-  - 会话以独立 JSON 原子写入 `%USERPROFILE%\.myagent\sessions\`，非法会话 ID 拒绝、损坏文件自动跳过、异常中断残留的 `running`/`streaming` 状态加载时自动修正为 `stopped`；点“新建任务”不产生空文件。
+  - 会话以独立 JSON 原子写入 `%USERPROFILE%\.myagent\sessions\`，非法会话 ID 拒绝、损坏文件自动跳过、异常中断残留的 `running`/`streaming` 状态加载时自动修正为 `stopped`，**（`v0.7.0`）且同步自动修复 `messages` 中未闭合的 `tool_call_id` 补齐结构化 `role="tool"` 错误消息**；点“新建任务”不产生空文件。
   - 支持最多 `MAX_CONCURRENT_SESSIONS`（16）个会话同时并发执行，同会话运行中重复 `POST /api/tasks` 返回 `409`（支持 `/steer` 插话），跨会话自由新建、切换、独立停止与独立删除（后台运行中会话禁止删除返回 `409`，空闲会话可正常删除）；每个会话独立保存 `model_selection`（主模型、思考强度、摘要模型），按 `session_id` 隔离切换、并发请求路由与上下文窗口重算，切回历史会话或重启后各自恢复，且不影响其他并发会话与子 Agent 默认继承；支持 `POST /api/tasks` 显式 `session_id`/`new_session` 与 `GET /api/state?session_id=` 多标签页隔离；应用关闭时自动停止全部并发任务。
   - 首条用户输入触发 `generate_title` 必须显式携带 `thinking: {"type": "disabled"}`，异步完成后通过 SSE 更新界面；失败静默降级不阻塞主任务；用户手动修改标题后锁定 `title_source="user"`（含后台运行中改名），异步自动标题绝不覆盖；侧栏收起时通过顶栏原地修改标题可实时保存并同步至侧栏列表。
   - 不同工作目录会话按归一化目录准确归类（同名末级目录附父目录区分），重启服务后切回会话自动同步工作目录并完整恢复多轮对话上下文。
@@ -86,8 +89,8 @@
   - 非静默直接启动 `MyAgent-Setup.exe` 与 `Uninstall.exe` 确认图形窗口正常渲染、按钮完整且无 `Unhandled exception` 弹窗。
   - 使用隔离目录与独立测试注册表键实测“静默安装 → 启动安装版 `MyAgent.exe` 核对原生窗口与持久化会话加载 → 覆盖更新确认 `.myagent` 数据 100% 保留 → 静默卸载清理程序目录与注册表且默认保留 `.myagent` 数据”。
 - 达成目标与通过标准：
-  - 双击 `MyAgent.exe` 弹出无浏览器外壳、无控制台的原生窗口，启用 `text_select=True` 支持选中复制，尺寸自适应且 ≥ 1024×640，端口冲突自动切空闲端口，关窗进程退出码为 `0` 且端口释放。
-  - 安装包载荷 0 密钥泄露；覆盖更新不破坏 `.myagent/.env`、`config.json` 与 `sessions/`；安装与卸载图形界面零 `TclError` 或控件裁切。
+  - 双击 `MyAgent.exe` 弹出无浏览器外壳、无控制台的原生窗口，启用 `text_select=True` 支持选中复制，尺寸自适应且 ≥ 1024×640，端口冲突自动切空闲端口，关窗进程退出码为 `0` 且端口释放；**（`v0.7.0`）`DesktopBridge.notify_task_finished` 可在后台安全调度 Win32 通知与任务栏闪烁并在异常环境静默降级**。
+  - 安装包载荷 0 密钥泄露；**（`v0.7.0`）`tools/build_desktop.py` 仅复制 `.env.example` 并清理残留 `.env`，绿色版目录 `dist/MyAgent/` 与安装包载荷均经自动化测试校验不存在真实 `.env`**；覆盖更新不破坏 `.myagent/.env`、`config.json` 与 `sessions/`；安装与卸载图形界面零 `TclError` 或控件裁切。
 
 ### 2.7 文档一致性
 

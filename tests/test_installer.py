@@ -9,7 +9,8 @@ import unittest
 import zipfile
 from pathlib import Path
 
-from tools.build_installer import create_payload_zip
+from tools import build_desktop
+from tools.build_installer import PAYLOAD_ZIP, create_payload_zip
 from tools.installer_app import (
     META_FILE_NAME,
     ensure_user_home_initialized,
@@ -171,6 +172,35 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(install_rc, 0)
         uninstall_rc = run_uninstall_gui(target_dir=self.root / "gui_target", auto_close_ms=80)
         self.assertEqual(uninstall_rc, 0)
+
+    def test_desktop_sync_env_excludes_and_removes_real_env(self):
+        self.assertNotIn(".env", build_desktop.ENV_FILES)
+        self.assertIn(".env.example", build_desktop.ENV_FILES)
+
+        fake_root = self.root / "repo"
+        fake_root.mkdir()
+        (fake_root / ".env").write_text("DEEPSEEK_API_KEY=real-secret\n", encoding="utf-8")
+        (fake_root / ".env.example").write_text("DEEPSEEK_API_KEY=sk-example\n", encoding="utf-8")
+
+        fake_dist = self.root / "dist_myagent"
+        fake_dist.mkdir()
+        (fake_dist / ".env").write_text("DEEPSEEK_API_KEY=stale-secret\n", encoding="utf-8")
+
+        build_desktop.sync_dist_env_files(root=fake_root, dist_dir=fake_dist)
+        self.assertFalse((fake_dist / ".env").exists())
+        self.assertTrue((fake_dist / ".env.example").is_file())
+        self.assertIn("sk-example", (fake_dist / ".env.example").read_text(encoding="utf-8"))
+
+    def test_existing_dist_and_payload_do_not_contain_real_env(self):
+        if build_desktop.DIST_DIR.is_dir():
+            self.assertFalse(
+                (build_desktop.DIST_DIR / ".env").exists(),
+                f"绿色版目录不得包含真实 .env：{build_desktop.DIST_DIR / '.env'}",
+            )
+        if PAYLOAD_ZIP.is_file():
+            with zipfile.ZipFile(PAYLOAD_ZIP, "r") as archive:
+                names = {name.lower() for name in archive.namelist()}
+            self.assertNotIn(".env", names)
 
 
 if __name__ == "__main__":

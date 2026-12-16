@@ -65,6 +65,98 @@ def sanitize_loaded_transcript(transcript: list[dict[str, Any]]) -> list[dict[st
     return cleaned
 
 
+def repair_unclosed_tool_calls(
+    messages: list[dict[str, Any]],
+    *,
+    code: str = "stopped",
+    message: str = "上次运行已中断，工具调用未完成。",
+) -> tuple[list[dict[str, Any]], bool]:
+    """为尚未产生 role="tool" 回应的 assistant.tool_calls 按原序补齐结构化错误消息。"""
+    if not isinstance(messages, list):
+        return [], False
+
+    repaired: list[dict[str, Any]] = []
+    changed = False
+    index = 0
+    total = len(messages)
+
+    while index < total:
+        raw = messages[index]
+        if not isinstance(raw, dict):
+            changed = True
+            index += 1
+            continue
+
+        item = copy.deepcopy(raw)
+        repaired.append(item)
+        index += 1
+
+        if item.get("role") != "assistant":
+            continue
+        tool_calls = item.get("tool_calls")
+        if not isinstance(tool_calls, list) or not tool_calls:
+            continue
+
+        expected_ids: list[str] = []
+        for call in tool_calls:
+            if not isinstance(call, dict):
+                continue
+            call_id = str(call.get("id") or "").strip()
+            if call_id and call_id not in expected_ids:
+                expected_ids.append(call_id)
+        if not expected_ids:
+            continue
+
+        answered: set[str] = set()
+        while index < total:
+            nxt = messages[index]
+            if not isinstance(nxt, dict):
+                changed = True
+                index += 1
+                continue
+            if nxt.get("role") != "tool":
+                break
+            nxt_copy = copy.deepcopy(nxt)
+            repaired.append(nxt_copy)
+            nxt_id = str(nxt_copy.get("tool_call_id") or "").strip()
+            if nxt_id:
+                answered.add(nxt_id)
+            index += 1
+
+        missing_ids = [call_id for call_id in expected_ids if call_id not in answered]
+        if missing_ids:
+            error_payload = json.dumps(
+                {
+                    "ok": False,
+                    "data": {},
+                    "error": {"code": code, "message": message},
+                    "duration_ms": 0,
+                },
+                ensure_ascii=False,
+            )
+            for call_id in missing_ids:
+                repaired.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "content": error_payload,
+                    }
+                )
+            changed = True
+
+    return repaired, changed
+
+
+def sanitize_loaded_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """加载历史会话时修复异常中断遗留的未闭合 tool_call_id。"""
+    repaired, _ = repair_unclosed_tool_calls(
+        messages,
+        code="stopped",
+        message="上次运行已中断，工具调用未完成。",
+    )
+    return repaired
+
+
 class SessionStore:
     """管理 ~/.myagent/sessions/ 下的持久化会话文件。"""
 
@@ -150,6 +242,8 @@ class SessionStore:
             return None
         if not isinstance(data.get("messages"), list):
             data["messages"] = []
+        else:
+            data["messages"] = sanitize_loaded_messages(data["messages"])
         if not isinstance(data.get("transcript"), list):
             data["transcript"] = []
         data["transcript"] = sanitize_loaded_transcript(data["transcript"])
