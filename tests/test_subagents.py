@@ -19,7 +19,7 @@ from app.background_jobs import BackgroundJobManager
 from app.config import Settings
 from app.magpie import MagpieCatalog, ModelInfo
 from app.main import create_app
-from app.model import ModelReply
+from app.model import ModelError, ModelReply
 from app.model_manager import ModelManager
 from app.schemas import TaskState, ToolCallRequest
 from app.sessions import SessionStore
@@ -281,6 +281,19 @@ class SubAgentExecutionTests(unittest.IsolatedAsyncioTestCase):
         # 主模型系统提示词包含可用模型列表，且主模型成功为子 Agent 定义了 kimi/k3.1-pro
         self.assertIn("kimi/k3.1-pro", main_model.calls[0]["messages"][0]["content"])
         self.assertEqual(requested_models, [("kimi/k3.1-pro", "high")])
+        # 同步调用时，子 Agent 最终输出作为工具返回值进入主 Agent 下一轮上下文
+        tool_messages = [
+            message
+            for message in main_model.calls[1]["messages"]
+            if message.get("role") == "tool"
+        ]
+        self.assertEqual(len(tool_messages), 1)
+        tool_payload = json.loads(tool_messages[0]["content"])
+        self.assertTrue(tool_payload["ok"])
+        self.assertEqual(
+            tool_payload["data"]["result"],
+            "已读取 `notes.txt` 并写入 `out/summary.txt`。",
+        )
 
         # 子 Agent 拥有与主 Agent 一致的 6 个基础工具，不含 run_subagent 防止递归
         sub_tool_names = [t["function"]["name"] for t in sub_kimi.calls[0]["tools"]]
@@ -474,6 +487,70 @@ class SubAgentExecutionTests(unittest.IsolatedAsyncioTestCase):
         items = self.subagent_manager.list_for_session(self.task_manager.session)
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["status"], "stopped")
+
+    async def test_background_finished_callback_reports_failure_and_skips_stopped(self) -> None:
+        events: list[tuple[str, str | None, str]] = []
+
+        async def handler(record, parent_task, session) -> None:
+            events.append((record.status, record.error, record.result))
+
+        self.subagent_manager.background_finished_handler = handler
+        task = self.task_manager.create_task("后台回调边界测试", str(self.workspace))
+
+        class FailingModel(ScriptedSubAgentModel):
+            async def stream(self, *args, **kwargs):
+                raise ModelError("模拟子 Agent 失败")
+
+        failing_model = FailingModel("kimi/k3.1-pro", [])
+
+        def failing_factory(model, effort):
+            return failing_model, {
+                "model": model or "kimi/k3.1-pro",
+                "model_display": "Kimi K3.1 Pro",
+                "model_source": "magpie",
+                "reasoning_effort": effort,
+            }
+
+        failed = self.subagent_manager.spawn(
+            parent_task=task,
+            session=self.task_manager.session,
+            tool_call_id="bg_fail_1",
+            name="失败子 Agent",
+            prompt="触发失败",
+            workspace=str(self.workspace),
+            model_factory=failing_factory,
+            background=True,
+        )
+        await self.subagent_manager.wait(failed.subagent_id, wait_seconds=None)
+        self.assertEqual(events, [("failed", "模拟子 Agent 失败", "")])
+
+        slow_model = ScriptedSubAgentModel(
+            "kimi/k3.1-pro", [ModelReply(content="不会到达")], delay=5.0
+        )
+
+        def slow_factory(model, effort):
+            return slow_model, {
+                "model": model or "kimi/k3.1-pro",
+                "model_display": "Kimi K3.1 Pro",
+                "model_source": "magpie",
+                "reasoning_effort": effort,
+            }
+
+        stopped = self.subagent_manager.spawn(
+            parent_task=task,
+            session=self.task_manager.session,
+            tool_call_id="bg_stop_1",
+            name="停止子 Agent",
+            prompt="等待停止",
+            workspace=str(self.workspace),
+            model_factory=slow_factory,
+            background=True,
+        )
+        await asyncio.sleep(0.02)
+        await self.subagent_manager.stop_subagent(stopped.subagent_id)
+        await self.subagent_manager.wait(stopped.subagent_id, wait_seconds=None)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(stopped.status, "stopped")
 
 
 class SubAgentApiReadOnlyTests(unittest.TestCase):
@@ -679,6 +756,192 @@ class SubAgentApiReadOnlyTests(unittest.TestCase):
             self.assertNotIn("sub_expired_1", ids)
             self.assertIn("sub_fresh_1", ids)
             self.assertEqual(client.get("/api/subagents/sub_expired_1").status_code, 200)
+
+    def test_background_subagent_wakes_completed_main_task_with_result(self) -> None:
+        sub_model = ScriptedSubAgentModel(
+            "kimi/k3.1-pro",
+            [ModelReply(content="后台子 Agent 最终结论：42")],
+            delay=0.15,
+        )
+
+        class MainWithFactory(ScriptedSubAgentModel):
+            def build_subagent_client(self, model: str | None, effort: str | None):
+                return sub_model, {
+                    "model": model or "kimi/k3.1-pro",
+                    "model_display": "Kimi K3.1 Pro",
+                    "model_source": "magpie",
+                    "reasoning_effort": effort or "high",
+                }
+
+        main_model = MainWithFactory(
+            "deepseek-flash",
+            [
+                ModelReply(
+                    tool_calls=[
+                        ToolCallRequest(
+                            id="bg_main_call_1",
+                            name="run_subagent",
+                            arguments=json.dumps(
+                                {
+                                    "name": "后台计算员",
+                                    "model": "kimi/k3.1-pro",
+                                    "task": "后台计算",
+                                    "background": True,
+                                },
+                                ensure_ascii=False,
+                            ),
+                        )
+                    ]
+                ),
+                ModelReply(content="已派发后台子 Agent，稍后自动汇报。"),
+                ModelReply(content="后台子 Agent 已完成，我继续汇总结果。"),
+            ],
+        )
+        app = create_app(
+            settings=self.settings,
+            model=main_model,
+            default_workspace=self.workspace,
+            sessions_dir=Path(self.temp_dir.name) / "wake_sessions",
+            config_file=Path(self.temp_dir.name) / "wake_config.json",
+            attachments_dir=Path(self.temp_dir.name) / "wake_attachments",
+            jobs_dir=Path(self.temp_dir.name) / "wake_jobs",
+        )
+
+        with TestClient(app) as client:
+            resp = client.post(
+                "/api/tasks",
+                json={"prompt": "请派发后台子 Agent", "workspace": str(self.workspace)},
+            )
+            self.assertEqual(resp.status_code, 202)
+            first_task_id = resp.json()["task_id"]
+            deadline = time.time() + 5.0
+            wake_state = None
+            while time.time() < deadline:
+                state = client.get("/api/state").json()
+                task = state.get("task")
+                if (
+                    task
+                    and task["task_id"] != first_task_id
+                    and task["status"] in ("completed", "failed", "stopped")
+                ):
+                    wake_state = state
+                    break
+                time.sleep(0.02)
+
+            self.assertIsNotNone(wake_state, "后台子 Agent 完成后应创建并完成主 Agent 内部续跑任务")
+            assert wake_state is not None
+            self.assertTrue(wake_state["task"]["internal"])
+            self.assertEqual(wake_state["task"]["status"], "completed")
+            matching_calls = [
+                call
+                for call in main_model.calls
+                if any(
+                    "后台子 Agent 完成通知" in str(message.get("content") or "")
+                    for message in call["messages"]
+                )
+            ]
+            self.assertTrue(matching_calls)
+            self.assertTrue(
+                any(
+                    "后台子 Agent 最终结论：42" in str(message.get("content") or "")
+                    for message in matching_calls[-1]["messages"]
+                )
+            )
+            transcript = wake_state["session"]["transcript"]
+            self.assertEqual(
+                sum(1 for item in transcript if item.get("kind") == "user"), 1
+            )
+            self.assertTrue(
+                any(
+                    item.get("kind") == "assistant"
+                    and item.get("content") == "后台子 Agent 已完成，我继续汇总结果。"
+                    for item in transcript
+                )
+            )
+            sub_summary = wake_state["subagents"][0]
+            detail = client.get(f"/api/subagents/{sub_summary['subagent_id']}").json()
+            self.assertEqual(detail["subagent"]["result"], "后台子 Agent 最终结论：42")
+
+    def test_background_subagent_result_merges_into_running_main_task(self) -> None:
+        sub_model = ScriptedSubAgentModel(
+            "kimi/k3.1-pro",
+            [ModelReply(content="运行中合并结论：7")],
+            delay=0.02,
+        )
+
+        class MainWithFactory(ScriptedSubAgentModel):
+            def build_subagent_client(self, model: str | None, effort: str | None):
+                return sub_model, {
+                    "model": model or "kimi/k3.1-pro",
+                    "model_display": "Kimi K3.1 Pro",
+                    "model_source": "magpie",
+                    "reasoning_effort": effort or "high",
+                }
+
+        main_model = MainWithFactory(
+            "deepseek-flash",
+            [
+                ModelReply(
+                    tool_calls=[
+                        ToolCallRequest(
+                            id="bg_main_call_2",
+                            name="run_subagent",
+                            arguments=json.dumps(
+                                {
+                                    "name": "运行中后台员",
+                                    "model": "kimi/k3.1-pro",
+                                    "task": "后台计算",
+                                    "background": True,
+                                },
+                                ensure_ascii=False,
+                            ),
+                        )
+                    ]
+                ),
+                ModelReply(content="先给出阶段性回复。"),
+                ModelReply(content="后台子 Agent 完成，继续汇总。"),
+            ],
+            delay=0.15,
+        )
+        app = create_app(
+            settings=self.settings,
+            model=main_model,
+            default_workspace=self.workspace,
+            sessions_dir=Path(self.temp_dir.name) / "running_sessions",
+            config_file=Path(self.temp_dir.name) / "running_config.json",
+            attachments_dir=Path(self.temp_dir.name) / "running_attachments",
+            jobs_dir=Path(self.temp_dir.name) / "running_jobs",
+        )
+
+        with TestClient(app) as client:
+            resp = client.post(
+                "/api/tasks",
+                json={"prompt": "请派发后台子 Agent", "workspace": str(self.workspace)},
+            )
+            self.assertEqual(resp.status_code, 202)
+            first_task_id = resp.json()["task_id"]
+            deadline = time.time() + 5.0
+            state = {}
+            while time.time() < deadline:
+                state = client.get("/api/state").json()
+                task = state.get("task")
+                if task and task["status"] in ("completed", "failed", "stopped"):
+                    break
+                time.sleep(0.02)
+
+            self.assertEqual(state["task"]["task_id"], first_task_id)
+            self.assertFalse(state["task"]["internal"])
+            self.assertEqual(state["task"]["status"], "completed")
+            self.assertGreaterEqual(len(main_model.calls), 3)
+            third_call = json.dumps(
+                main_model.calls[2]["messages"], ensure_ascii=False
+            )
+            self.assertIn("后台子 Agent 完成通知", third_call)
+            self.assertIn("运行中合并结论：7", third_call)
+            transcript = state["session"]["transcript"]
+            self.assertEqual(
+                sum(1 for item in transcript if item.get("kind") == "user"), 1
+            )
 
 
 if __name__ == "__main__":

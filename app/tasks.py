@@ -421,6 +421,7 @@ class TaskRecord:
     attachments: list[dict[str, Any]] = field(default_factory=list)
     session_id: str = ""
     is_first_turn: bool = False
+    internal: bool = False
     id: str = field(default_factory=lambda: uuid4().hex)
     state: TaskState = TaskState.PENDING
     created_at: str = field(default_factory=utc_now_iso)
@@ -432,6 +433,7 @@ class TaskRecord:
     stop_event: asyncio.Event = field(default_factory=asyncio.Event)
     steer_event: asyncio.Event = field(default_factory=asyncio.Event)
     pending_steers: list[SteerMessage] = field(default_factory=list)
+    pending_notifications: list[str] = field(default_factory=list)
     condition: asyncio.Condition = field(default_factory=asyncio.Condition)
     runner: asyncio.Task[None] | None = None
     current_process: asyncio.subprocess.Process | None = None
@@ -496,6 +498,20 @@ class TaskRecord:
         self.steer_event.clear()
         return items
 
+    def enqueue_notification(self, content: str) -> None:
+        cleaned = (content or "").strip()
+        if cleaned:
+            self.pending_notifications.append(cleaned)
+
+    @property
+    def has_pending_notifications(self) -> bool:
+        return bool(self.pending_notifications)
+
+    def pop_notifications(self) -> list[str]:
+        items = list(self.pending_notifications)
+        self.pending_notifications.clear()
+        return items
+
     @property
     def terminal_event_sent(self) -> bool:
         return any(
@@ -511,6 +527,7 @@ class TaskRecord:
             "attachments": copy.deepcopy(self.attachments),
             "workspace": self.workspace,
             "status": self.state.value,
+            "internal": self.internal,
             "created_at": self.created_at,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
@@ -761,6 +778,7 @@ class TaskManager:
         *,
         session_id: str | None = None,
         create_new_session: bool = False,
+        internal: bool = False,
     ) -> TaskRecord:
         target = self._resolve_target_session(
             session_id=session_id,
@@ -776,7 +794,7 @@ class TaskManager:
             )
 
         att_list = copy.deepcopy(list(attachments or []))
-        is_first_turn = not target.has_content
+        is_first_turn = not target.has_content and not internal
         target.workspace = workspace
         if is_first_turn and target.title_source == "draft":
             title_seed = prompt or (
@@ -792,13 +810,15 @@ class TaskManager:
             attachments=att_list,
             session_id=target.id,
             is_first_turn=is_first_turn,
+            internal=internal,
         )
         self._live_sessions[target.id] = target
         self._tasks_by_id[task.id] = task
         self._session_tasks[target.id] = task
         if target is self.session:
             self.workspace = workspace
-        target.record_user(task.id, prompt, attachments=att_list or None)
+        if not internal:
+            target.record_user(task.id, prompt, attachments=att_list or None)
         return task
 
     def get_task(self, task_id: str) -> TaskRecord:

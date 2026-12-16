@@ -2589,6 +2589,7 @@
     setCrumb(session.title || truncate(task.prompt, 28), true);
     const terminal = ["completed", "failed", "stopped"].includes(task.status);
     if (!terminal) {
+      const isInternalTask = Boolean(task.internal);
       let userRendered = false;
       transcript.forEach((item) => {
         if (item.task_id === task.task_id) {
@@ -2600,7 +2601,7 @@
         }
         renderTranscriptItem(item);
       });
-      if (!userRendered) addUserMessage(task.prompt, task.created_at, task.attachments);
+      if (!userRendered && !isInternalTask) addUserMessage(task.prompt, task.created_at, task.attachments);
       syncHeroMode();
       updateToolCount(messagesEl.querySelectorAll(".tool").length);
       taskId = task.task_id;
@@ -3071,12 +3072,50 @@
       const response = await fetch(`/api/subagents?session_id=${encodeURIComponent(activeSessionId)}`);
       const payload = await readJson(response);
       if (!response.ok) return;
-      renderSubagents(payload.subagents || []);
+      const items = payload.subagents || [];
+      renderSubagents(items);
       if (activeSubagentId && subagentModal && !subagentModal.hidden) {
         loadSubagentDetail(activeSubagentId);
       }
+      await syncActiveSessionWakeState();
+      if (items.some((item) => item.status === "completed" || item.status === "failed")) {
+        setTimeout(() => {
+          syncActiveSessionWakeState();
+        }, 500);
+      }
     } catch (_err) {
       // 忽略静默轮询失败
+    }
+  }
+
+  async function syncActiveSessionWakeState() {
+    if (!activeSessionId) return;
+    try {
+      const response = await fetch(`/api/state?session_id=${encodeURIComponent(activeSessionId)}`);
+      const state = await readJson(response);
+      if (!response.ok) return;
+      if (state.session && state.session.id !== activeSessionId) return;
+      const serverTask = state.task;
+      if (!serverTask || !serverTask.task_id) return;
+      if (serverTask.task_id === taskId) return;
+      closeEvents();
+      taskId = null;
+      turnHasOutput = false;
+      clearStreamingMessages();
+      toolCards.clear();
+      thinkingCards.clear();
+      renderedSteerIds.clear();
+      messagesEl.innerHTML = "";
+      if (state.session && state.session.workspace) {
+        applyWorkspaceValue(state.session.workspace);
+      }
+      if (Array.isArray(state.models)) {
+        applyModelState(state);
+      }
+      renderFromState(state);
+      renderSubagents(Array.isArray(state.subagents) ? state.subagents : []);
+    } catch (_err) {
+      // 忽略静默刷新失败
     }
   }
 

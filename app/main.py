@@ -565,8 +565,7 @@ def create_app(
             return JSONResponse(status_code=404, content=_error_detail(str(exc)))
         return _build_state_payload()
 
-    @app.post("/api/tasks", status_code=202)
-    async def create_task(payload: TaskCreateRequest) -> Any:
+    async def _submit_task(payload: TaskCreateRequest, *, internal: bool = False) -> Any:
         try:
             peeked_session = task_manager.peek_target_session(
                 session_id=payload.session_id,
@@ -617,6 +616,7 @@ def create_app(
                 attachments=resolved_attachments,
                 session_id=payload.session_id,
                 create_new_session=payload.new_session,
+                internal=internal,
             )
         except SessionNotFoundError as exc:
             return JSONResponse(
@@ -713,6 +713,91 @@ def create_app(
             "session": task_session.summary(),
             "attachments": resolved_attachments,
         }
+
+    @app.post("/api/tasks", status_code=202)
+    async def create_task(payload: TaskCreateRequest) -> Any:
+        return await _submit_task(payload, internal=False)
+
+    def _format_background_subagent_notification(record: Any) -> str:
+        if record.status == "completed":
+            result = str(record.result or "").strip() or "（子 Agent 未返回文本内容）"
+            return (
+                "【后台子 Agent 完成通知】\n"
+                f"子 Agent：{record.name}（{record.subagent_id}）\n"
+                "状态：已完成\n"
+                f"最终输出：\n{result}\n\n"
+                "请基于以上结果继续完成当前任务，并直接向用户给出后续回复；不要重复派发同一子任务。"
+            )
+        error = str(record.error or "子 Agent 执行失败。").strip()
+        return (
+            "【后台子 Agent 失败通知】\n"
+            f"子 Agent：{record.name}（{record.subagent_id}）\n"
+            "状态：执行失败\n"
+            f"错误：{error}\n\n"
+            "请向用户说明失败情况，并根据需要决定后续处理；不要伪造成功结果。"
+        )
+
+    wake_locks: dict[str, asyncio.Lock] = {}
+
+    async def _deliver_background_subagent_finished(
+        record: Any,
+        parent_task: Any,
+        session: Any,
+    ) -> None:
+        session_id = record.session_id or session.id
+        message = _format_background_subagent_notification(record)
+        for _attempt in range(2):
+            current_task = task_manager.get_session_task(session_id)
+            if (
+                current_task is not None
+                and not current_task.state.is_terminal
+                and not current_task.stop_requested
+            ):
+                current_task.enqueue_notification(message)
+                return
+            target_session = task_manager.get_session_by_id(session_id)
+            if target_session is None:
+                logger.info(
+                    "后台子 Agent 完成但会话已不存在，跳过自动续跑 session=%s",
+                    session_id,
+                )
+                return
+            workspace = record.workspace or target_session.workspace
+            if not workspace:
+                logger.warning(
+                    "后台子 Agent 完成但会话缺少工作目录，跳过自动续跑 session=%s",
+                    session_id,
+                )
+                return
+            payload = TaskCreateRequest.model_construct(
+                prompt=message,
+                workspace=workspace,
+                attachments=[],
+                session_id=session_id,
+                new_session=False,
+            )
+            response = await _submit_task(payload, internal=True)
+            if not isinstance(response, JSONResponse):
+                return
+        logger.warning(
+            "后台子 Agent 完成但自动续跑失败 session=%s subagent=%s",
+            session_id,
+            record.subagent_id,
+        )
+
+    async def _handle_background_subagent_finished(
+        record: Any,
+        parent_task: Any,
+        session: Any,
+    ) -> None:
+        if not record.background or record.status not in ("completed", "failed"):
+            return
+        if parent_task.stop_requested:
+            return
+        session_id = record.session_id or session.id
+        lock = wake_locks.setdefault(session_id, asyncio.Lock())
+        async with lock:
+            await _deliver_background_subagent_finished(record, parent_task, session)
 
     @app.get("/api/tasks/{task_id}/events")
     async def stream_task_events(task_id: str, request: Request) -> StreamingResponse:
@@ -814,6 +899,7 @@ def create_app(
             return JSONResponse(status_code=409, content=_error_detail(str(exc)))
         return {"ok": True, **_build_state_payload()}
 
+    subagent_manager.background_finished_handler = _handle_background_subagent_finished
     return app
 
 

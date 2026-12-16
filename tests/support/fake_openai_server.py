@@ -357,6 +357,27 @@ class Handler(BaseHTTPRequestHandler):
                     "确认每次改动需编写测试、提交中文 Git commit 并通过内置浏览器验证。"
                 ),
             )
+        compact_prompt = prompt.lower().replace(" ", "")
+        if "后台子agent" in compact_prompt or "后台子代理" in compact_prompt:
+            if "完成通知" in prompt or "失败通知" in prompt:
+                return MEDIUM_REASONING, text_response(
+                    "主 Agent 已收到后台子 Agent 回传的最终结果，并继续完成汇总回复。"
+                )
+            if tool_count == 0:
+                return SHORT_REASONING, tool_response(
+                    "run_subagent",
+                    {
+                        "name": "后台巡检子Agent",
+                        "model": "deepseek-flash",
+                        "reasoning_effort": "high",
+                        "task": "后台巡检当前目录并读取 AGENTS.md。",
+                        "background": True,
+                    },
+                    call_id="call_main_bg_sub_1",
+                )
+            return SHORT_REASONING, text_response(
+                "已派发后台子 Agent，等待其完成后自动继续回复。"
+            )
         if "子agent" in prompt.lower() or "子代理" in prompt:
             if tool_count == 0:
                 return SHORT_REASONING, tool_response(

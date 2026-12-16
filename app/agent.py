@@ -156,6 +156,7 @@ class AgentRunner:
                 self._raise_if_stopped()
                 if self.task.steer_requested:
                     await self._apply_pending_steers()
+                await self._apply_pending_notifications()
                 tracker = ThinkingTracker(
                     task, self.session, self.model, self.thinking_config
                 )
@@ -262,6 +263,9 @@ class AgentRunner:
                 await self._await_title_gracefully()
                 if self.task.steer_requested:
                     await self._apply_pending_steers()
+                    continue
+                if self.task.has_pending_notifications:
+                    await self._apply_pending_notifications()
                     continue
                 await self._finish(
                     TaskState.COMPLETED,
@@ -527,6 +531,24 @@ class AgentRunner:
             "任务中途已并入用户新消息 task=%s count=%s",
             self.task.id,
             len(steers),
+        )
+
+    async def _apply_pending_notifications(self) -> None:
+        """将后台子 Agent 完成结果作为内部上下文注入主 Agent，不产生用户气泡。"""
+        if not self.task.has_pending_notifications:
+            return
+        if self.session.messages and self.session.messages[-1].get("role") == "user":
+            return
+        items = self.task.pop_notifications()
+        self.session.messages.append(
+            {"role": "user", "content": "\n\n".join(items)}
+        )
+        self.session.save()
+        await self._publish_context_usage(streaming=True)
+        logger.info(
+            "主 Agent 已并入后台子 Agent 通知 task=%s count=%s",
+            self.task.id,
+            len(items),
         )
 
     async def _handle_tool_calls(

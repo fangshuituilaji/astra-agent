@@ -280,6 +280,9 @@ class SubAgentManager:
         self.job_manager = job_manager
         self.attachment_store = attachment_store
         self._records: dict[str, SubAgentRecord] = {}
+        self.background_finished_handler: (
+            Callable[[SubAgentRecord, "TaskRecord", "Session"], Awaitable[None]] | None
+        ) = None
 
     def _running_count(self) -> int:
         return sum(
@@ -553,6 +556,30 @@ class SubAgentManager:
         with contextlib.suppress(Exception):
             await parent_task.publish(event_type, record.summary_snapshot())
 
+    async def _notify_background_finished(
+        self,
+        record: SubAgentRecord,
+        parent_task: "TaskRecord",
+        session: "Session",
+    ) -> None:
+        handler = self.background_finished_handler
+        if (
+            handler is None
+            or not record.background
+            or record.status not in ("completed", "failed")
+        ):
+            return
+        try:
+            await handler(record, parent_task, session)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - 回调失败不影响子 Agent 终态落盘
+            logger.warning(
+                "后台子 Agent 完成回调失败 id=%s",
+                record.subagent_id,
+                exc_info=True,
+            )
+
     async def _await_or_stop(
         self,
         record: SubAgentRecord,
@@ -794,6 +821,7 @@ class SubAgentManager:
                 record.finished_at = utc_now_iso()
                 record._finished_monotonic = time.monotonic()
                 session.upsert_subagent(record.to_persisted_dict())
+                await self._notify_background_finished(record, parent_task, session)
                 await self._publish_update(parent_task, record, "subagent.finished")
                 return
         except (SubAgentStopped, asyncio.CancelledError):
@@ -812,6 +840,7 @@ class SubAgentManager:
                 }
             )
             session.upsert_subagent(record.to_persisted_dict())
+            await self._notify_background_finished(record, parent_task, session)
             await self._publish_update(parent_task, record, "subagent.finished")
         except ModelError as exc:
             self._close_running_entries(record, exc.message)
@@ -829,6 +858,7 @@ class SubAgentManager:
                 }
             )
             session.upsert_subagent(record.to_persisted_dict())
+            await self._notify_background_finished(record, parent_task, session)
             await self._publish_update(parent_task, record, "subagent.finished")
         except Exception as exc:  # noqa: BLE001 - 子 Agent 边界兜底，绝不拖垮主进程
             logger.warning(
@@ -850,6 +880,7 @@ class SubAgentManager:
                 }
             )
             session.upsert_subagent(record.to_persisted_dict())
+            await self._notify_background_finished(record, parent_task, session)
             await self._publish_update(parent_task, record, "subagent.finished")
         finally:
             if (
