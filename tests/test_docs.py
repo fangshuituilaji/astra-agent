@@ -128,13 +128,13 @@ class FourDocsGovernanceTests(unittest.TestCase):
             "`docs/` 下唯一的 `.docx` 需求文档",
             "需求清单",
             "确认后再实现",
-            "不实现清单外内容",
+            "仅实现清单内内容",
             "intent-first",
             "四要素卡片",
             "背景、目的、行为、验证",
             "一次性给出并附推荐方案",
             "停止等待用户确认",
-            "不再逐步询问",
+            "自动连续完成第 3 至第 5 步",
             "对齐清单与版本文档联动",
             "将更新后的产品文档与四要素卡片一并提交用户确认",
             "`docs/version-control.md`",
@@ -145,29 +145,31 @@ class FourDocsGovernanceTests(unittest.TestCase):
             "agent-browser",
             "全量回归",
             "全部测试与验证在第 3 步完成并通过",
-            "打包阶段不重复运行测试",
+            "打包阶段仅执行构建与产物校验",
             "tools\\build_installer.py",
             "`dist/MyAgent/MyAgent.exe`",
             "`dist/MyAgent-Setup.exe`",
-            "纯文档改动不重新打包",
+            "纯文档改动保留现有安装包",
             "等待用户确认结果",
             "用户确认实测通过后",
             "改为“已发布”",
             "中文 Git commit",
             "myagent-workflow",
             "删除本次已修复",
-            "未完成条目保持原样",
+            "保留其余待办条目",
             "requirements_docx.py list",
             "requirements_docx.py remove",
             "requirements_docx.py list --doc <路径>",
             "requirements_docx.py remove --doc <路径> --ids ...",
-            "未指定路径时自动读取 `docs/` 下唯一的 `.docx` 需求文档",
+            "省略 `--doc` 时自动读取 `docs/` 下唯一的 `.docx` 需求文档",
             "workflow_check.py status",
             "workflow_check.py check-docs",
             "workflow_check.py check-artifacts",
         ):
             self.assertIn(step, self.agents)
         self.assertNotIn("标准流程的确定性步骤使用", self.agents)
+        for negative in ("不逐步", "不再", "不重复", "不重新", "不实现", "未指定", "未完成", "无法", "失败", "不修改"):
+            self.assertNotIn(negative, self.agents)
 
     def test_testing_doc_partitions_by_feature_with_acceptance_criteria(self):
         for section in (
