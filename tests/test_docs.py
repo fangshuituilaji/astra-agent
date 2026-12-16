@@ -111,6 +111,27 @@ class FourDocsGovernanceTests(unittest.TestCase):
         for stale_bold in ("**桌面启动器**", "**桌面窗口形态**", "**工作目录选择**"):
             self.assertNotIn(stale_bold, self.product)
 
+    def test_agents_doc_defines_end_to_end_workflow(self):
+        for step in (
+            "## 工作流程",
+            "`docs/修改优化内容.docx`",
+            "需求清单",
+            "确认后再实现",
+            "不实现清单外内容",
+            "`docs/version-control.md`",
+            "`docs/product-design.md`",
+            "`docs/technical-design.md`",
+            "`docs/testing.md`",
+            "内置浏览器",
+            "全量回归",
+            "tools\\build_installer.py",
+            "`dist/MyAgent/MyAgent.exe`",
+            "`dist/MyAgent-Setup.exe`",
+            "纯文档改动不重新打包",
+            "中文 Git commit",
+        ):
+            self.assertIn(step, self.agents)
+
     def test_testing_doc_partitions_by_feature_with_acceptance_criteria(self):
         for section in (
             "文件与命令工具",
