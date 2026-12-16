@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, TypeVar
 from uuid import uuid4
 
 from app.context_usage import DEFAULT_CONTEXT_WINDOW, build_context_usage_snapshot
+from app.attachments import snapshot_markdown_workspace_images
 from app.model import ModelClient, ModelError
 from app.schemas import TaskState, ToolCallRequest
 from app.sessions import normalize_workspace_key
@@ -251,8 +252,15 @@ class AgentRunner:
                     assistant_message["reasoning_content"] = reply.reasoning_content
                 self.session.messages.append(assistant_message)
                 self.session.record_usage(reply.usage, model=self._model_label)
-                self.session.record_assistant(task.id, content)
+                image_snapshots = self._snapshot_reply_images(content)
+                self.session.record_assistant(
+                    task.id,
+                    content,
+                    image_snapshots=image_snapshots or None,
+                )
                 message_payload: dict[str, Any] = {"content": content, "final": True}
+                if image_snapshots:
+                    message_payload["image_snapshots"] = image_snapshots
                 if stream_message_id is not None:
                     message_payload["message_id"] = stream_message_id
                 await task.publish("model.message", message_payload)
@@ -424,6 +432,16 @@ class AgentRunner:
             *hydrated,
         ]
 
+    def _snapshot_reply_images(self, content: str) -> dict[str, str]:
+        """为助手回复中引用的工作区图片保存不可变快照，防止后续轮次覆盖破坏历史显示。"""
+        if not content or self.attachment_store is None:
+            return {}
+        return snapshot_markdown_workspace_images(
+            content,
+            self.task.workspace,
+            self.attachment_store,
+        )
+
     async def _finalize_partial_stream(self) -> str:
         """若在正文流式输出中途被停止、打断或出错，保留已输出内容到记录并通知前端收尾。"""
         active = self._active_stream
@@ -434,17 +452,22 @@ class AgentRunner:
         partial = "".join(parts).strip()
         if not partial:
             return ""
-        self.session.record_assistant(self.task.id, partial)
+        image_snapshots = self._snapshot_reply_images(partial)
+        self.session.record_assistant(
+            self.task.id,
+            partial,
+            image_snapshots=image_snapshots or None,
+        )
         try:
-            await self.task.publish(
-                "model.message",
-                {
-                    "message_id": message_id,
-                    "content": partial,
-                    "final": False,
-                    "stopped": True,
-                },
-            )
+            payload: dict[str, Any] = {
+                "message_id": message_id,
+                "content": partial,
+                "final": False,
+                "stopped": True,
+            }
+            if image_snapshots:
+                payload["image_snapshots"] = image_snapshots
+            await self.task.publish("model.message", payload)
         except Exception:  # noqa: BLE001
             pass
         return partial
@@ -458,11 +481,20 @@ class AgentRunner:
         partial_text = await self._finalize_partial_stream()
         if not partial_text and fallback_content and fallback_content.strip():
             partial_text = fallback_content.strip()
-            self.session.record_assistant(self.task.id, partial_text)
-            await self.task.publish(
-                "model.message",
-                {"content": partial_text, "final": False, "stopped": True},
+            image_snapshots = self._snapshot_reply_images(partial_text)
+            self.session.record_assistant(
+                self.task.id,
+                partial_text,
+                image_snapshots=image_snapshots or None,
             )
+            payload: dict[str, Any] = {
+                "content": partial_text,
+                "final": False,
+                "stopped": True,
+            }
+            if image_snapshots:
+                payload["image_snapshots"] = image_snapshots
+            await self.task.publish("model.message", payload)
         await self._safe_cancel_thinking()
 
         # 严禁修改或删除此前任何 session.messages，保证 Prompt 前缀缓存 100% 命中。
@@ -574,8 +606,15 @@ class AgentRunner:
         task = self.task
         if content and content.strip():
             text = content.strip()
-            self.session.record_assistant(task.id, text)
+            image_snapshots = self._snapshot_reply_images(text)
+            self.session.record_assistant(
+                task.id,
+                text,
+                image_snapshots=image_snapshots or None,
+            )
             message_payload: dict[str, Any] = {"content": text, "final": False}
+            if image_snapshots:
+                message_payload["image_snapshots"] = image_snapshots
             if message_id is not None:
                 message_payload["message_id"] = message_id
             await task.publish("model.message", message_payload)

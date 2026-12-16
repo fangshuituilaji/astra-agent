@@ -575,6 +575,70 @@ class ApiTestCase(unittest.TestCase):
             )
             self.assertEqual(missing.status_code, 404)
 
+    def test_assistant_image_snapshots_preserve_per_turn_versions(self):
+        import base64
+
+        red_png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        )
+        blue_png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mNk+M9QzwAEjAwMAC6GAwH4x4nXAAAAAElFTkSuQmCC"
+        )
+        plot_path = Path(self.workspace) / "plot.png"
+        plot_path.write_bytes(red_png)
+
+        model = ScriptedModel(
+            [
+                ModelReply(content="第一轮红图：\n\n![实验图](plot.png)"),
+                ModelReply(content="第二轮蓝图：\n\n![实验图](plot.png)"),
+            ]
+        )
+        with self.make_client(model) as client:
+            r1 = client.post(
+                "/api/tasks",
+                json={"prompt": "第一轮", "workspace": self.workspace},
+            )
+            self.assertEqual(r1.status_code, 202)
+            state1 = self.wait_for_terminal(client, r1.json()["task_id"])
+
+            # 覆盖为蓝图后再发起第二轮
+            plot_path.write_bytes(blue_png)
+            r2 = client.post(
+                "/api/tasks",
+                json={"prompt": "第二轮", "workspace": self.workspace},
+            )
+            self.assertEqual(r2.status_code, 202)
+            state2 = self.wait_for_terminal(client, r2.json()["task_id"])
+
+            assistants = [
+                item
+                for item in state2["session"]["transcript"]
+                if item.get("kind") == "assistant"
+            ]
+            self.assertEqual(len(assistants), 2)
+            snap1 = assistants[0]["image_snapshots"]["plot.png"]
+            snap2 = assistants[1]["image_snapshots"]["plot.png"]
+            self.assertTrue(snap1.startswith("/api/attachments/"))
+            self.assertTrue(snap2.startswith("/api/attachments/"))
+            self.assertNotEqual(snap1, snap2)
+
+            resp1 = client.get(snap1)
+            resp2 = client.get(snap2)
+            self.assertEqual(resp1.status_code, 200)
+            self.assertEqual(resp2.status_code, 200)
+            self.assertEqual(resp1.content, red_png)
+            self.assertEqual(resp2.content, blue_png)
+
+            # 第二轮传给模型的历史消息保持原始 Markdown 不被改写
+            self.assertEqual(len(model.calls), 2)
+            second_call_assistants = [
+                m for m in model.calls[1] if m.get("role") == "assistant"
+            ]
+            self.assertEqual(
+                second_call_assistants[0]["content"],
+                "第一轮红图：\n\n![实验图](plot.png)",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -207,8 +207,6 @@
   let streamingDeltaChars = 0;
   let ctxPopoverOpen = false;
   let imageBustSeq = 0;
-  let workspaceImageRev = 0;
-  let taskMutatedWorkspace = false;
   const trackedRunningTasks = new Map();
   const notifiedTaskIds = new Set();
   const manuallyStoppedTaskIds = new Set();
@@ -330,15 +328,6 @@
   function nextImageBustToken() {
     imageBustSeq += 1;
     return `${Date.now()}_${imageBustSeq}`;
-  }
-
-  function bustWorkspaceImageUrl(url, token = null) {
-    const raw = String(url || "");
-    if (!/^\/api\/workspace\/file\b/.test(raw)) return raw;
-    const bust = token || nextImageBustToken();
-    const cleaned = raw.replace(/([?&])v=[^&#]*/g, "$1").replace(/[?&]+$/, "").replace(/\?&/, "?");
-    const sep = cleaned.includes("?") ? "&" : "?";
-    return `${cleaned}${sep}v=${encodeURIComponent(bust)}`;
   }
 
   function playTaskFinishedSound(status) {
@@ -1596,19 +1585,40 @@
     });
   }
 
-  function renderAssistantMarkdown(target, text) {
+  function lookupImageSnapshot(snapshots, cleaned) {
+    if (!snapshots || typeof snapshots !== "object") return null;
+    const direct = snapshots[cleaned];
+    if (typeof direct === "string" && direct.startsWith("/api/")) return direct;
+    const slashNorm = String(cleaned || "").replace(/\\/g, "/");
+    const alt = snapshots[slashNorm];
+    if (typeof alt === "string" && alt.startsWith("/api/")) return alt;
+    return null;
+  }
+
+  function renderAssistantMarkdown(target, text, imageSnapshots = null) {
     const renderer = window.MyAgentMarkdown;
     if (renderer && typeof renderer.renderMarkdown === "function") {
       target.className = "text markdown";
       if (!target.dataset.imgBust) {
         target.dataset.imgBust = nextImageBustToken();
       }
-      target.dataset.imgRev = String(workspaceImageRev);
       const ws = workspaceInput ? workspaceInput.value.trim() : "";
-      target.innerHTML = renderer.renderMarkdown(text, {
+      const hasSnapshots = Boolean(
+        imageSnapshots && typeof imageSnapshots === "object" && Object.keys(imageSnapshots).length
+      );
+      const mdOptions = {
         workspace: ws,
         cacheBust: target.dataset.imgBust,
-      });
+      };
+      if (hasSnapshots) {
+        mdOptions.resolveImageUrl = (cleaned) => {
+          const snapped = lookupImageSnapshot(imageSnapshots, cleaned);
+          if (snapped) return snapped;
+          const wsQuery = ws ? `&workspace=${encodeURIComponent(ws)}` : "";
+          return `/api/workspace/file?path=${encodeURIComponent(cleaned)}${wsQuery}`;
+        };
+      }
+      target.innerHTML = renderer.renderMarkdown(text, mdOptions);
       hydrateRenderedImages(target);
       return;
     }
@@ -1616,42 +1626,18 @@
     target.textContent = text;
   }
 
-  function refreshRenderedWorkspaceImages() {
-    if (!messagesEl) return;
-    const refreshToken = nextImageBustToken();
-    messagesEl.querySelectorAll(".md-img-wrap").forEach((wrap) => {
-      const rawSrc = wrap.dataset.imgSrc || "";
-      if (!/^\/api\/workspace\/file\b/.test(rawSrc)) return;
-      const body = wrap.closest(".text.markdown");
-      if (body && Number(body.dataset.imgRev || 0) >= workspaceImageRev) return;
-      const img = wrap.querySelector("img.md-img");
-      if (!img) return;
-      const nextSrc = bustWorkspaceImageUrl(rawSrc, refreshToken);
-      if (nextSrc === rawSrc) return;
-      wrap.dataset.imgSrc = nextSrc;
-      loadedImageUrls.add(nextSrc);
-      img.src = nextSrc;
-    });
-    messagesEl.querySelectorAll(".text.markdown").forEach((body) => {
-      if (Number(body.dataset.imgRev || 0) < workspaceImageRev) {
-        body.dataset.imgBust = refreshToken;
-        body.dataset.imgRev = String(workspaceImageRev);
-      }
-    });
-  }
-
-  function addAssistantMessage(text, timestamp, messageId = null) {
+  function addAssistantMessage(text, timestamp, messageId = null, imageSnapshots = null) {
     if (messageId) {
       const existing = messagesEl.querySelector(`.message.agent[data-message-id="${CSS.escape(messageId)}"]`);
       if (existing) {
         const body = existing.querySelector(".text.markdown");
-        if (body) renderAssistantMarkdown(body, text);
+        if (body) renderAssistantMarkdown(body, text, imageSnapshots);
         return;
       }
     }
     const wrapper = appendMessage("agent", (content) => {
       const body = document.createElement("div");
-      renderAssistantMarkdown(body, text);
+      renderAssistantMarkdown(body, text, imageSnapshots);
       content.appendChild(body);
     }, "MyAgent", timestamp);
     if (messageId && wrapper) wrapper.dataset.messageId = messageId;
@@ -1710,7 +1696,7 @@
     }
   }
 
-  function finishStreamingMessage(messageId, finalContent, timestamp) {
+  function finishStreamingMessage(messageId, finalContent, timestamp, imageSnapshots = null) {
     const entry = messageId ? streamingMessages.get(messageId) : null;
     if (!entry) {
       const domExisting = messageId
@@ -1718,11 +1704,11 @@
         : null;
       if (domExisting) {
         const body = domExisting.querySelector(".text.markdown");
-        if (body && finalContent) renderAssistantMarkdown(body, finalContent);
+        if (body && finalContent) renderAssistantMarkdown(body, finalContent, imageSnapshots);
         domExisting.classList.remove("streaming");
         return;
       }
-      if (finalContent) addAssistantMessage(finalContent, timestamp, messageId);
+      if (finalContent) addAssistantMessage(finalContent, timestamp, messageId, imageSnapshots);
       return;
     }
     if (entry.rafId !== null) {
@@ -1731,7 +1717,7 @@
     }
     const wasNearBottom = shouldStickToBottom();
     entry.wrapper.classList.remove("streaming");
-    renderAssistantMarkdown(entry.body, finalContent || entry.rawText);
+    renderAssistantMarkdown(entry.body, finalContent || entry.rawText, imageSnapshots);
     streamingMessages.delete(messageId);
     scrollBottom(wasNearBottom);
   }
@@ -2202,7 +2188,7 @@
       if (item.steer_id) renderedSteerIds.add(item.steer_id);
       addUserMessage(item.content, item.timestamp, item.attachments);
     } else if (item.kind === "assistant") {
-      addAssistantMessage(item.content, item.timestamp);
+      addAssistantMessage(item.content, item.timestamp, null, item.image_snapshots || null);
     } else if (item.kind === "thinking") {
       renderThinkingItem(item);
     } else if (item.kind === "tool") {
@@ -2292,10 +2278,11 @@
         clearTyping();
         turnHasOutput = true;
         if (data.content) {
+          const snapshots = data.image_snapshots || null;
           if (data.message_id) {
-            finishStreamingMessage(data.message_id, data.content, event.timestamp);
+            finishStreamingMessage(data.message_id, data.content, event.timestamp, snapshots);
           } else {
-            addAssistantMessage(data.content, event.timestamp);
+            addAssistantMessage(data.content, event.timestamp, null, snapshots);
           }
         }
         break;
@@ -2316,10 +2303,6 @@
       case "tool.finished": {
         turnHasOutput = false;
         finishToolCard(data.tool_call_id, data, event.task_id);
-        if (["write_file", "run_command", "run_subagent"].includes(data.name) && data.ok !== false) {
-          workspaceImageRev += 1;
-          taskMutatedWorkspace = true;
-        }
         if (["run_command", "command_status", "stop_command"].includes(data.name)) {
           refreshJobs();
         }
@@ -2386,10 +2369,6 @@
     const resolvedTaskId = finishedTaskId || taskId;
     clearTyping();
     clearStreamingMessages();
-    if (taskMutatedWorkspace) {
-      refreshRenderedWorkspaceImages();
-      taskMutatedWorkspace = false;
-    }
     turnHasOutput = false;
     streamingDeltaChars = 0;
     if (data && data.finished_at) finishedAt = Date.parse(data.finished_at) || Date.now();
@@ -3803,7 +3782,6 @@
           workspace,
         });
       }
-      taskMutatedWorkspace = false;
       maybeRequestBrowserNotificationPermission();
       updateToolCount(messagesEl.querySelectorAll(".tool").length);
       startedAt = null;
@@ -3908,9 +3886,8 @@
     if (!btn) return;
     const wrap = btn.closest(".md-img-wrap");
     if (!wrap || wrap.classList.contains("error")) return;
-    const rawSrc = wrap.dataset.imgSrc || "";
-    if (!rawSrc) return;
-    const src = bustWorkspaceImageUrl(rawSrc);
+    const src = wrap.dataset.imgSrc || "";
+    if (!src) return;
     const caption = wrap.dataset.imgRaw || wrap.dataset.imgAlt || "";
     openLightbox(src, caption);
   }

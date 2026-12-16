@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import struct
 from typing import Any
+from urllib.parse import unquote
 from uuid import uuid4
 
 
@@ -291,3 +292,78 @@ class AttachmentStore:
             return None
         encoded = base64.b64encode(raw).decode("ascii")
         return f"data:{info.mime_type};base64,{encoded}"
+
+
+_FENCED_CODE_RE = re.compile(r"```[\s\S]*?```|~~~[\s\S]*?~~~")
+_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\s*\(([^)\r\n]+)\)")
+
+
+def _extract_markdown_image_target(raw_inside: str) -> str:
+    cleaned = raw_inside.strip()
+    if cleaned.startswith("<") and ">" in cleaned:
+        cleaned = cleaned[1:cleaned.index(">")].strip()
+    elif " " in cleaned or "\t" in cleaned:
+        cleaned = re.split(r"\s+(?=[\"'])", cleaned, maxsplit=1)[0].strip()
+    cleaned = re.sub(r"[\x00-\x1f\x7f]+", "", cleaned).strip()
+    if not cleaned or any(ch in cleaned for ch in ('"', "'", "<", ">")):
+        return ""
+    if re.match(r"^(?:https?|javascript|vbscript|data|blob):", cleaned, re.IGNORECASE):
+        return ""
+    if cleaned.startswith("/api/"):
+        return ""
+    if re.match(r"^file://", cleaned, re.IGNORECASE):
+        cleaned = re.sub(r"^file://(?:localhost)?/+", "", cleaned, flags=re.IGNORECASE)
+        if not re.match(r"^[a-zA-Z]:", cleaned) and not cleaned.startswith("/"):
+            cleaned = "/" + cleaned
+        try:
+            cleaned = unquote(cleaned)
+        except Exception:
+            return ""
+    if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]{1,}:", cleaned) and not re.match(
+        r"^[a-zA-Z]:[\\/]", cleaned
+    ):
+        return ""
+    return cleaned
+
+
+def snapshot_markdown_workspace_images(
+    content: str,
+    workspace: str,
+    attachment_store: AttachmentStore | None,
+) -> dict[str, str]:
+    """将助手回复 Markdown 引用的工作区图片按当前内容落盘为不可变附件快照。"""
+    if not content or not workspace or attachment_store is None:
+        return {}
+    from app.tools.base import ToolError  # noqa: PLC0415 - 避免与 tools.files 循环导入
+    from app.tools.files import resolve_path  # noqa: PLC0415
+
+    stripped = _FENCED_CODE_RE.sub("", content)
+    snapshots: dict[str, str] = {}
+    resolved_cache: dict[str, str] = {}
+
+    for match in _MD_IMAGE_RE.finditer(stripped):
+        cleaned = _extract_markdown_image_target(match.group(1))
+        if not cleaned or not is_image_filename(cleaned):
+            continue
+        if cleaned in snapshots:
+            continue
+        try:
+            target = resolve_path(workspace, cleaned)
+        except ToolError:
+            continue
+        if not os.path.isfile(target):
+            continue
+        norm_target = os.path.normcase(os.path.normpath(target))
+        url = resolved_cache.get(norm_target)
+        if url is None:
+            try:
+                info = attachment_store.save_file(target, display_name=Path(target).name)
+            except (AttachmentError, OSError):
+                continue
+            url = info.url
+            resolved_cache[norm_target] = url
+        snapshots[cleaned] = url
+        alt_slash = cleaned.replace("\\", "/")
+        if alt_slash != cleaned:
+            snapshots[alt_slash] = url
+    return snapshots

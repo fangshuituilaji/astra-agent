@@ -246,15 +246,21 @@ class Session:
         self.transcript.append(record)
         self.save()
 
-    def record_assistant(self, task_id: str, content: str) -> None:
-        self.transcript.append(
-            {
-                "kind": "assistant",
-                "task_id": task_id,
-                "content": content,
-                "timestamp": utc_now_iso(),
-            }
-        )
+    def record_assistant(
+        self,
+        task_id: str,
+        content: str,
+        image_snapshots: dict[str, str] | None = None,
+    ) -> None:
+        record: dict[str, Any] = {
+            "kind": "assistant",
+            "task_id": task_id,
+            "content": content,
+            "timestamp": utc_now_iso(),
+        }
+        if image_snapshots:
+            record["image_snapshots"] = dict(image_snapshots)
+        self.transcript.append(record)
         self.save()
 
     def record_thinking_started(self, task_id: str, thinking_id: str) -> None:
