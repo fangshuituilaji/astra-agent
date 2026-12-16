@@ -114,7 +114,7 @@ class FourDocsGovernanceTests(unittest.TestCase):
     def test_agents_doc_defines_end_to_end_workflow(self):
         for step in (
             "## 工作流程",
-            "`docs/修改优化内容.docx`",
+            "`docs/` 下唯一的 `.docx` 需求文档",
             "需求清单",
             "确认后再实现",
             "不实现清单外内容",
@@ -137,7 +137,7 @@ class FourDocsGovernanceTests(unittest.TestCase):
             "requirements_docx.py remove",
             "requirements_docx.py list --doc <路径>",
             "requirements_docx.py remove --doc <路径> --ids ...",
-            "未指定路径时读取 `docs/修改优化内容.docx`",
+            "未指定路径时自动读取 `docs/` 下唯一的 `.docx` 需求文档",
             "workflow_check.py status",
             "workflow_check.py check-docs",
             "workflow_check.py check-artifacts",
