@@ -428,7 +428,7 @@ def send_windows_task_notification(
         try:
             added = bool(shell32.Shell_NotifyIconW(0x00000000, ctypes.byref(nid)))  # NIM_ADD
             if added:
-                time.sleep(0.25)
+                time.sleep(5.0)
                 shell32.Shell_NotifyIconW(0x00000002, ctypes.byref(nid))  # NIM_DELETE
             return added
         finally:

@@ -1,3 +1,3 @@
 """MyAgent：本地运行的个人 Agent Harness。"""
 
-__version__ = "0.6.2"
+__version__ = "0.7.0"
