@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from app.skills import SkillManager
     from app.subagents import SubAgentManager, SubAgentModelFactory
     from app.tasks import Session, TaskRecord
+    from app.tools.registry import ToolRegistry
 
 
 @dataclass
@@ -26,6 +27,7 @@ class ToolContext:
     subagent_manager: "SubAgentManager | None" = None
     subagent_model_factory: "SubAgentModelFactory | None" = None
     skill_manager: "SkillManager | None" = None
+    subagent_registry: "ToolRegistry | None" = None
 
 
 class ToolError(Exception):
@@ -36,3 +38,49 @@ class ToolError(Exception):
         self.code = code
         self.message = message
         self.data = data or {}
+
+
+def extract_tool_images(
+    tool_name: str, data: dict[str, Any] | None
+) -> list[dict[str, Any]]:
+    """从 read_file 或 MCP 工具返回数据中提取已落盘的图片附件元数据（不含 Base64）。"""
+    if not isinstance(data, dict):
+        return []
+    images: list[dict[str, Any]] = []
+    if (
+        tool_name == "read_file"
+        and data.get("kind") == "image"
+        and data.get("attachment_id")
+    ):
+        att_id = str(data["attachment_id"])
+        images.append(
+            {
+                "id": att_id,
+                "filename": data.get("filename") or data.get("path") or "image",
+                "path": data.get("path") or "",
+                "mime_type": data.get("mime_type") or "image/png",
+                "size_bytes": data.get("size_bytes") or 0,
+                "width": data.get("width"),
+                "height": data.get("height"),
+                "url": data.get("url") or f"/api/attachments/{att_id}",
+            }
+        )
+    raw_images = data.get("images")
+    if isinstance(raw_images, list):
+        for item in raw_images:
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            att_id = str(item["id"])
+            images.append(
+                {
+                    "id": att_id,
+                    "filename": item.get("filename") or item.get("path") or "image",
+                    "path": item.get("path") or item.get("filename") or "image",
+                    "mime_type": item.get("mime_type") or "image/png",
+                    "size_bytes": item.get("size_bytes") or 0,
+                    "width": item.get("width"),
+                    "height": item.get("height"),
+                    "url": item.get("url") or f"/api/attachments/{att_id}",
+                }
+            )
+    return images

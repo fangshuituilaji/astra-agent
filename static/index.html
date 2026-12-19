@@ -39,6 +39,7 @@
   <symbol id="close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"/></symbol>
   <symbol id="iconSend" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="arrowDown" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="mcpPlug" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M7 8h10v3a5 5 0 01-5 5v5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 </svg>
 
 <div class="app" id="appRoot">
@@ -326,13 +327,13 @@
         <svg><use href="#close"/></svg>
       </button>
     </div>
-    <div class="tools-modal-tabs" id="toolsModalTabs" role="tablist" aria-label="功能分组">
-      <button class="tools-tab-btn active" id="toolsTabBuiltin" type="button" role="tab" aria-selected="true" data-tab="builtin">内置工具</button>
-      <button class="tools-tab-btn" id="toolsTabSkills" type="button" role="tab" aria-selected="false" data-tab="skills">Skills <span class="tools-tab-badge" id="skillsTabCount">0</span></button>
-      <button class="tools-tab-btn" id="toolsTabMcp" type="button" role="tab" aria-selected="false" data-tab="mcp">MCP <span class="tools-tab-badge" id="mcpTabCount" hidden>0</span></button>
+    <div class="tools-modal-tabs" id="toolsModalTabs" role="tablist" aria-label="工具与环境分类">
+      <button class="tools-tab-btn active" id="toolsTabBtnBuiltin" type="button" role="tab" aria-selected="true" data-tools-tab="builtin">内置工具</button>
+      <button class="tools-tab-btn" id="toolsTabBtnSkills" type="button" role="tab" aria-selected="false" data-tools-tab="skills">Skills <span class="tools-tab-badge" id="skillsTabCount">0</span></button>
+      <button class="tools-tab-btn" id="toolsTabBtnMcp" type="button" role="tab" aria-selected="false" data-tools-tab="mcp">MCP <span class="tools-tab-badge" id="mcpTabCount" hidden>0</span></button>
     </div>
     <div class="tools-modal-body">
-      <div class="tools-tab-panel" id="toolsPanelBuiltin" data-tab-panel="builtin">
+      <div class="tools-tab-panel" id="toolsTabBuiltin" data-tools-panel="builtin">
         <div class="tools-modal-sec">
           <div class="tools-modal-label">内置工具列表</div>
           <div id="toolList"></div>
@@ -348,7 +349,7 @@
           </div>
         </div>
       </div>
-      <div class="tools-tab-panel" id="toolsPanelSkills" data-tab-panel="skills" hidden>
+      <div class="tools-tab-panel" id="toolsTabSkills" data-tools-panel="skills" hidden>
         <div class="skills-panel-head">
           <div class="skills-panel-meta">
             <span class="tools-modal-label">可用 Skills（渐进式披露）</span>
@@ -361,14 +362,106 @@
         </div>
         <div class="skills-list" id="skillsList"></div>
       </div>
-      <div class="tools-tab-panel" id="toolsPanelMcp" data-tab-panel="mcp" hidden>
-        <div class="skills-panel-head">
-          <div class="skills-panel-meta">
-            <span class="tools-modal-label">全局 MCP 服务</span>
-            <span class="skills-dir-hint">配置路径：~/.myagent/mcp.json</span>
+
+      <div class="tools-tab-panel" id="toolsTabMcp" data-tools-panel="mcp" hidden>
+        <div class="mcp-toolbar">
+          <div class="mcp-toolbar-meta">
+            <span class="mcp-config-hint" id="mcpConfigPathHint">全局配置：~/.myagent/mcp.json（不扫描项目目录）</span>
+          </div>
+          <div class="mcp-toolbar-actions">
+            <button class="mcp-action-btn primary" id="mcpAddBtn" type="button">+ 添加 MCP</button>
+            <button class="mcp-action-btn" id="mcpImportBtn" type="button">导入 JSON</button>
+            <button class="mcp-action-btn" id="mcpReconnectAllBtn" type="button">全部重连</button>
           </div>
         </div>
-        <div class="mcp-summary-list" id="mcpSummaryList"></div>
+
+        <form class="mcp-form-card" id="mcpEditorForm" hidden>
+          <div class="mcp-form-head">
+            <strong id="mcpEditorTitle">添加 MCP 服务</strong>
+            <button class="mcp-link-btn" id="mcpCancelEditBtn" type="button">取消</button>
+          </div>
+          <div class="mcp-form-grid">
+            <label class="mcp-field">
+              <span>服务名称（server_id）</span>
+              <input id="mcpFieldId" type="text" placeholder="例如 Deepseek MCP" required>
+            </label>
+            <label class="mcp-field">
+              <span>传输协议</span>
+              <select id="mcpFieldTransport">
+                <option value="stdio">stdio（本地子进程）</option>
+                <option value="auto">自动探测（Streamable HTTP / SSE）</option>
+                <option value="streamable_http">Streamable HTTP</option>
+                <option value="sse">Legacy HTTP + SSE</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="mcp-field-group" id="mcpStdioFields">
+            <div class="mcp-form-grid">
+              <label class="mcp-field">
+                <span>启动命令（command）</span>
+                <input id="mcpFieldCommand" type="text" placeholder="例如 python 或 npx">
+              </label>
+              <label class="mcp-field">
+                <span>工作目录（可选 cwd）</span>
+                <input id="mcpFieldCwd" type="text" placeholder="留空使用默认工作目录">
+              </label>
+            </div>
+            <label class="mcp-field">
+              <span>参数列表（每行一个参数，或 JSON 数组）</span>
+              <textarea id="mcpFieldArgs" rows="2" placeholder="-m&#10;my_mcp_server"></textarea>
+            </label>
+            <label class="mcp-field">
+              <span>环境变量（每行 KEY=VALUE，支持 ${ENV_VAR}，已保存密钥自动掩码）</span>
+              <textarea id="mcpFieldEnv" rows="2" placeholder="API_KEY=${MY_API_KEY}"></textarea>
+            </label>
+          </div>
+
+          <div class="mcp-field-group" id="mcpHttpFields" hidden>
+            <label class="mcp-field">
+              <span>服务地址（URL）</span>
+              <input id="mcpFieldUrl" type="url" placeholder="https://example.com/mcp">
+            </label>
+            <label class="mcp-field">
+              <span>请求头（每行 Key: Value 或 Key=Value，支持 ${ENV_VAR}）</span>
+              <textarea id="mcpFieldHeaders" rows="2" placeholder="Authorization: Bearer ${API_TOKEN}"></textarea>
+            </label>
+          </div>
+
+          <div class="mcp-form-grid">
+            <label class="mcp-field">
+              <span>超时时间（秒，默认 60）</span>
+              <input id="mcpFieldTimeout" type="number" min="0.5" max="600" step="0.5" value="60">
+            </label>
+            <label class="mcp-check-field">
+              <input id="mcpFieldEnabled" type="checkbox" checked>
+              <span>启用并开启保活探查</span>
+            </label>
+          </div>
+
+          <div class="mcp-form-error" id="mcpEditorError" hidden></div>
+          <div class="mcp-form-foot">
+            <button class="mcp-action-btn primary" id="mcpSaveBtn" type="submit">保存配置</button>
+          </div>
+        </form>
+
+        <form class="mcp-form-card" id="mcpImportForm" hidden>
+          <div class="mcp-form-head">
+            <strong>导入标准 mcpServers JSON</strong>
+            <button class="mcp-link-btn" id="mcpImportCancelBtn" type="button">取消</button>
+          </div>
+          <label class="mcp-field">
+            <span>粘贴 <code>{"mcpServers": { ... }}</code> 配置</span>
+            <textarea id="mcpImportTextarea" rows="6" placeholder='{"mcpServers":{"Deepseek MCP":{"command":"python","args":["-m","deepseek_mcp"],"env":{"DEEPSEEK_API_KEY":"${DEEPSEEK_API_KEY}"}}}}'></textarea>
+          </label>
+          <div class="mcp-form-error" id="mcpImportError" hidden></div>
+          <div class="mcp-form-foot">
+            <button class="mcp-action-btn primary" id="mcpImportSubmitBtn" type="submit">导入并应用</button>
+          </div>
+        </form>
+
+        <div class="mcp-empty" id="mcpEmptyHint" hidden>尚未配置任何 MCP Server。点击上方「+ 添加 MCP」或「导入 JSON」即可接入外部工具与资源。</div>
+        <div class="mcp-server-list" id="mcpServerList"></div>
       </div>
     </div>
   </div>

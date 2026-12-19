@@ -17,13 +17,14 @@ from uuid import uuid4
 from app.events import utc_now_iso
 from app.model import ModelClient, ModelError
 from app.schemas import ToolCallRequest
-from app.tools.base import ToolContext
+from app.tools.base import ToolContext, extract_tool_images
 from app.tools.commands import terminate_process
 from app.tools.registry import ToolRegistry, build_subagent_registry
 
 if TYPE_CHECKING:
     from app.attachments import AttachmentStore
     from app.background_jobs import BackgroundJobManager
+    from app.mcp import McpManager
     from app.tasks import Session, TaskRecord
 
 
@@ -200,6 +201,7 @@ class SubAgentRecord:
     _done_event: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     _runner_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _tool_task: _SubAgentToolTask | None = field(default=None, repr=False)
+    _registry: ToolRegistry | None = field(default=None, repr=False)
 
     @property
     def is_terminal(self) -> bool:
@@ -275,14 +277,32 @@ class SubAgentManager:
         base_registry: ToolRegistry | None = None,
         job_manager: "BackgroundJobManager | None" = None,
         attachment_store: "AttachmentStore | None" = None,
+        mcp_manager: "McpManager | None" = None,
     ) -> None:
         self.base_registry = base_registry or build_subagent_registry()
         self.job_manager = job_manager
         self.attachment_store = attachment_store
+        self.mcp_manager = mcp_manager
         self._records: dict[str, SubAgentRecord] = {}
         self.background_finished_handler: (
             Callable[[SubAgentRecord, "TaskRecord", "Session"], Awaitable[None]] | None
         ) = None
+
+    def build_registry(self, registry_override: ToolRegistry | None = None) -> ToolRegistry:
+        """构建子 Agent 本次运行使用的工具快照（禁止递归及 Skills 读取工具）。"""
+        forbidden = (
+            "run_subagent",
+            "subagent_status",
+            "load_skill",
+            "read_skill_resource",
+        )
+        if registry_override is not None:
+            return registry_override.clone(exclude_names=forbidden)
+        if self.mcp_manager is not None:
+            return self.mcp_manager.augment_registry(
+                self.base_registry, exclude_names=forbidden
+            )
+        return self.base_registry.clone(exclude_names=forbidden)
 
     def _running_count(self) -> int:
         return sum(
@@ -345,6 +365,7 @@ class SubAgentManager:
         reasoning_effort: str | None = None,
         system_prompt: str | None = None,
         background: bool = False,
+        registry: ToolRegistry | None = None,
     ) -> SubAgentRecord:
         if self._running_count() >= MAX_CONCURRENT_SUBAGENTS:
             raise RuntimeError(
@@ -383,6 +404,7 @@ class SubAgentManager:
             workspace=workspace,
             stop_event=record._stop_event,
         )
+        record._registry = self.build_registry(registry)
         self._records[subagent_id] = record
         session.upsert_subagent(record.to_persisted_dict())
         record._runner_task = asyncio.create_task(
@@ -705,13 +727,15 @@ class SubAgentManager:
                         )
 
                 hydrated = [self._hydrate_message_for_api(msg) for msg in messages]
+                active_registry = record._registry or self.base_registry
+                tool_definitions = active_registry.definitions()
                 stream_kwargs: dict[str, Any] = {}
                 if self._supports_stream_param(client.stream, "cache_key"):
                     stream_kwargs["cache_key"] = f"myagent-sub-{record.subagent_id}"
                 if self._supports_stream_param(client.stream, "on_content_delta"):
                     stream_coro = client.stream(
                         hydrated,
-                        self.base_registry.definitions(),
+                        tool_definitions,
                         on_reasoning_delta,
                         on_content_delta,
                         **stream_kwargs,
@@ -719,7 +743,7 @@ class SubAgentManager:
                 else:
                     stream_coro = client.stream(
                         hydrated,
-                        self.base_registry.definitions(),
+                        tool_definitions,
                         on_reasoning_delta,
                         **stream_kwargs,
                     )
@@ -779,11 +803,11 @@ class SubAgentManager:
                     for call in reply.tool_calls:
                         if record.stop_requested or parent_task.stop_requested:
                             raise SubAgentStopped()
-                        image_meta = await self._execute_subagent_tool(
+                        extracted_images = await self._execute_subagent_tool(
                             record, parent_task, session, messages, call
                         )
-                        if image_meta is not None:
-                            read_images.append(image_meta)
+                        if extracted_images:
+                            read_images.extend(extracted_images)
 
                     if read_images:
                         paths = "、".join(
@@ -793,7 +817,7 @@ class SubAgentManager:
                         messages.append(
                             {
                                 "role": "user",
-                                "content": f"以下是刚通过 read_file 读取的图片（{paths}），请结合图片视觉内容继续完成任务。",
+                                "content": f"以下是刚通过工具获取的图片（{paths}），请结合图片视觉内容继续完成任务。",
                                 "attachments": read_images,
                             }
                         )
@@ -907,7 +931,7 @@ class SubAgentManager:
         session: "Session",
         messages: list[dict[str, Any]],
         call: ToolCallRequest,
-    ) -> dict[str, Any] | None:
+    ) -> list[dict[str, Any]]:
         display_arguments: Any
         try:
             display_arguments = json.loads(call.arguments) if call.arguments.strip() else {}
@@ -931,10 +955,11 @@ class SubAgentManager:
         session.upsert_subagent(record.to_persisted_dict())
         await self._publish_update(parent_task, record, "subagent.updated")
 
+        active_registry = record._registry or self.base_registry
         result = await self._await_or_stop(
             record,
             parent_task,
-            self.base_registry.execute(
+            active_registry.execute(
                 call.name,
                 call.arguments,
                 ToolContext(
@@ -966,23 +991,6 @@ class SubAgentManager:
                 ),
             }
         )
-        if (
-            result.ok
-            and call.name == "read_file"
-            and result.data.get("kind") == "image"
-            and result.data.get("attachment_id")
-        ):
-            return {
-                "id": result.data["attachment_id"],
-                "filename": result.data.get("filename")
-                or result.data.get("path")
-                or "image",
-                "path": result.data.get("path") or "",
-                "mime_type": result.data.get("mime_type") or "image/png",
-                "size_bytes": result.data.get("size_bytes") or 0,
-                "width": result.data.get("width"),
-                "height": result.data.get("height"),
-                "url": result.data.get("url")
-                or f"/api/attachments/{result.data['attachment_id']}",
-            }
-        return None
+        if result.ok:
+            return extract_tool_images(call.name, result.data)
+        return []

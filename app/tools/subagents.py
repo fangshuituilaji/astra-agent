@@ -93,6 +93,7 @@ async def run_subagent_tool(args: RunSubAgentArgs, ctx: ToolContext) -> dict[str
             reasoning_effort=args.reasoning_effort,
             system_prompt=args.system_prompt,
             background=args.background,
+            registry=ctx.subagent_registry,
         )
     except ValueError as exc:
         raise ToolError("invalid_subagent_model", str(exc)) from exc

@@ -94,19 +94,38 @@
   const toolsModalBackdrop = $("toolsModalBackdrop");
   const toolsModalClose = $("toolsModalClose");
   const toolsModalTabs = $("toolsModalTabs");
-  const toolsTabBuiltin = $("toolsTabBuiltin");
-  const toolsTabSkills = $("toolsTabSkills");
-  const toolsTabMcp = $("toolsTabMcp");
   const skillsTabCount = $("skillsTabCount");
   const mcpTabCount = $("mcpTabCount");
-  const toolsPanelBuiltin = $("toolsPanelBuiltin");
-  const toolsPanelSkills = $("toolsPanelSkills");
-  const toolsPanelMcp = $("toolsPanelMcp");
   const skillsListEl = $("skillsList");
   const skillsDirHint = $("skillsDirHint");
   const refreshSkillsBtn = $("refreshSkillsBtn");
-  const mcpSummaryListEl = $("mcpSummaryList");
   const toolsModalWorkspace = $("toolsModalWorkspace");
+  const mcpConfigPathHint = $("mcpConfigPathHint");
+  const mcpAddBtn = $("mcpAddBtn");
+  const mcpImportBtn = $("mcpImportBtn");
+  const mcpReconnectAllBtn = $("mcpReconnectAllBtn");
+  const mcpEditorForm = $("mcpEditorForm");
+  const mcpEditorTitle = $("mcpEditorTitle");
+  const mcpCancelEditBtn = $("mcpCancelEditBtn");
+  const mcpFieldId = $("mcpFieldId");
+  const mcpFieldTransport = $("mcpFieldTransport");
+  const mcpStdioFields = $("mcpStdioFields");
+  const mcpHttpFields = $("mcpHttpFields");
+  const mcpFieldCommand = $("mcpFieldCommand");
+  const mcpFieldCwd = $("mcpFieldCwd");
+  const mcpFieldArgs = $("mcpFieldArgs");
+  const mcpFieldEnv = $("mcpFieldEnv");
+  const mcpFieldUrl = $("mcpFieldUrl");
+  const mcpFieldHeaders = $("mcpFieldHeaders");
+  const mcpFieldTimeout = $("mcpFieldTimeout");
+  const mcpFieldEnabled = $("mcpFieldEnabled");
+  const mcpEditorError = $("mcpEditorError");
+  const mcpImportForm = $("mcpImportForm");
+  const mcpImportTextarea = $("mcpImportTextarea");
+  const mcpImportError = $("mcpImportError");
+  const mcpImportCancelBtn = $("mcpImportCancelBtn");
+  const mcpEmptyHint = $("mcpEmptyHint");
+  const mcpServerList = $("mcpServerList");
   const slashMenu = $("slashMenu");
   const ctxSlot = $("ctxSlot");
   const ctxRingTrigger = $("ctxRingTrigger");
@@ -162,6 +181,8 @@
     subagent_status: "子 Agent 状态",
     load_skill: "加载技能",
     read_skill_resource: "读取技能资源",
+    mcp_list_resources: "列举 MCP 资源",
+    mcp_read_resource: "读取 MCP 资源",
   };
   const INTRO_HTML = `
     <div class="intro">
@@ -207,9 +228,12 @@
   let activeToolsTab = "builtin";
   let skillsState = [];
   let skillsDirs = { global_dir: "", project_dir: "" };
-  let mcpServersState = [];
   let refreshingSkills = false;
   let togglingSkillName = null;
+  let mcpServers = [];
+  let mcpConfigFile = "";
+  let mcpPollTimer = null;
+  let mcpEditingServerId = null;
   let slashMenuOpen = false;
   let slashItems = [];
   let slashActiveIndex = 0;
@@ -1520,22 +1544,28 @@
     syncScrollBottomBtn();
   }
 
-  function setToolsTab(tab) {
-    const nextTab = ["builtin", "skills", "mcp"].includes(tab) ? tab : "builtin";
+  function setToolsTab(tabName) {
+    const nextTab = ["builtin", "skills", "mcp"].includes(tabName) ? tabName : "builtin";
     activeToolsTab = nextTab;
-    const tabPairs = [
-      ["builtin", toolsTabBuiltin, toolsPanelBuiltin],
-      ["skills", toolsTabSkills, toolsPanelSkills],
-      ["mcp", toolsTabMcp, toolsPanelMcp],
-    ];
-    tabPairs.forEach(([key, btn, panel]) => {
-      const isActive = key === nextTab;
-      if (btn) {
-        btn.classList.toggle("active", isActive);
-        btn.setAttribute("aria-selected", String(isActive));
-      }
-      if (panel) panel.hidden = !isActive;
-    });
+    if (toolsModalTabs) {
+      toolsModalTabs.querySelectorAll(".tools-tab-btn[data-tools-tab]").forEach((btn) => {
+        const match = btn.dataset.toolsTab === activeToolsTab;
+        btn.classList.toggle("active", match);
+        btn.setAttribute("aria-selected", String(match));
+      });
+    }
+    if (toolsModal) {
+      toolsModal.querySelectorAll(".tools-tab-panel[data-tools-panel]").forEach((panel) => {
+        panel.hidden = panel.dataset.toolsPanel !== activeToolsTab;
+      });
+    }
+    if (toolsModalOpen && activeToolsTab === "skills") {
+      loadSkills({ silent: true });
+    }
+    if (toolsModalOpen && activeToolsTab === "mcp") {
+      refreshMcpServers();
+    }
+    syncMcpPolling();
   }
 
   function renderSkillsList() {
@@ -1641,50 +1671,6 @@
       }
 
       skillsListEl.appendChild(card);
-    });
-  }
-
-  function renderMcpSummaryList() {
-    const servers = Array.isArray(mcpServersState) ? mcpServersState : [];
-    if (mcpTabCount) {
-      mcpTabCount.hidden = servers.length === 0;
-      mcpTabCount.textContent = String(servers.length);
-    }
-    if (!mcpSummaryListEl) return;
-    mcpSummaryListEl.innerHTML = "";
-    if (!servers.length) {
-      const empty = document.createElement("div");
-      empty.className = "skills-empty";
-      empty.textContent = "暂未配置全局 MCP 服务。";
-      mcpSummaryListEl.appendChild(empty);
-      return;
-    }
-    servers.forEach((srv) => {
-      if (!srv) return;
-      const card = document.createElement("div");
-      card.className = "skill-card";
-      const head = document.createElement("div");
-      head.className = "skill-card-head";
-      const titleWrap = document.createElement("div");
-      titleWrap.className = "skill-card-title";
-      const nameEl = document.createElement("span");
-      nameEl.className = "skill-name";
-      nameEl.textContent = srv.name || srv.id || "MCP Server";
-      const stEl = document.createElement("span");
-      const isEnabled = srv.enabled !== false;
-      const isConnected = Boolean(srv.connected || srv.status === "connected");
-      stEl.className = `skill-pill ${!isEnabled ? "disabled" : isConnected ? "enabled" : "error"}`;
-      stEl.textContent = !isEnabled ? "已禁用" : isConnected ? "已连接" : (srv.status || "未连接");
-      const count = typeof srv.tool_count === "number"
-        ? srv.tool_count
-        : (Array.isArray(srv.tools) ? srv.tools.length : 0);
-      const countEl = document.createElement("span");
-      countEl.className = "skill-pill";
-      countEl.textContent = `${count} 个工具`;
-      titleWrap.append(nameEl, stEl, countEl);
-      head.appendChild(titleWrap);
-      card.appendChild(head);
-      mcpSummaryListEl.appendChild(card);
     });
   }
 
@@ -1799,8 +1785,10 @@
     const range = slashMatchRange || { start: value.length, end: value.length };
     const before = value.slice(0, range.start);
     const after = value.slice(range.end);
-    const inserted = `/${item.value}`;
-    const needsSpace = !after || !/^\s/.test(after);
+    const inserted = item.kind === "mcp"
+      ? `请优先使用 MCP 服务「${item.value}」：`
+      : `/${item.value}`;
+    const needsSpace = item.kind === "skill" && (!after || !/^\s/.test(after));
     const spacer = needsSpace ? " " : "";
     inputEl.value = `${before}${inserted}${spacer}${after}`;
     const nextPos = before.length + inserted.length + spacer.length;
@@ -1820,12 +1808,15 @@
       if (!q) return true;
       return String(skill.name).toLowerCase().includes(q);
     });
-    const mcps = (Array.isArray(mcpServersState) ? mcpServersState : []).filter((srv) => {
+    const mcps = (Array.isArray(mcpServers) ? mcpServers : []).filter((srv) => {
       if (!srv || srv.enabled === false) return false;
-      const label = String(srv.name || srv.id || "").trim();
+      const label = String(srv.name || srv.server_id || srv.id || "").trim();
       if (!label) return false;
       if (!q) return true;
-      return label.toLowerCase().includes(q) || String(srv.id || "").toLowerCase().includes(q);
+      return (
+        label.toLowerCase().includes(q) ||
+        String(srv.server_id || srv.id || "").toLowerCase().includes(q)
+      );
     });
     return { skills, mcps };
   }
@@ -1910,16 +1901,23 @@
       label.textContent = "MCP（已启用服务）";
       slashMenu.appendChild(label);
       mcps.forEach((srv) => {
-        const serverName = String(srv.name || srv.id || "").trim();
-        const isConn = Boolean(srv.connected || srv.status === "connected");
+        const serverName = String(srv.name || srv.server_id || srv.id || "").trim();
+        const status = srv.status || (srv.connected ? "connected" : "connecting");
+        const stText = status === "connected"
+          ? "已连接"
+          : status === "reconnecting"
+            ? "重连中"
+            : status === "error"
+              ? "异常"
+              : "连接中";
         const count = typeof srv.tool_count === "number"
           ? srv.tool_count
-          : (Array.isArray(srv.tools) ? srv.tools.length : 0);
+          : (Array.isArray(srv.tools) ? srv.tools.filter((t) => t && t.enabled !== false).length : 0);
         appendOption({
           kind: "mcp",
           value: serverName,
-          tag: `${isConn ? "已连接" : "未连接"} · ${count} 个工具`,
-          tagClass: "mcp",
+          tag: `${stText} · ${count} 个工具`,
+          tagClass: `mcp ${status}`,
           desc: "",
         });
       });
@@ -1963,9 +1961,11 @@
         toolsModalWorkspace.textContent = (workspaceInput && workspaceInput.value.trim()) || "未选择工作目录";
       }
       renderSkillsList();
-      renderMcpSummaryList();
+      renderMcpServers();
       loadSkills({ silent: true });
+      refreshMcpServers();
     }
+    syncMcpPolling();
   }
 
   function moveSlidingInk(container, inkSelector, activeSelector) {
@@ -2335,6 +2335,23 @@
       const parts = [args.name, args.path].filter(Boolean);
       return truncate(parts.join(" · "), 90);
     }
+    if (name === "mcp_list_resources") {
+      return truncate(args.server_id || "全部已连接 MCP 服务", 90);
+    }
+    if (name === "mcp_read_resource") {
+      const prefix = args.server_id ? `${args.server_id} · ` : "";
+      return truncate(prefix + (args.uri || ""), 90);
+    }
+    if (name && name.startsWith("mcp__")) {
+      const preview = args.text || args.query || args.path || args.uri || args.label || args.command;
+      if (preview !== undefined && preview !== null && String(preview).trim()) {
+        return truncate(String(preview), 90);
+      }
+      const pairs = Object.entries(args)
+        .slice(0, 3)
+        .map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`);
+      return truncate(pairs.join(" · "), 90);
+    }
     if (args.path) return truncate(args.path, 90);
     return "";
   }
@@ -2443,6 +2460,27 @@
       if (payload.timed_out) flags.push("已超时");
       if (payload.stdout_truncated || payload.stderr_truncated) flags.push("输出已截断");
       if (flags.length) lines.push(`[${flags.join(" · ")}]`);
+    } else if (name === "mcp_list_resources" && Array.isArray(payload.resources)) {
+      if (!payload.resources.length) {
+        lines.push("(暂无暴露的 MCP 资源)");
+      } else {
+        lines.push(payload.resources.map((r) => `${r.server_id ? `[${r.server_id}] ` : ""}${r.uri}${r.name ? ` · ${r.name}` : ""}${r.mimeType ? ` (${r.mimeType})` : ""}`).join("\n"));
+      }
+    } else if ((name === "mcp_read_resource" || (name && name.startsWith("mcp__"))) && (typeof payload.text === "string" || Array.isArray(payload.images))) {
+      if (payload.server_id && payload.tool_name) {
+        lines.push(`[${payload.server_id} · ${payload.tool_name}]`);
+      } else if (payload.server_id && payload.uri) {
+        lines.push(`[${payload.server_id} · ${payload.uri}]`);
+      }
+      if (payload.text) {
+        lines.push(payload.text);
+        if (payload.truncated) lines.push("\n[内容已截断]");
+      }
+      if (Array.isArray(payload.images) && payload.images.length) {
+        payload.images.forEach((img) => {
+          lines.push(`图片：${formatImageMeta(img)}`);
+        });
+      }
     } else if (data && Object.keys(data).length) {
       lines.push(JSON.stringify(data, null, 2));
     }
@@ -2458,7 +2496,51 @@
     if (name === "run_command" || name === "command_status" || name === "stop_command") return "terminal";
     if (name === "list_files") return "folder";
     if (name === "write_file") return "filePen";
+    if (name === "mcp_list_resources" || name === "mcp_read_resource" || (name && name.startsWith("mcp__"))) return "mcpPlug";
     return "file";
+  }
+
+  function extractCardImages(name, status, data) {
+    if (status !== "success" || !data || typeof data !== "object") return [];
+    const list = [];
+    if (name === "read_file" && data.kind === "image" && data.url) {
+      list.push(data);
+    }
+    if (Array.isArray(data.images)) {
+      data.images.forEach((img) => {
+        if (img && img.url) list.push(img);
+      });
+    }
+    return list;
+  }
+
+  function buildToolImageStrip(imgItem) {
+    const strip = document.createElement("div");
+    strip.className = "tool-image-strip";
+    const thumbBtn = document.createElement("button");
+    thumbBtn.type = "button";
+    thumbBtn.className = "tool-image-thumb";
+    const caption = formatImageMeta(imgItem);
+    thumbBtn.title = "点击查看大图";
+    const img = document.createElement("img");
+    img.src = imgItem.url;
+    img.alt = imgItem.filename || imgItem.path || "图片";
+    img.loading = "lazy";
+    thumbBtn.appendChild(img);
+    thumbBtn.addEventListener("click", () => openLightbox(imgItem.url, caption));
+    const info = document.createElement("div");
+    info.className = "tool-image-info";
+    const strong = document.createElement("strong");
+    strong.textContent = imgItem.path || imgItem.filename || "图片";
+    const sub = document.createElement("span");
+    const metaParts = [];
+    if (imgItem.width && imgItem.height) metaParts.push(`${imgItem.width}×${imgItem.height}`);
+    if (typeof imgItem.size_bytes === "number") metaParts.push(formatBytes(imgItem.size_bytes));
+    if (imgItem.mime_type) metaParts.push(imgItem.mime_type);
+    sub.textContent = `${metaParts.join(" · ")} · 点击缩略图可放大预览`;
+    info.append(strong, sub);
+    strip.append(thumbBtn, info);
+    return strip;
   }
 
   function addToolCard(call, scope = taskId) {
@@ -2563,42 +2645,13 @@
     if (payload.name === "run_subagent" && payload.data && payload.data.subagent_id) {
       wrapper.dataset.subagentId = payload.data.subagent_id;
     }
-    const oldStrip = wrapper.querySelector(".tool-image-strip");
-    if (oldStrip) oldStrip.remove();
-    if (
-      payload.name === "read_file" &&
-      status === "success" &&
-      payload.data &&
-      payload.data.kind === "image" &&
-      payload.data.url
-    ) {
-      const strip = document.createElement("div");
-      strip.className = "tool-image-strip";
-      const thumbBtn = document.createElement("button");
-      thumbBtn.type = "button";
-      thumbBtn.className = "tool-image-thumb";
-      const caption = formatImageMeta(payload.data);
-      thumbBtn.title = "点击查看大图";
-      const img = document.createElement("img");
-      img.src = payload.data.url;
-      img.alt = payload.data.filename || payload.data.path || "图片";
-      img.loading = "lazy";
-      thumbBtn.appendChild(img);
-      thumbBtn.addEventListener("click", () => openLightbox(payload.data.url, caption));
-      const info = document.createElement("div");
-      info.className = "tool-image-info";
-      const strong = document.createElement("strong");
-      strong.textContent = payload.data.path || payload.data.filename || "图片";
-      const sub = document.createElement("span");
-      const metaParts = [];
-      if (payload.data.width && payload.data.height) metaParts.push(`${payload.data.width}×${payload.data.height}`);
-      if (typeof payload.data.size_bytes === "number") metaParts.push(formatBytes(payload.data.size_bytes));
-      if (payload.data.mime_type) metaParts.push(payload.data.mime_type);
-      sub.textContent = `${metaParts.join(" · ")} · 点击缩略图可放大预览`;
-      info.append(strong, sub);
-      strip.append(thumbBtn, info);
+    wrapper.querySelectorAll(".tool-image-strip").forEach((el) => el.remove());
+    const cardImages = extractCardImages(payload.name, status, payload.data);
+    if (cardImages.length) {
       const bodyWrap = wrapper.querySelector(".step-body-wrap");
-      wrapper.insertBefore(strip, bodyWrap);
+      cardImages.forEach((imgItem) => {
+        wrapper.insertBefore(buildToolImageStrip(imgItem), bodyWrap);
+      });
     }
     scrollBottom(wasNearBottom);
     toolCards.delete(key);
@@ -3364,8 +3417,7 @@
       renderSkillsList();
     }
     if (Array.isArray(state.mcp_servers)) {
-      mcpServersState = state.mcp_servers;
-      renderMcpSummaryList();
+      applyMcpState({ servers: state.mcp_servers });
     }
     const tools = Array.isArray(state.tools) ? state.tools : [];
     if ($("toolTotal")) $("toolTotal").textContent = `${tools.length} 个`;
@@ -3378,10 +3430,459 @@
         const name = document.createElement("code");
         name.textContent = tool.name;
         const label = document.createElement("span");
-        label.textContent = TOOL_LABELS[tool.name] || truncate(tool.description || "", 16);
+        label.textContent = TOOL_LABELS[tool.name] || truncate(tool.description || "", 28);
         row.append(name, label);
         list.appendChild(row);
       });
+    }
+  }
+
+  const MCP_STATUS_TEXT = {
+    connected: "已连接（保活探查）",
+    connecting: "连接中…",
+    reconnecting: "异常自动重启中…",
+    error: "连接异常",
+    disabled: "已禁用",
+  };
+
+  function syncMcpEditorFields() {
+    if (!mcpFieldTransport) return;
+    const isStdio = mcpFieldTransport.value === "stdio";
+    if (mcpStdioFields) mcpStdioFields.hidden = !isStdio;
+    if (mcpHttpFields) mcpHttpFields.hidden = isStdio;
+  }
+
+  function parseKvLines(text, splitChar = "=") {
+    const out = {};
+    String(text || "").split(/\r?\n/).forEach((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      const eqIdx = trimmed.indexOf("=");
+      const colIdx = trimmed.indexOf(":");
+      let idx = -1;
+      if (splitChar === ":") {
+        idx = colIdx >= 0 ? colIdx : eqIdx;
+      } else {
+        idx = eqIdx >= 0 ? eqIdx : colIdx;
+      }
+      if (idx <= 0) return;
+      const k = trimmed.slice(0, idx).trim();
+      const v = trimmed.slice(idx + 1).trim();
+      if (k) out[k] = v;
+    });
+    return out;
+  }
+
+  function formatKvLines(obj, sep = "=") {
+    if (!obj || typeof obj !== "object") return "";
+    return Object.entries(obj).map(([k, v]) => `${k}${sep}${v}`).join("\n");
+  }
+
+  function openMcpEditor(server = null) {
+    if (!mcpEditorForm) return;
+    if (mcpImportForm) mcpImportForm.hidden = true;
+    mcpEditingServerId = server ? server.server_id : null;
+    if (mcpEditorTitle) mcpEditorTitle.textContent = server ? `编辑 MCP 服务：${server.server_id}` : "添加 MCP 服务";
+    if (mcpEditorError) {
+      mcpEditorError.hidden = true;
+      mcpEditorError.textContent = "";
+    }
+    if (mcpFieldId) {
+      mcpFieldId.value = server ? server.server_id : "";
+      mcpFieldId.disabled = Boolean(server);
+    }
+    if (mcpFieldTransport) {
+      const t = server ? (server.configured_transport || server.transport || "stdio") : "stdio";
+      mcpFieldTransport.value = ["stdio", "auto", "streamable_http", "sse"].includes(t) ? t : "auto";
+    }
+    if (mcpFieldCommand) mcpFieldCommand.value = server ? (server.command || "") : "";
+    if (mcpFieldCwd) mcpFieldCwd.value = server ? (server.cwd || "") : "";
+    if (mcpFieldArgs) mcpFieldArgs.value = server && Array.isArray(server.args) ? server.args.join("\n") : "";
+    if (mcpFieldEnv) mcpFieldEnv.value = server ? formatKvLines(server.env, "=") : "";
+    if (mcpFieldUrl) mcpFieldUrl.value = server ? (server.url || "") : "";
+    if (mcpFieldHeaders) mcpFieldHeaders.value = server ? formatKvLines(server.headers, ": ") : "";
+    if (mcpFieldTimeout) mcpFieldTimeout.value = String((server && server.timeout_seconds) || 60);
+    if (mcpFieldEnabled) mcpFieldEnabled.checked = server ? Boolean(server.enabled) : true;
+    syncMcpEditorFields();
+    mcpEditorForm.hidden = false;
+  }
+
+  function closeMcpEditor() {
+    if (mcpEditorForm) mcpEditorForm.hidden = true;
+    mcpEditingServerId = null;
+  }
+
+  function applyMcpState(payload) {
+    if (!payload || typeof payload !== "object") return;
+    if (Array.isArray(payload.servers)) {
+      mcpServers = payload.servers;
+    }
+    if (payload.config_file) {
+      mcpConfigFile = payload.config_file;
+      if (mcpConfigPathHint) mcpConfigPathHint.textContent = `全局配置：${mcpConfigFile}`;
+    }
+    const enabledCount = mcpServers.filter((s) => s && s.enabled).length;
+    if (mcpTabCount) {
+      mcpTabCount.hidden = mcpServers.length === 0;
+      mcpTabCount.textContent = String(enabledCount || mcpServers.length);
+    }
+    renderMcpServers();
+    if (slashMenuOpen) updateSlashMenu();
+    syncMcpPolling();
+  }
+
+  function syncMcpPolling() {
+    const needsPoll = toolsModalOpen && activeToolsTab === "mcp" && mcpServers.some(
+      (s) => s && s.enabled && (s.status === "connecting" || s.status === "reconnecting"),
+    );
+    if (needsPoll && !mcpPollTimer) {
+      mcpPollTimer = setInterval(refreshMcpServers, 1500);
+    } else if (!needsPoll && mcpPollTimer) {
+      clearInterval(mcpPollTimer);
+      mcpPollTimer = null;
+    }
+  }
+
+  async function refreshMcpServers() {
+    try {
+      const response = await fetch("/api/mcp");
+      const payload = await readJson(response);
+      if (!response.ok) return;
+      applyMcpState(payload);
+    } catch (_err) {
+      // 忽略静默刷新失败
+    }
+  }
+
+  async function refreshStateAfterMcpChange() {
+    try {
+      const qs = activeSessionId ? `?session_id=${encodeURIComponent(activeSessionId)}` : "";
+      const response = await fetch(`/api/state${qs}`);
+      const state = await readJson(response);
+      if (response.ok) applyConfig(state);
+    } catch (_err) {
+      // ignore
+    }
+  }
+
+  function renderMcpServers() {
+    if (!mcpServerList) return;
+    mcpServerList.innerHTML = "";
+    if (!mcpServers.length) {
+      if (mcpEmptyHint) mcpEmptyHint.hidden = false;
+      return;
+    }
+    if (mcpEmptyHint) mcpEmptyHint.hidden = true;
+    mcpServers.forEach((srv) => {
+      const card = document.createElement("div");
+      const st = srv.status || "disabled";
+      card.className = `mcp-server-card ${st}`;
+
+      const head = document.createElement("div");
+      head.className = "mcp-server-head";
+
+      const titleWrap = document.createElement("div");
+      titleWrap.className = "mcp-server-title";
+      const dot = document.createElement("span");
+      dot.className = "mcp-status-dot";
+      const nameEl = document.createElement("span");
+      nameEl.className = "mcp-server-name";
+      nameEl.textContent = srv.server_id;
+      const protoPill = document.createElement("span");
+      protoPill.className = "mcp-pill";
+      protoPill.textContent = srv.transport || "stdio";
+      const statusPill = document.createElement("span");
+      statusPill.className = `mcp-pill ${st}`;
+      statusPill.textContent = MCP_STATUS_TEXT[st] || st;
+      titleWrap.append(dot, nameEl, protoPill, statusPill);
+
+      const actions = document.createElement("div");
+      actions.className = "mcp-server-actions";
+
+      const toggleLabel = document.createElement("label");
+      toggleLabel.className = "mcp-switch";
+      const toggleInput = document.createElement("input");
+      toggleInput.type = "checkbox";
+      toggleInput.checked = Boolean(srv.enabled);
+      toggleInput.addEventListener("change", () => toggleMcpServer(srv.server_id, toggleInput.checked));
+      const toggleText = document.createElement("span");
+      toggleText.textContent = srv.enabled ? "已开启" : "已关闭";
+      toggleLabel.append(toggleInput, toggleText);
+
+      const reconnBtn = document.createElement("button");
+      reconnBtn.type = "button";
+      reconnBtn.className = "mcp-action-btn";
+      reconnBtn.textContent = "重连";
+      reconnBtn.addEventListener("click", () => reconnectMcpServer(srv.server_id));
+
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "mcp-action-btn";
+      editBtn.textContent = "编辑";
+      editBtn.addEventListener("click", () => openMcpEditor(srv));
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "mcp-action-btn danger";
+      delBtn.textContent = "删除";
+      delBtn.addEventListener("click", () => deleteMcpServer(srv.server_id));
+
+      actions.append(toggleLabel, reconnBtn, editBtn, delBtn);
+      head.append(titleWrap, actions);
+
+      const meta = document.createElement("div");
+      meta.className = "mcp-server-meta";
+      const parts = [
+        `${srv.tool_count ?? 0}/${srv.total_tool_count ?? (srv.tools || []).length} 个可用工具`,
+        `重启 ${srv.restart_count ?? 0} 次`,
+      ];
+      if (srv.transport === "stdio" && srv.command) parts.push(srv.command);
+      else if (srv.url) parts.push(srv.url);
+      meta.textContent = parts.join(" · ");
+
+      card.append(head, meta);
+
+      if (srv.error) {
+        const errBox = document.createElement("div");
+        errBox.className = "mcp-server-error";
+        errBox.textContent = srv.error;
+        card.appendChild(errBox);
+      }
+
+      if (Array.isArray(srv.tools) && srv.tools.length) {
+        const toolsBox = document.createElement("div");
+        toolsBox.className = "mcp-tools-box";
+        srv.tools.forEach((tool) => {
+          const itemLabel = document.createElement("label");
+          itemLabel.className = `mcp-tool-toggle${tool.enabled ? "" : " off"}`;
+          itemLabel.title = tool.description || tool.name;
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.checked = Boolean(tool.enabled);
+          cb.addEventListener("change", () => toggleMcpSingleTool(srv, tool.name, cb.checked));
+          const span = document.createElement("span");
+          span.textContent = tool.name;
+          itemLabel.append(cb, span);
+          toolsBox.appendChild(itemLabel);
+        });
+        card.appendChild(toolsBox);
+      }
+
+      if (Array.isArray(srv.prompts) && srv.prompts.length) {
+        const promptsBox = document.createElement("div");
+        promptsBox.className = "mcp-prompts-box";
+        const label = document.createElement("span");
+        label.textContent = "Prompts：";
+        promptsBox.appendChild(label);
+        srv.prompts.forEach((prompt) => {
+          const pBtn = document.createElement("button");
+          pBtn.type = "button";
+          pBtn.className = "mcp-prompt-btn";
+          pBtn.textContent = `/${prompt.name}`;
+          pBtn.title = prompt.description || prompt.name;
+          pBtn.addEventListener("click", () => useMcpPrompt(srv.server_id, prompt));
+          promptsBox.appendChild(pBtn);
+        });
+        card.appendChild(promptsBox);
+      }
+
+      mcpServerList.appendChild(card);
+    });
+  }
+
+  async function toggleMcpServer(serverId, enabled) {
+    try {
+      const response = await fetch(`/api/mcp/servers/${encodeURIComponent(serverId)}/toggle`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: Boolean(enabled) }),
+      });
+      const payload = await readJson(response);
+      if (!response.ok) throw new Error(payload.detail || "切换 MCP 状态失败");
+      applyMcpState(payload);
+      await refreshStateAfterMcpChange();
+    } catch (err) {
+      showToast(err.message, { variant: "error" });
+      refreshMcpServers();
+    }
+  }
+
+  async function reconnectMcpServer(serverId) {
+    try {
+      const response = await fetch(`/api/mcp/servers/${encodeURIComponent(serverId)}/reconnect`, {
+        method: "POST",
+      });
+      const payload = await readJson(response);
+      if (!response.ok) throw new Error(payload.detail || "重连 MCP 失败");
+      applyMcpState(payload);
+      await refreshStateAfterMcpChange();
+      showToast(`已触发重连：${serverId}`);
+    } catch (err) {
+      showToast(err.message, { variant: "error" });
+    }
+  }
+
+  async function deleteMcpServer(serverId) {
+    try {
+      const response = await fetch(`/api/mcp/servers/${encodeURIComponent(serverId)}`, {
+        method: "DELETE",
+      });
+      const payload = await readJson(response);
+      if (!response.ok) throw new Error(payload.detail || "删除 MCP 失败");
+      applyMcpState(payload);
+      await refreshStateAfterMcpChange();
+      showToast(`已删除 MCP：${serverId}`);
+    } catch (err) {
+      showToast(err.message, { variant: "error" });
+    }
+  }
+
+  async function toggleMcpSingleTool(server, toolName, enabled) {
+    const disabledSet = new Set(Array.isArray(server.disabled_tools) ? server.disabled_tools : []);
+    if (enabled) disabledSet.delete(toolName);
+    else disabledSet.add(toolName);
+    try {
+      const response = await fetch(`/api/mcp/servers/${encodeURIComponent(server.server_id)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ disabled_tools: Array.from(disabledSet) }),
+      });
+      const payload = await readJson(response);
+      if (!response.ok) throw new Error(payload.detail || "更新工具开关失败");
+      applyMcpState(payload);
+      await refreshStateAfterMcpChange();
+    } catch (err) {
+      showToast(err.message, { variant: "error" });
+      refreshMcpServers();
+    }
+  }
+
+  async function saveMcpServerForm(event) {
+    event.preventDefault();
+    if (!mcpFieldId || !mcpFieldTransport) return;
+    const isEdit = Boolean(mcpEditingServerId);
+    const serverId = isEdit ? mcpEditingServerId : mcpFieldId.value.trim();
+    const transport = mcpFieldTransport.value;
+    const timeoutSeconds = Number(mcpFieldTimeout ? mcpFieldTimeout.value : 60) || 60;
+    const enabled = mcpFieldEnabled ? mcpFieldEnabled.checked : true;
+
+    let body;
+    if (transport === "stdio") {
+      const rawArgsText = mcpFieldArgs ? mcpFieldArgs.value.trim() : "";
+      let args = [];
+      if (rawArgsText.startsWith("[")) {
+        try {
+          const parsed = JSON.parse(rawArgsText);
+          if (Array.isArray(parsed)) args = parsed.map((x) => String(x));
+        } catch (_e) {
+          args = rawArgsText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        }
+      } else if (rawArgsText) {
+        args = rawArgsText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      }
+      body = {
+        transport,
+        command: mcpFieldCommand ? mcpFieldCommand.value.trim() : "",
+        args,
+        cwd: (mcpFieldCwd && mcpFieldCwd.value.trim()) || null,
+        env: parseKvLines(mcpFieldEnv ? mcpFieldEnv.value : "", "="),
+        timeout_seconds: timeoutSeconds,
+        enabled,
+      };
+    } else {
+      body = {
+        transport,
+        url: mcpFieldUrl ? mcpFieldUrl.value.trim() : "",
+        headers: parseKvLines(mcpFieldHeaders ? mcpFieldHeaders.value : "", ":"),
+        timeout_seconds: timeoutSeconds,
+        enabled,
+      };
+    }
+    if (!isEdit) body.server_id = serverId;
+
+    try {
+      if (mcpEditorError) mcpEditorError.hidden = true;
+      const url = isEdit
+        ? `/api/mcp/servers/${encodeURIComponent(serverId)}`
+        : "/api/mcp/servers";
+      const response = await fetch(url, {
+        method: isEdit ? "PUT" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const payload = await readJson(response);
+      if (!response.ok) throw new Error(payload.detail || "保存 MCP 配置失败");
+      closeMcpEditor();
+      applyMcpState(payload);
+      await refreshStateAfterMcpChange();
+      showToast(`已保存 MCP：${serverId}`, { variant: "success" });
+    } catch (err) {
+      if (mcpEditorError) {
+        mcpEditorError.textContent = err.message;
+        mcpEditorError.hidden = false;
+      }
+    }
+  }
+
+  async function submitMcpImportForm(event) {
+    event.preventDefault();
+    if (!mcpImportTextarea) return;
+    const raw = mcpImportTextarea.value.trim();
+    if (!raw) return;
+    try {
+      if (mcpImportError) mcpImportError.hidden = true;
+      const parsed = JSON.parse(raw);
+      const mcpServersObj = parsed && typeof parsed.mcpServers === "object" ? parsed.mcpServers : parsed;
+      const response = await fetch("/api/mcp/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mcpServers: mcpServersObj }),
+      });
+      const payload = await readJson(response);
+      if (!response.ok) throw new Error(payload.detail || "导入失败");
+      if (mcpImportForm) mcpImportForm.hidden = true;
+      mcpImportTextarea.value = "";
+      applyMcpState(payload);
+      await refreshStateAfterMcpChange();
+      showToast("已导入 mcpServers 配置", { variant: "success" });
+    } catch (err) {
+      if (mcpImportError) {
+        mcpImportError.textContent = err.message;
+        mcpImportError.hidden = false;
+      }
+    }
+  }
+
+  async function useMcpPrompt(serverId, prompt) {
+    const args = {};
+    if (Array.isArray(prompt.arguments)) {
+      prompt.arguments.forEach((arg) => {
+        if (arg && arg.name && arg.required) {
+          args[arg.name] = arg.name;
+        }
+      });
+    }
+    try {
+      const response = await fetch(
+        `/api/mcp/servers/${encodeURIComponent(serverId)}/prompts/${encodeURIComponent(prompt.name)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ arguments: args }),
+        },
+      );
+      const payload = await readJson(response);
+      if (!response.ok) throw new Error(payload.detail || "获取 Prompt 失败");
+      const text = payload.rendered_text || "";
+      if (text && inputEl) {
+        inputEl.value = inputEl.value.trim() ? `${inputEl.value}\n${text}` : text;
+        autoSize();
+        renderContextRing();
+        setToolsModalOpen(false);
+        inputEl.focus();
+      }
+    } catch (err) {
+      showToast(err.message, { variant: "error" });
     }
   }
 
@@ -4043,29 +4544,9 @@
           title.textContent = `工具 ${entry.name || "tool"}${summary ? ` · ${summary}` : ""}（${stText}）`;
           head.append(title, timeEl);
           box.appendChild(head);
-          if (
-            entry.name === "read_file" &&
-            entry.status === "success" &&
-            entry.data &&
-            entry.data.kind === "image" &&
-            entry.data.url
-          ) {
-            const strip = document.createElement("div");
-            strip.className = "tool-image-strip";
-            const thumbBtn = document.createElement("button");
-            thumbBtn.type = "button";
-            thumbBtn.className = "tool-image-thumb";
-            const img = document.createElement("img");
-            img.src = entry.data.url;
-            img.alt = entry.data.filename || "图片";
-            thumbBtn.appendChild(img);
-            thumbBtn.addEventListener("click", () => openLightbox(entry.data.url, formatImageMeta(entry.data)));
-            const info = document.createElement("div");
-            info.className = "tool-image-info";
-            info.textContent = formatImageMeta(entry.data);
-            strip.append(thumbBtn, info);
-            box.appendChild(strip);
-          }
+          extractCardImages(entry.name, entry.status, entry.data).forEach((imgItem) => {
+            box.appendChild(buildToolImageStrip(imgItem));
+          });
           const pre = document.createElement("pre");
           pre.className = `subagent-tl-pre${entry.status === "error" ? " error" : ""}`;
           pre.textContent = entry.status === "running"
@@ -4555,10 +5036,10 @@
     if (toolsModalBackdrop) toolsModalBackdrop.addEventListener("click", () => setToolsModalOpen(false));
     if (toolsModalClose) toolsModalClose.addEventListener("click", () => setToolsModalOpen(false));
     if (toolsModalTabs) {
-      toolsModalTabs.querySelectorAll(".tools-tab-btn[data-tab]").forEach((btn) => {
+      toolsModalTabs.querySelectorAll(".tools-tab-btn[data-tools-tab]").forEach((btn) => {
         btn.addEventListener("click", (event) => {
           event.stopPropagation();
-          setToolsTab(btn.dataset.tab);
+          setToolsTab(btn.dataset.toolsTab);
         });
       });
     }
@@ -4566,6 +5047,30 @@
       refreshSkillsBtn.addEventListener("click", (event) => {
         event.stopPropagation();
         loadSkills({ refresh: true });
+      });
+    }
+    if (mcpAddBtn) mcpAddBtn.addEventListener("click", () => openMcpEditor(null));
+    if (mcpCancelEditBtn) mcpCancelEditBtn.addEventListener("click", closeMcpEditor);
+    if (mcpFieldTransport) mcpFieldTransport.addEventListener("change", syncMcpEditorFields);
+    if (mcpEditorForm) mcpEditorForm.addEventListener("submit", saveMcpServerForm);
+    if (mcpImportBtn) {
+      mcpImportBtn.addEventListener("click", () => {
+        closeMcpEditor();
+        if (mcpImportForm) mcpImportForm.hidden = !mcpImportForm.hidden;
+      });
+    }
+    if (mcpImportCancelBtn) {
+      mcpImportCancelBtn.addEventListener("click", () => {
+        if (mcpImportForm) mcpImportForm.hidden = true;
+      });
+    }
+    if (mcpImportForm) mcpImportForm.addEventListener("submit", submitMcpImportForm);
+    if (mcpReconnectAllBtn) {
+      mcpReconnectAllBtn.addEventListener("click", async () => {
+        const targets = mcpServers.filter((s) => s && s.enabled);
+        for (const s of targets) {
+          await reconnectMcpServer(s.server_id);
+        }
       });
     }
     if (workspaceChip) {
@@ -4843,26 +5348,23 @@
     });
     inputEl.addEventListener("keydown", (event) => {
       if (event.isComposing || event.keyCode === 229) return;
-      if (slashMenuOpen && slashItems.length) {
-        if (event.key === "ArrowDown") {
+      if (slashMenuOpen) {
+        if (event.key === "ArrowDown" && slashItems.length) {
           event.preventDefault();
           setSlashActiveIndex(slashActiveIndex + 1);
           return;
         }
-        if (event.key === "ArrowUp") {
+        if (event.key === "ArrowUp" && slashItems.length) {
           event.preventDefault();
           setSlashActiveIndex(slashActiveIndex - 1);
           return;
         }
-        if (event.key === "Enter" && !event.shiftKey) {
-          event.preventDefault();
-          selectSlashItem(slashItems[slashActiveIndex]);
-          return;
-        }
-        if (event.key === "Tab") {
-          event.preventDefault();
-          selectSlashItem(slashItems[slashActiveIndex]);
-          return;
+        if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
+          if (slashItems.length) {
+            event.preventDefault();
+            selectSlashItem(slashItems[slashActiveIndex] || slashItems[0]);
+            return;
+          }
         }
         if (event.key === "Escape") {
           event.preventDefault();
