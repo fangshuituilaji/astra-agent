@@ -1776,48 +1776,233 @@ class ScrollBottomStateMachineTests(unittest.TestCase):
             h.clickElement(h.doc.querySelector('.session-item[data-session-id="sess_threshold"]'));
             await h.flushMicrotasks();
 
+            // 默认在最底部时，流式输出自动跟底保持在最底
             const maxTop = h.messagesEl.scrollHeight - h.messagesEl.clientHeight;
             h.assert.ok(maxTop > 400);
             h.assertBtnHidden("长对话在最底部时");
 
-            // 边界 179px：距底 179 < 180 仍须隐藏，且流式输出保持自动跟底
-            h.scrollMessagesTo(maxTop - 179);
+            h.emitSse({
+              task_id: "task_threshold",
+              type: "model.message.started",
+              data: { message_id: "m_stick_init" },
+              timestamp: "2026-01-01T00:00:08Z",
+            });
+            h.emitSse({
+              task_id: "task_threshold",
+              type: "model.message.delta",
+              data: { message_id: "m_stick_init", delta: "默认跟底流式输出内容。".repeat(12) },
+              timestamp: "2026-01-01T00:00:09Z",
+            });
+            h.flushRaf();
+            h.assert.strictEqual(h.distanceToBottom(), 0, "在最底部时流式输出必须保持自动贴底");
+            h.assertBtnHidden("自动跟底贴底后");
+
+            // 边界 179px：用户主动上翻 179px（< 180），按钮保持隐藏，且流式输出不得把用户拽回底部
+            const topBeforeUp = h.messagesEl.scrollHeight - h.messagesEl.clientHeight;
+            const pausedTop = topBeforeUp - 179;
+            h.scrollMessagesTo(pausedTop);
             h.assert.strictEqual(h.distanceToBottom(), 179);
             h.assertBtnHidden("距底 179px 边界");
 
             h.emitSse({
               task_id: "task_threshold",
-              type: "model.message.started",
-              data: { message_id: "m_stick" },
+              type: "model.message.delta",
+              data: { message_id: "m_stick_init", delta: "用户上翻后继续到达的新增流式内容。".repeat(20) },
               timestamp: "2026-01-01T00:00:10Z",
             });
-            h.emitSse({
-              task_id: "task_threshold",
-              type: "model.message.delta",
-              data: { message_id: "m_stick", delta: "流式增量自动跟底内容。".repeat(20) },
-              timestamp: "2026-01-01T00:00:11Z",
-            });
             h.flushRaf();
-            h.assert.strictEqual(h.distanceToBottom(), 0, "距底 179px 时流式输出必须保持自动贴底");
-            h.assertBtnHidden("自动跟底贴底后");
+            h.assert.strictEqual(
+              h.messagesEl.scrollTop,
+              pausedTop,
+              "用户上翻 179px（未达 180px）期间遇到流式输出不得被拽回底部",
+            );
+            h.assert.ok(h.distanceToBottom() >= 180, "流式撑高后距底应跨过 180px");
+            h.assertBtnVisible("流式撑高使距底 >= 180px 后必须显示按钮");
 
-            // 边界 180px：距底 >= 180 必须显示
+            // 边界 180px 与 420px：保持显示
             const newMaxTop = h.messagesEl.scrollHeight - h.messagesEl.clientHeight;
             h.scrollMessagesTo(newMaxTop - 180);
             h.assert.strictEqual(h.distanceToBottom(), 180);
             h.assertBtnVisible("距底恰好 180px 边界");
 
-            // 继续上翻到 420px：保持显示
             h.scrollMessagesTo(newMaxTop - 420);
             h.assertBtnVisible("距底 420px 时");
 
-            // 手动滑回 179px：自动隐藏
-            h.scrollMessagesTo(newMaxTop - 179);
+            // 手动滑回 179px（半途，> 24px）：按钮自动隐藏，但仍不得提前抢滚回最底
+            const midReturnTop = newMaxTop - 179;
+            h.scrollMessagesTo(midReturnTop);
             h.assertBtnHidden("手动滚回 179px 时");
+            h.emitSse({
+              task_id: "task_threshold",
+              type: "model.message.delta",
+              data: { message_id: "m_stick_init", delta: "滑到半途时的新增量。".repeat(8) },
+              timestamp: "2026-01-01T00:00:11Z",
+            });
+            h.flushRaf();
+            h.assert.strictEqual(
+              h.messagesEl.scrollTop,
+              midReturnTop,
+              "仅往下滑到半途（距底 179px > 24px）时不得提前强行贴底",
+            );
 
-            // 手动滑回 0px：保持隐藏
-            h.scrollMessagesTo(newMaxTop);
+            // 手动滑回最底部（0px / <= 24px）：按钮隐藏并自动恢复流式跟底
+            const curMaxTop = h.messagesEl.scrollHeight - h.messagesEl.clientHeight;
+            h.scrollMessagesTo(curMaxTop);
             h.assertBtnHidden("手动滚回最底部时");
+            h.emitSse({
+              task_id: "task_threshold",
+              type: "model.message.delta",
+              data: { message_id: "m_stick_init", delta: "手动回底后应自动续上的后续输出。".repeat(12) },
+              timestamp: "2026-01-01T00:00:12Z",
+            });
+            h.flushRaf();
+            h.assert.strictEqual(h.distanceToBottom(), 0, "手动滚回最底部后必须自动续上流式跟底");
+            h.assertBtnHidden("恢复自动跟底期间按钮继续隐藏");
+            """
+        )
+
+    def test_wheel_up_small_step_detaches_during_streaming_and_manual_bottom_reattaches(self):
+        run_app_js_scenario(
+            """
+            const runningState = h.makeBaseState({
+              task: {
+                task_id: "task_wheel",
+                status: "running",
+                prompt: "持续输出与工具调用",
+                created_at: "2026-01-01T00:00:00Z",
+                started_at: "2026-01-01T00:00:00Z",
+              },
+              session: {
+                id: "sess_wheel",
+                title: "流式上翻与回底续播",
+                has_content: true,
+                workspace: "C:/demo/workspace",
+                transcript: h.makeLongTranscript(8),
+              },
+            });
+            h.setRoute("POST /api/sessions/sess_wheel/select", runningState);
+            h.setRoute("GET /api/sessions", {
+              sessions: [{ id: "sess_wheel", title: "流式上翻与回底续播", workspace: "C:/demo/workspace" }],
+              workspace_groups: [{
+                workspace: "C:/demo/workspace",
+                label: "workspace",
+                sessions: [{ id: "sess_wheel", title: "流式上翻与回底续播", workspace: "C:/demo/workspace" }],
+              }],
+              running_sessions: [],
+            });
+            h.clickElement(h.doc.getElementById("viewTabTasks"));
+            await h.flushMicrotasks();
+            h.clickElement(h.doc.getElementById("viewTabChat"));
+            await h.flushMicrotasks();
+            h.clickElement(h.doc.querySelector('.session-item[data-session-id="sess_wheel"]'));
+            await h.flushMicrotasks();
+
+            // 1) 正在流式输出正文，处于最底部时自动跟底
+            h.emitSse({
+              task_id: "task_wheel",
+              type: "model.message.started",
+              data: { message_id: "m_wheel_1" },
+              timestamp: "2026-01-01T00:00:01Z",
+            });
+            h.emitSse({
+              task_id: "task_wheel",
+              type: "model.message.delta",
+              data: { message_id: "m_wheel_1", delta: "首段流式输出。".repeat(12) },
+              timestamp: "2026-01-01T00:00:02Z",
+            });
+            h.flushRaf();
+            h.assert.strictEqual(h.distanceToBottom(), 0);
+
+            // 2) 仅向上滚轮一格（60px < 180px），尚未达到显示阈值时即收到多帧流式输出、思考完成、工具结束(showTyping)：
+            //    必须立即解除自动跟底，绝不能被下一帧拉回底部
+            h.messagesEl.dispatchEvent(new h.DomEvent("wheel", { bubbles: true, deltaY: -60 }));
+            const smallUpTop = Math.max(0, h.messagesEl.scrollHeight - h.messagesEl.clientHeight - 60);
+            h.scrollMessagesTo(smallUpTop);
+            h.assert.strictEqual(h.distanceToBottom(), 60);
+
+            h.emitSse({
+              task_id: "task_wheel",
+              type: "model.message.delta",
+              data: { message_id: "m_wheel_1", delta: "持续快速流式输出，不能把用户拽回底部。".repeat(18) },
+              timestamp: "2026-01-01T00:00:03Z",
+            });
+            h.flushRaf();
+            h.assert.strictEqual(h.messagesEl.scrollTop, smallUpTop, "上滚 60px 后流式 delta 不得拽回底部");
+
+            // 工具开始/结束（内部会调用 showTyping）与思考结束（也会调用 showTyping）同样不得拽回底部
+            h.emitSse({
+              task_id: "task_wheel",
+              type: "model.message",
+              data: { message_id: "m_wheel_1", content: "首段流式输出。".repeat(12) + "持续快速流式输出，不能把用户拽回底部。".repeat(18) },
+              timestamp: "2026-01-01T00:00:04Z",
+            });
+            h.emitSse({
+              task_id: "task_wheel",
+              type: "tool.started",
+              data: { tool_call_id: "call_wheel_1", name: "list_files", arguments: { path: "." } },
+              timestamp: "2026-01-01T00:00:05Z",
+            });
+            h.emitSse({
+              task_id: "task_wheel",
+              type: "tool.finished",
+              data: { tool_call_id: "call_wheel_1", name: "list_files", ok: true, data: { entries: ["a.py"] }, duration_ms: 8 },
+              timestamp: "2026-01-01T00:00:06Z",
+            });
+            h.emitSse({
+              task_id: "task_wheel",
+              type: "model.thinking.started",
+              data: { thinking_id: "th_wheel_1" },
+              timestamp: "2026-01-01T00:00:07Z",
+            });
+            h.emitSse({
+              task_id: "task_wheel",
+              type: "model.thinking.finished",
+              data: { thinking_id: "th_wheel_1", summary_status: "skipped", content: "简短思考" },
+              timestamp: "2026-01-01T00:00:08Z",
+            });
+            h.assert.strictEqual(h.messagesEl.scrollTop, smallUpTop, "工具与思考阶段 showTyping() 不得拽回底部");
+            h.assert.ok(h.distanceToBottom() >= 180);
+            h.assertBtnVisible("输出撑长后距底 >= 180px 应显示回到底部按钮");
+
+            // 3) 此时切去「任务」视图再切回「对话」，应保留上翻阅读位置，不跳底
+            h.clickElement(h.doc.getElementById("viewTabTasks"));
+            await h.flushMicrotasks();
+            h.clickElement(h.doc.getElementById("viewTabChat"));
+            await h.flushMicrotasks();
+            h.assert.strictEqual(h.messagesEl.scrollTop, smallUpTop, "切去任务页再切回对话页应保留上翻位置");
+            h.assertBtnVisible("切回对话页后按钮保持可见");
+
+            // 4) 用户手动向下滚动回到最底部容差内（例如距底 10px <= 24px），立即恢复自动跟底
+            const nearBottomTop = h.messagesEl.scrollHeight - h.messagesEl.clientHeight - 10;
+            h.scrollMessagesTo(nearBottomTop);
+            h.assertBtnHidden("回至最底部容差内后隐藏按钮");
+
+            h.emitSse({
+              task_id: "task_wheel",
+              type: "model.message.started",
+              data: { message_id: "m_wheel_2" },
+              timestamp: "2026-01-01T00:00:09Z",
+            });
+            h.emitSse({
+              task_id: "task_wheel",
+              type: "model.message.delta",
+              data: { message_id: "m_wheel_2", delta: "回到最底部后自动续上的第二段输出。".repeat(15) },
+              timestamp: "2026-01-01T00:00:10Z",
+            });
+            h.flushRaf();
+            h.assert.strictEqual(h.distanceToBottom(), 0, "手动滚回最底部后应自动续上输出持续展示");
+            h.assertBtnHidden("恢复自动跟底后按钮隐藏");
+
+            // 5) 水平双指滑动（wheel deltaY === 0）不得误解除自动跟底
+            h.messagesEl.dispatchEvent(new h.DomEvent("wheel", { bubbles: true, deltaX: -50, deltaY: 0 }));
+            h.emitSse({
+              task_id: "task_wheel",
+              type: "model.message.delta",
+              data: { message_id: "m_wheel_2", delta: "横向滑动不应解除跟底。".repeat(10) },
+              timestamp: "2026-01-01T00:00:11Z",
+            });
+            h.flushRaf();
+            h.assert.strictEqual(h.distanceToBottom(), 0, "横向 wheel (deltaY=0) 不得解除自动跟底");
             """
         )
 

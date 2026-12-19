@@ -16,7 +16,7 @@
 - 全量单测：`.venv\Scripts\python.exe -m unittest discover -s tests -q`
 - 假模型端到端服务：终端 1 运行 `.venv\Scripts\python.exe tests\support\fake_openai_server.py 8765`，终端 2 设置隔离 `MYAGENT_HOME` 及 `DEEPSEEK_BASE_URL=http://127.0.0.1:8765/v1` 启动 `.venv\Scripts\python.exe -m app.main`。
 
-## 2. 聚焦测试域映射（共 15 个模块）
+## 2. 聚焦测试域映射（共 16 个模块）
 
 | 功能域 | 对应代码 | 聚焦测试模块 | 守住的核心底线 |
 |---|---|---|---|
@@ -24,6 +24,7 @@
 | Agent 主循环、插话、子 Agent 与模型 | `app/agent.py`、`app/subagents.py`、`app/tools/subagents.py`、`app/model.py`、`app/magpie.py`、`app/model_manager.py`、`app/context_usage.py`、`app/thinking.py`、`app/events.py` | `tests.test_agent`、`tests.test_subagents`、`tests.test_steer`、`tests.test_thinking`、`tests.test_models`、`tests.test_context_usage` | 未闭合 `tool_call_id` 修复、插话保前缀与角色交替、子 Agent 405 只读/防递归/回传唤醒、Magpie 回退与独立模型路由、思考分段降级、上下文校准 |
 | HTTP API、SSE 与配置 | `app/main.py`、`app/schemas.py`、`app/config.py` | `tests.test_api`、`tests.test_config` | 密钥零泄露、工作区图片强防缓存与按消息快照、SSE 续传、环境变量优先级与 `MYAGENT_HOME` 隔离 |
 | 离线 Markdown 与 KaTeX | `static/markdown.js`、`static/vendor/katex/` | `tests.test_markdown` | Node 实跑安全渲染、防 XSS、`trust: false`、货币/代码/未闭合公式防误伤 |
+| 对话界面与滚底交互 | `static/index.html`、`static/styles.css`、`static/app.js` | `tests.test_scroll_bottom` | 悬浮「一键回到底部」挂载与层级、`180px` 阈值、瞬间置底恢复跟底、多源同步与空态/切视图隐藏 |
 | 会话持久化、标题与并发 | `app/sessions.py`、`app/tasks.py` | `tests.test_sessions`、`tests.test_concurrent_sessions` | 原子写入、坏文件跳过、残留状态修复、手动标题锁、16 并发上限与模型/草稿/停止/删除隔离 |
 | 桌面壳与 Windows 安装包 | `app/desktop.py`、`tools/build_desktop.py`、`tools/build_installer.py`、`tools/installer_app.py`、`MyAgent*.spec` | `tests.test_desktop`、`tests.test_installer` | 窗口尺寸/端口切换/选目录容错、零 `.env` 密钥载荷、覆盖升级保 `.myagent` 数据、卸载清理 |
 
