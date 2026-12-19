@@ -497,6 +497,7 @@ def main(
         config_file=resolved_paths.config_file,
         attachments_dir=resolved_paths.data_dir / "attachments",
         jobs_dir=resolved_paths.data_dir / "jobs",
+        mcp_config_file=resolved_paths.data_dir / "mcp.json",
     )
 
     port = pick_port(resolved_settings.host, resolved_settings.port)

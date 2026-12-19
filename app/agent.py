@@ -17,7 +17,7 @@ from app.schemas import TaskState, ToolCallRequest
 from app.sessions import normalize_workspace_key
 from app.tasks import Session, TaskRecord
 from app.thinking import ThinkingConfig, ThinkingTracker
-from app.tools.base import ToolContext
+from app.tools.base import ToolContext, extract_tool_images
 from app.tools.registry import ToolRegistry
 
 if TYPE_CHECKING:
@@ -92,6 +92,7 @@ class AgentRunner:
         attachment_store: "AttachmentStore | None" = None,
         subagent_manager: "SubAgentManager | None" = None,
         subagent_model_factory: "SubAgentModelFactory | None" = None,
+        subagent_registry: ToolRegistry | None = None,
         available_models: list[dict[str, Any]] | None = None,
         context_window: int | None = None,
         context_window_source: str = "default",
@@ -108,6 +109,7 @@ class AgentRunner:
         self.attachment_store = attachment_store
         self.subagent_manager = subagent_manager
         self.subagent_model_factory = subagent_model_factory
+        self.subagent_registry = subagent_registry
         self._available_models = copy.deepcopy(available_models) if available_models else None
         self._context_window = (
             int(context_window)
@@ -557,7 +559,7 @@ class AgentRunner:
                 str(item.get("path") or item.get("filename") or "图片")
                 for item in extra_images
             )
-            image_note = f"（附带此前刚通过 read_file 读取的图片：{paths}）"
+            image_note = f"（附带此前刚通过工具获取的图片：{paths}）"
             combined_prompt = (
                 f"{image_note}\n\n{combined_prompt}" if combined_prompt else image_note
             )
@@ -650,10 +652,10 @@ class AgentRunner:
                     self._raise_if_stopped()
                     if self.task.steer_requested:
                         raise TaskSteered()
-                    image_meta = await self._execute_tool(call)
+                    extracted_images = await self._execute_tool(call)
                     completed_ids.add(call.id)
-                    if image_meta is not None:
-                        read_images.append(image_meta)
+                    if extracted_images:
+                        read_images.extend(extracted_images)
             except TaskSteered:
                 # 补齐本轮所有尚未写入 role="tool" 的 tool_call_id，确保上下文协议完整且不改动已有前缀。
                 skipped_payload = json.dumps(
@@ -695,7 +697,7 @@ class AgentRunner:
             self.session.messages.append(
                 {
                     "role": "user",
-                    "content": f"以下是刚通过 read_file 读取的图片（{paths}），请结合图片视觉内容继续完成任务。",
+                    "content": f"以下是刚通过工具获取的图片（{paths}），请结合图片视觉内容继续完成任务。",
                     "attachments": read_images,
                 }
             )
@@ -712,6 +714,7 @@ class AgentRunner:
             attachment_store=self.attachment_store,
             subagent_manager=self.subagent_manager,
             subagent_model_factory=self.subagent_model_factory,
+            subagent_registry=self.subagent_registry,
         )
 
     @staticmethod
@@ -826,7 +829,7 @@ class AgentRunner:
             )
         self.session.save()
 
-    async def _execute_tool(self, call: ToolCallRequest) -> dict[str, Any] | None:
+    async def _execute_tool(self, call: ToolCallRequest) -> list[dict[str, Any]]:
         task = self.task
         display_arguments = self._parse_display_arguments(call.arguments)
 
@@ -917,23 +920,9 @@ class AgentRunner:
             }
         )
         self.session.save()
-        if (
-            result.ok
-            and call.name == "read_file"
-            and result.data.get("kind") == "image"
-            and result.data.get("attachment_id")
-        ):
-            return {
-                "id": result.data["attachment_id"],
-                "filename": result.data.get("filename") or result.data.get("path") or "image",
-                "path": result.data.get("path") or "",
-                "mime_type": result.data.get("mime_type") or "image/png",
-                "size_bytes": result.data.get("size_bytes") or 0,
-                "width": result.data.get("width"),
-                "height": result.data.get("height"),
-                "url": result.data.get("url") or f"/api/attachments/{result.data['attachment_id']}",
-            }
-        return None
+        if result.ok:
+            return extract_tool_images(call.name, result.data)
+        return []
 
     def _maybe_start_title_generation(self) -> None:
         if not self.task.is_first_turn or self.session.title_source != "pending":

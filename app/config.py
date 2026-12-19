@@ -66,6 +66,10 @@ def user_jobs_dir(home: Path | None = None) -> Path:
     return (home or user_home_dir()) / "jobs"
 
 
+def user_mcp_config_file(home: Path | None = None) -> Path:
+    return (home or user_home_dir()) / "mcp.json"
+
+
 def load_user_config(config_file: Path | None = None) -> dict[str, Any]:
     """读取 ~/.myagent/config.json；缺失或损坏时返回空字典。"""
     target = config_file or user_config_file()

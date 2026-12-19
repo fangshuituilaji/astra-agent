@@ -5,7 +5,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 PROMPT_MAX_LENGTH = 20_000
@@ -161,3 +161,78 @@ class ToolResult(BaseModel):
     data: dict[str, Any] = Field(default_factory=dict)
     error: ToolError | None = None
     duration_ms: int = 0
+
+
+class McpServerPayload(BaseModel):
+    """新增/更新 MCP Server 请求体（兼容标准 mcpServers 字段）。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    server_id: str | None = Field(default=None, max_length=128)
+    transport: str | None = Field(default=None, max_length=32)
+    type: str | None = Field(default=None, max_length=32)
+    command: str | None = Field(default=None, max_length=1000)
+    args: list[str] = Field(default_factory=list)
+    env: dict[str, str] = Field(default_factory=dict)
+    cwd: str | None = Field(default=None, max_length=1000)
+    url: str | None = Field(default=None, max_length=2000)
+    headers: dict[str, str] = Field(default_factory=dict)
+    enabled: bool | None = None
+    disabled: bool | None = None
+    disabled_tools: list[str] = Field(default_factory=list)
+    timeout_seconds: float | None = Field(default=None, ge=0.1, le=600.0)
+
+    @field_validator("server_id", "transport", "type", "command", "cwd", "url")
+    @classmethod
+    def strip_optional_str(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @field_validator("args", "disabled_tools", mode="before")
+    @classmethod
+    def coerce_str_list(cls, value: Any) -> list[str]:
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            raise ValueError("参数必须是字符串列表。")
+        return [str(item) for item in value if item is not None]
+
+    @field_validator("env", "headers", mode="before")
+    @classmethod
+    def coerce_str_dict(cls, value: Any) -> dict[str, str]:
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            raise ValueError("参数必须是键值对对象。")
+        return {
+            str(k).strip(): str(v)
+            for k, v in value.items()
+            if str(k).strip() and v is not None
+        }
+
+
+class McpServerToggleRequest(BaseModel):
+    enabled: bool
+
+
+class McpImportRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    mcpServers: dict[str, dict[str, Any]] | None = None
+    raw_json: str | None = None
+    overwrite: bool = True
+
+
+class McpPromptGetRequest(BaseModel):
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("arguments", mode="before")
+    @classmethod
+    def coerce_args_dict(cls, value: Any) -> dict[str, Any]:
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            raise ValueError("arguments 必须是对象。")
+        return value

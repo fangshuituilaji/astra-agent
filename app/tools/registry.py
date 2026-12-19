@@ -28,9 +28,12 @@ class ToolSpec:
     description: str
     args_model: type[BaseModel]
     handler: Handler
+    json_schema: dict[str, Any] | None = None
 
     @property
     def parameters(self) -> dict[str, Any]:
+        if self.json_schema is not None:
+            return copy.deepcopy(self.json_schema)
         return self.args_model.model_json_schema()
 
 
@@ -62,6 +65,13 @@ class ToolRegistry:
 
     def get(self, name: str) -> ToolSpec | None:
         return self._specs.get(name)
+
+    def clone(self, *, exclude_names: Iterable[str] = ()) -> "ToolRegistry":
+        """浅拷贝当前注册表中的工具定义，可选排除指定工具名。"""
+        excluded = set(exclude_names)
+        return ToolRegistry(
+            spec for name, spec in self._specs.items() if name not in excluded
+        )
 
     def definitions(self) -> list[dict[str, Any]]:
         """转换为 OpenAI 兼容的 tools 参数（缓存并固定键序以稳定前缀缓存）。"""
@@ -159,6 +169,22 @@ class ToolRegistry:
             location = ".".join(str(part) for part in item.get("loc", ())) or "参数"
             parts.append(f"{location}: {item.get('msg', '无效')}")
         return "工具参数无效：" + "；".join(parts)
+
+
+def clone_with_specs(
+    base: ToolRegistry,
+    extra_specs: Iterable[ToolSpec] = (),
+    *,
+    exclude_names: Iterable[str] = (),
+) -> ToolRegistry:
+    """复制基础注册表并叠加附加工具快照（不修改原注册表）。"""
+    excluded = set(exclude_names)
+    cloned = base.clone(exclude_names=excluded)
+    for spec in extra_specs:
+        if spec.name in excluded or cloned.get(spec.name) is not None:
+            continue
+        cloned.register(spec)
+    return cloned
 
 
 def build_subagent_registry() -> ToolRegistry:

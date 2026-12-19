@@ -1192,7 +1192,7 @@ class McpMultiTransportAndPrimitivesTests(McpTestBase):
                 self.assertEqual(state["task"]["status"], "completed")
 
                 self.assertEqual(len(model.calls), 2)
-                second_messages = model.calls[1]
+                second_messages = model.calls[1]["messages"]
                 tool_msgs = {
                     m["tool_call_id"]: json.loads(m["content"])
                     for m in second_messages

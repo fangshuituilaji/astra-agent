@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
-from fastapi import FastAPI, Query, Request
+from fastapi import Body, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -35,12 +35,18 @@ from app.config import (
     user_config_file,
     user_home_dir,
     user_jobs_dir,
+    user_mcp_config_file,
     user_sessions_dir,
 )
 from app.context_usage import build_context_usage_snapshot
+from app.mcp import McpManager
 from app.model import ModelClient, ModelError
 from app.model_manager import ModelManager, ModelSelection
 from app.schemas import (
+    McpImportRequest,
+    McpPromptGetRequest,
+    McpServerPayload,
+    McpServerToggleRequest,
     ModelSelectionRequest,
     SessionRenameRequest,
     TaskCreateRequest,
@@ -58,7 +64,7 @@ from app.tasks import (
 from app.thinking import ThinkingConfig
 from app.tools.base import ToolError
 from app.tools.files import resolve_path, resolve_workspace
-from app.tools.registry import ToolRegistry, build_default_registry
+from app.tools.registry import ToolRegistry, build_default_registry, clone_with_specs
 
 
 logging.basicConfig(
@@ -122,6 +128,8 @@ def create_app(
     model_manager: ModelManager | None = None,
     attachments_dir: str | Path | None = None,
     jobs_dir: str | Path | None = None,
+    mcp_config_file: str | Path | None = None,
+    mcp_manager: McpManager | None = None,
 ) -> FastAPI:
     resolved_settings = settings or load_settings()
     tool_registry = registry or build_default_registry()
@@ -154,11 +162,21 @@ def create_app(
         if jobs_dir is not None
         else user_jobs_dir()
     )
+    resolved_mcp_config_file = (
+        Path(mcp_config_file).resolve()
+        if mcp_config_file is not None
+        else user_mcp_config_file()
+    )
     attachment_store = AttachmentStore(resolved_attachments_dir)
     job_manager = BackgroundJobManager(resolved_jobs_dir)
+    resolved_mcp_manager = mcp_manager or McpManager(
+        config_file=resolved_mcp_config_file,
+        attachment_store=attachment_store,
+    )
     subagent_manager = SubAgentManager(
         job_manager=job_manager,
         attachment_store=attachment_store,
+        mcp_manager=resolved_mcp_manager,
     )
 
     @asynccontextmanager
@@ -167,12 +185,14 @@ def create_app(
             await resolved_model_manager.refresh()
         if model is None and resolved_model_manager.config_error:
             logger.warning("模型配置缺失或网关未连接，任务提交将被拒绝。")
+        await resolved_mcp_manager.startup()
         try:
             yield
         finally:
             await task_manager.stop_all_tasks()
             await subagent_manager.stop_all()
             await job_manager.stop_all()
+            await resolved_mcp_manager.shutdown()
             await resolved_model_manager.aclose()
 
     app = FastAPI(
@@ -190,9 +210,11 @@ def create_app(
     app.state.model_manager = resolved_model_manager
     app.state.attachment_store = attachment_store
     app.state.job_manager = job_manager
+    app.state.mcp_manager = resolved_mcp_manager
     app.state.subagent_manager = subagent_manager
     app.state.default_workspace = workspace_default
     thinking_config = ThinkingConfig.from_settings(resolved_settings)
+    task_registries: dict[str, ToolRegistry] = {}
 
     async def _ensure_models_initialized() -> None:
         if resolved_model_manager.needs_initial_refresh:
@@ -273,10 +295,20 @@ def create_app(
         context_window, context_window_source = resolved_model_manager.active_context_window(
             selection=sel
         )
+        current_task_info = payload.get("task")
+        active_registry = None
+        if (
+            isinstance(current_task_info, dict)
+            and payload.get("running")
+            and current_task_info.get("task_id") in task_registries
+        ):
+            active_registry = task_registries[current_task_info["task_id"]]
+        if active_registry is None:
+            active_registry = resolved_mcp_manager.augment_registry(tool_registry)
         context_usage = build_context_usage_snapshot(
             messages=session_obj.messages,
             system_prompt=session_obj.system_prompt,
-            tool_definitions=tool_registry.definitions(),
+            tool_definitions=active_registry.definitions(),
             last_usage=session_obj.last_usage,
             context_window=context_window,
             context_window_source=context_window_source,
@@ -289,7 +321,8 @@ def create_app(
                 "version": __version__,
                 **models_info,
                 "context_usage": context_usage,
-                "tools": tool_registry.describe(),
+                "tools": active_registry.describe(),
+                "mcp_servers": resolved_mcp_manager.list_servers(),
                 "jobs": job_manager.list_jobs(),
                 "subagents": subagent_manager.list_for_session(session_obj),
                 "default_workspace": str(app.state.default_workspace),
@@ -476,6 +509,137 @@ def create_app(
                 "X-Content-Type-Options": "nosniff",
             },
         )
+
+    @app.get("/api/mcp")
+    async def list_mcp_servers() -> dict[str, Any]:
+        return resolved_mcp_manager.state_payload()
+
+    @app.post("/api/mcp/servers", status_code=201)
+    async def create_mcp_server(payload: McpServerPayload) -> Any:
+        server_id = (payload.server_id or "").strip()
+        if not server_id:
+            return JSONResponse(status_code=422, content=_error_detail("server_id 不能为空。"))
+        raw_entry = payload.model_dump(exclude={"server_id"}, exclude_unset=True)
+        try:
+            server = await resolved_mcp_manager.upsert_server(
+                server_id, raw_entry, must_exist=False
+            )
+        except FileExistsError as exc:
+            return JSONResponse(status_code=409, content=_error_detail(str(exc)))
+        except ValueError as exc:
+            return JSONResponse(
+                status_code=422,
+                content=_error_detail(resolved_mcp_manager.sanitize_text(str(exc))),
+            )
+        return {"server": server, **resolved_mcp_manager.state_payload()}
+
+    @app.put("/api/mcp/servers/{server_id}")
+    async def update_mcp_server(server_id: str, payload: McpServerPayload) -> Any:
+        raw_entry = payload.model_dump(exclude={"server_id"}, exclude_unset=True)
+        try:
+            server = await resolved_mcp_manager.upsert_server(
+                server_id, raw_entry, must_exist=True
+            )
+        except KeyError as exc:
+            return JSONResponse(status_code=404, content=_error_detail(str(exc)))
+        except ValueError as exc:
+            return JSONResponse(
+                status_code=422,
+                content=_error_detail(resolved_mcp_manager.sanitize_text(str(exc))),
+            )
+        return {"server": server, **resolved_mcp_manager.state_payload()}
+
+    @app.delete("/api/mcp/servers/{server_id}")
+    async def delete_mcp_server(server_id: str) -> Any:
+        try:
+            await resolved_mcp_manager.delete_server(server_id)
+        except KeyError as exc:
+            return JSONResponse(status_code=404, content=_error_detail(str(exc)))
+        return {"ok": True, **resolved_mcp_manager.state_payload()}
+
+    @app.patch("/api/mcp/servers/{server_id}/toggle")
+    async def toggle_mcp_server(
+        server_id: str, payload: McpServerToggleRequest
+    ) -> Any:
+        try:
+            server = await resolved_mcp_manager.toggle_server(server_id, payload.enabled)
+        except KeyError as exc:
+            return JSONResponse(status_code=404, content=_error_detail(str(exc)))
+        except ValueError as exc:
+            return JSONResponse(
+                status_code=422,
+                content=_error_detail(resolved_mcp_manager.sanitize_text(str(exc))),
+            )
+        return {"server": server, **resolved_mcp_manager.state_payload()}
+
+    @app.post("/api/mcp/servers/{server_id}/reconnect")
+    async def reconnect_mcp_server(server_id: str) -> Any:
+        try:
+            server = await resolved_mcp_manager.reconnect_server(server_id)
+        except KeyError as exc:
+            return JSONResponse(status_code=404, content=_error_detail(str(exc)))
+        except ValueError as exc:
+            return JSONResponse(
+                status_code=422,
+                content=_error_detail(resolved_mcp_manager.sanitize_text(str(exc))),
+            )
+        return {"server": server, **resolved_mcp_manager.state_payload()}
+
+    @app.post("/api/mcp/import")
+    async def import_mcp_servers(payload: McpImportRequest) -> Any:
+        servers_dict = payload.mcpServers
+        if servers_dict is None and payload.raw_json:
+            import json as _json
+
+            try:
+                parsed = _json.loads(payload.raw_json)
+            except ValueError as exc:
+                return JSONResponse(
+                    status_code=422,
+                    content=_error_detail(f"导入 JSON 解析失败：{exc}"),
+                )
+            if isinstance(parsed, dict) and isinstance(parsed.get("mcpServers"), dict):
+                servers_dict = parsed["mcpServers"]
+            elif isinstance(parsed, dict):
+                servers_dict = parsed
+        if not isinstance(servers_dict, dict):
+            return JSONResponse(
+                status_code=422,
+                content=_error_detail("请提供有效的 mcpServers JSON 对象。"),
+            )
+        try:
+            imported = await resolved_mcp_manager.import_servers(
+                servers_dict, overwrite=payload.overwrite
+            )
+        except ValueError as exc:
+            return JSONResponse(
+                status_code=422,
+                content=_error_detail(resolved_mcp_manager.sanitize_text(str(exc))),
+            )
+        return {"imported": imported, **resolved_mcp_manager.state_payload()}
+
+    @app.post("/api/mcp/servers/{server_id}/prompts/{prompt_name}")
+    async def get_mcp_prompt(
+        server_id: str,
+        prompt_name: str,
+        payload: McpPromptGetRequest | None = Body(default=None),
+    ) -> Any:
+        args = payload.arguments if payload is not None else {}
+        try:
+            return await resolved_mcp_manager.get_prompt(
+                server_id=server_id,
+                prompt_name=prompt_name,
+                arguments=args,
+            )
+        except KeyError as exc:
+            return JSONResponse(status_code=404, content=_error_detail(str(exc)))
+        except ToolError as exc:
+            status_code = (
+                503
+                if exc.code in ("mcp_unavailable", "mcp_server_disabled")
+                else 400
+            )
+            return JSONResponse(status_code=status_code, content=_error_detail(exc.message))
 
     @app.get("/api/jobs")
     async def list_jobs() -> dict[str, Any]:
@@ -701,17 +865,26 @@ def create_app(
         context_window, context_window_source = resolved_model_manager.active_context_window(
             selection=task_selection
         )
+        # 在任务启动时刻冻结主/子 Agent 工具快照（含确定性排序的 MCP 工具），保障整轮会话前缀缓存稳定。
+        mcp_specs = resolved_mcp_manager.active_tool_specs()
+        task_registry = clone_with_specs(tool_registry, mcp_specs)
+        subagent_snapshot_registry = subagent_manager.build_registry(task_registry)
+        task_registries[task.id] = task_registry
+        if len(task_registries) > 200:
+            for old_tid in list(task_registries)[:-200]:
+                task_registries.pop(old_tid, None)
         runner = AgentRunner(
             task=task,
             session=task_session,
             model=active_model,
-            registry=tool_registry,
+            registry=task_registry,
             thinking_config=thinking_config,
             on_auto_title=task_manager.apply_auto_title,
             job_manager=job_manager,
             attachment_store=attachment_store,
             subagent_manager=subagent_manager,
             subagent_model_factory=subagent_model_factory,
+            subagent_registry=subagent_snapshot_registry,
             available_models=resolved_model_manager.describe_available_models(),
             context_window=context_window,
             context_window_source=context_window_source,
