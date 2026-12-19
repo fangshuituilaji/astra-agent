@@ -38,6 +38,14 @@ def user_home_dir() -> Path:
     return (Path.home() / ".myagent").resolve()
 
 
+def user_global_skills_dir() -> Path:
+    """全局 Skills 目录：默认 ~/.agents/skills（支持 MYAGENT_SKILLS_DIR 覆盖）。"""
+    override = os.environ.get("MYAGENT_SKILLS_DIR", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    return (Path.home() / ".agents" / "skills").resolve()
+
+
 def user_env_file(home: Path | None = None) -> Path:
     return (home or user_home_dir()) / ".env"
 

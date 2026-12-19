@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from app.attachments import AttachmentStore
     from app.background_jobs import BackgroundJobManager
+    from app.skills import SkillManager
     from app.subagents import SubAgentManager, SubAgentModelFactory
     from app.tasks import Session, TaskRecord
 
@@ -24,6 +25,7 @@ class ToolContext:
     attachment_store: "AttachmentStore | None" = None
     subagent_manager: "SubAgentManager | None" = None
     subagent_model_factory: "SubAgentModelFactory | None" = None
+    skill_manager: "SkillManager | None" = None
 
 
 class ToolError(Exception):

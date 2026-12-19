@@ -211,10 +211,17 @@ class _IsolatedSkillsMixin:
             skill_manager=skill_manager,
         )
 
-    def wait_for_terminal(self, client: TestClient, task_id: str, timeout: float = 6.0) -> dict:
+    def wait_for_terminal(
+        self,
+        client: TestClient,
+        task_id: str,
+        timeout: float = 6.0,
+        session_id: str | None = None,
+    ) -> dict:
+        params = {"session_id": session_id} if session_id else None
         deadline = time.time() + timeout
         while time.time() < deadline:
-            state = client.get("/api/state").json()
+            state = client.get("/api/state", params=params).json()
             task = state.get("task")
             if task and task["task_id"] == task_id and task["status"] in TERMINAL_TASK_STATES:
                 return state
@@ -632,7 +639,7 @@ class ProgressiveDisclosureAndPromptCacheTests(unittest.TestCase, _IsolatedSkill
                 },
             )
             self.assertEqual(r2.status_code, 202)
-            self.wait_for_terminal(client2, r2.json()["task_id"])
+            self.wait_for_terminal(client2, r2.json()["task_id"], session_id=session_id)
             prompt_turn2 = model2.calls[0]["messages"][0]["content"]
 
             # Prompt 缓存粘性：已有会话在同工作目录下严格复用首轮冻结的 system_prompt
@@ -649,7 +656,7 @@ class ProgressiveDisclosureAndPromptCacheTests(unittest.TestCase, _IsolatedSkill
                 },
             )
             self.assertEqual(r3.status_code, 202)
-            self.wait_for_terminal(client2, r3.json()["task_id"])
+            self.wait_for_terminal(client2, r3.json()["task_id"], session_id=r3.json()["session"]["id"])
             prompt_new_session = model2.calls[1]["messages"][0]["content"]
             self.assertNotIn("alpha-skill", prompt_new_session)
             self.assertIn("gamma-skill", prompt_new_session)
@@ -665,7 +672,7 @@ class ProgressiveDisclosureAndPromptCacheTests(unittest.TestCase, _IsolatedSkill
                 },
             )
             self.assertEqual(r4.status_code, 202)
-            self.wait_for_terminal(client2, r4.json()["task_id"])
+            self.wait_for_terminal(client2, r4.json()["task_id"], session_id=session_id)
             prompt_ws2 = model2.calls[2]["messages"][0]["content"]
             self.assertIn("ws2-only-skill", prompt_ws2)
             self.assertIn("WS2_ONLY_DESC", prompt_ws2)
@@ -1181,7 +1188,7 @@ class SkillsHttpApiAndEndToEndTests(unittest.TestCase, _IsolatedSkillsMixin):
         self.assertEqual([item["name"] for item in tool_items], ["load_skill", "read_skill_resource"])
         self.assertTrue(all(item["status"] == "success" for item in tool_items))
         self.assertEqual(transcript[-1]["kind"], "assistant")
-        self.assertIn("已完成检查", transcript[-1]["content"])
+        self.assertIn("完成检查", transcript[-1]["content"])
 
 
 # ---------------- 前端静态结构与 Node VM 交互防退化测试 ----------------

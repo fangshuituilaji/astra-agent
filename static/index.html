@@ -103,6 +103,7 @@
         <div class="composer-wrap">
           <button class="scroll-bottom-btn" id="scrollBottomBtn" type="button" title="回到底部" aria-label="回到底部" aria-hidden="true" tabindex="-1"><svg><use href="#arrowDown"/></svg></button>
           <div class="composer" id="composer">
+            <div class="slash-menu" id="slashMenu" role="listbox" aria-label="Skills 与 MCP 快捷触发菜单" hidden></div>
             <div class="composer-attachments" id="composerAttachments" hidden></div>
             <textarea id="input" placeholder="问问 MyAgent，或粘贴 / 拖入截图" rows="1"></textarea>
             <input type="file" id="imageFileInput" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" multiple hidden>
@@ -263,7 +264,7 @@
               <div class="detail-row"><span>摘要模型</span><span id="summaryModelDetail">跟随主模型</span></div>
               <div class="detail-row"><span>运行模式</span><span>本地工作区</span></div>
               <div class="detail-row"><span>工作目录</span><span id="dirDetail" class="dir-detail" title="">—</span></div>
-              <div class="detail-row"><span>可用工具</span><span id="toolTotal">8 个</span></div>
+              <div class="detail-row"><span>可用工具</span><span id="toolTotal">10 个</span></div>
             </div>
           </div>
 
@@ -325,20 +326,49 @@
         <svg><use href="#close"/></svg>
       </button>
     </div>
+    <div class="tools-modal-tabs" id="toolsModalTabs" role="tablist" aria-label="功能分组">
+      <button class="tools-tab-btn active" id="toolsTabBuiltin" type="button" role="tab" aria-selected="true" data-tab="builtin">内置工具</button>
+      <button class="tools-tab-btn" id="toolsTabSkills" type="button" role="tab" aria-selected="false" data-tab="skills">Skills <span class="tools-tab-badge" id="skillsTabCount">0</span></button>
+      <button class="tools-tab-btn" id="toolsTabMcp" type="button" role="tab" aria-selected="false" data-tab="mcp">MCP <span class="tools-tab-badge" id="mcpTabCount" hidden>0</span></button>
+    </div>
     <div class="tools-modal-body">
-      <div class="tools-modal-sec">
-        <div class="tools-modal-label">内置工具列表</div>
-        <div id="toolList"></div>
+      <div class="tools-tab-panel" id="toolsPanelBuiltin" data-tab-panel="builtin">
+        <div class="tools-modal-sec">
+          <div class="tools-modal-label">内置工具列表</div>
+          <div id="toolList"></div>
+        </div>
+        <div class="tools-modal-sec">
+          <div class="tools-modal-label">运行环境与边界</div>
+          <div class="note" id="securityNote">
+            <svg class="note-icon"><use href="#shield"/></svg>文件读写与命令执行限制在当前工作目录内；服务默认只监听 127.0.0.1。
+          </div>
+          <div class="tools-env-row">
+            <svg><use href="#folder"/></svg>
+            <span id="toolsModalWorkspace">—</span>
+          </div>
+        </div>
       </div>
-      <div class="tools-modal-sec">
-        <div class="tools-modal-label">运行环境与边界</div>
-        <div class="note" id="securityNote">
-          <svg class="note-icon"><use href="#shield"/></svg>文件读写与命令执行限制在当前工作目录内；服务默认只监听 127.0.0.1。
+      <div class="tools-tab-panel" id="toolsPanelSkills" data-tab-panel="skills" hidden>
+        <div class="skills-panel-head">
+          <div class="skills-panel-meta">
+            <span class="tools-modal-label">可用 Skills（渐进式披露）</span>
+            <span class="skills-dir-hint" id="skillsDirHint">仅扫描全局 ~/.agents/skills 与项目 &lt;workspace&gt;/skills</span>
+          </div>
+          <button class="path-button skills-refresh-btn" id="refreshSkillsBtn" type="button" title="刷新 Skills 列表" aria-label="刷新 Skills 列表">
+            <svg class="skills-refresh-icon"><use href="#refresh"/></svg>
+            <span>刷新</span>
+          </button>
         </div>
-        <div class="tools-env-row">
-          <svg><use href="#folder"/></svg>
-          <span id="toolsModalWorkspace">—</span>
+        <div class="skills-list" id="skillsList"></div>
+      </div>
+      <div class="tools-tab-panel" id="toolsPanelMcp" data-tab-panel="mcp" hidden>
+        <div class="skills-panel-head">
+          <div class="skills-panel-meta">
+            <span class="tools-modal-label">全局 MCP 服务</span>
+            <span class="skills-dir-hint">配置路径：~/.myagent/mcp.json</span>
+          </div>
         </div>
+        <div class="mcp-summary-list" id="mcpSummaryList"></div>
       </div>
     </div>
   </div>

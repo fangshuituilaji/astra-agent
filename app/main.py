@@ -43,10 +43,12 @@ from app.model_manager import ModelManager, ModelSelection
 from app.schemas import (
     ModelSelectionRequest,
     SessionRenameRequest,
+    SkillToggleRequest,
     TaskCreateRequest,
     TaskSteerRequest,
 )
 from app.sessions import SessionStore
+from app.skills import SkillManager
 from app.subagents import SubAgentManager, SubAgentModelFactory
 from app.tasks import (
     SessionNotFoundError,
@@ -122,6 +124,8 @@ def create_app(
     model_manager: ModelManager | None = None,
     attachments_dir: str | Path | None = None,
     jobs_dir: str | Path | None = None,
+    global_skills_dir: str | Path | None = None,
+    skill_manager: SkillManager | None = None,
 ) -> FastAPI:
     resolved_settings = settings or load_settings()
     tool_registry = registry or build_default_registry()
@@ -160,6 +164,10 @@ def create_app(
         job_manager=job_manager,
         attachment_store=attachment_store,
     )
+    resolved_skill_manager = skill_manager or SkillManager(
+        config_file=resolved_config_file,
+        global_skills_dir=global_skills_dir,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> Any:
@@ -191,6 +199,7 @@ def create_app(
     app.state.attachment_store = attachment_store
     app.state.job_manager = job_manager
     app.state.subagent_manager = subagent_manager
+    app.state.skill_manager = resolved_skill_manager
     app.state.default_workspace = workspace_default
     thinking_config = ThinkingConfig.from_settings(resolved_settings)
 
@@ -259,6 +268,19 @@ def create_app(
         raw = getattr(session_obj, "model_selection", None) if session_obj is not None else None
         return resolved_model_manager.resolve_session_selection(raw)
 
+    def _resolve_skills_workspace(
+        workspace: str | None = None,
+        session_obj: Any = None,
+    ) -> str:
+        cleaned = (workspace or "").strip()
+        if cleaned:
+            return cleaned
+        target_session = session_obj if session_obj is not None else task_manager.session
+        session_ws = (getattr(target_session, "workspace", None) or "").strip()
+        if session_ws:
+            return session_ws
+        return str(app.state.default_workspace)
+
     def _build_state_payload(session_id: str | None = None) -> dict[str, Any]:
         payload = task_manager.state_payload(session_id=session_id)
         session_obj = (
@@ -290,6 +312,9 @@ def create_app(
                 **models_info,
                 "context_usage": context_usage,
                 "tools": tool_registry.describe(),
+                "skills": resolved_skill_manager.list_skills(
+                    _resolve_skills_workspace(session_obj=session_obj)
+                ),
                 "jobs": job_manager.list_jobs(),
                 "subagents": subagent_manager.list_for_session(session_obj),
                 "default_workspace": str(app.state.default_workspace),
@@ -305,6 +330,45 @@ def create_app(
             return _build_state_payload(session_id=session_id)
         except SessionNotFoundError as exc:
             return JSONResponse(status_code=404, content=_error_detail(str(exc)))
+
+    @app.get("/api/skills")
+    async def list_skills(workspace: str | None = Query(default=None)) -> dict[str, Any]:
+        ws = _resolve_skills_workspace(workspace=workspace)
+        return resolved_skill_manager.skills_payload(ws)
+
+    @app.post("/api/skills/refresh")
+    async def refresh_skills(
+        workspace: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        ws = _resolve_skills_workspace(workspace=workspace)
+        return resolved_skill_manager.refresh(ws)
+
+    @app.patch("/api/skills/{name}")
+    async def toggle_skill(
+        name: str,
+        payload: SkillToggleRequest,
+        workspace: str | None = Query(default=None),
+    ) -> Any:
+        ws = _resolve_skills_workspace(workspace=workspace)
+        updated, all_skills, err = resolved_skill_manager.set_enabled(
+            name, payload.enabled, workspace=ws
+        )
+        if err == "not_found":
+            return JSONResponse(
+                status_code=404,
+                content=_error_detail(f"技能不存在：{name}"),
+            )
+        if err:
+            return JSONResponse(
+                status_code=400,
+                content=_error_detail(err),
+            )
+        return {
+            "skill": updated,
+            "skills": all_skills,
+            "global_dir": str(resolved_skill_manager.global_skills_dir),
+            "project_dir": str(resolved_skill_manager.project_skills_dir(ws) or ""),
+        }
 
     @app.get("/api/models")
     async def get_models(
@@ -712,6 +776,7 @@ def create_app(
             attachment_store=attachment_store,
             subagent_manager=subagent_manager,
             subagent_model_factory=subagent_model_factory,
+            skill_manager=resolved_skill_manager,
             available_models=resolved_model_manager.describe_available_models(),
             context_window=context_window,
             context_window_source=context_window_source,
