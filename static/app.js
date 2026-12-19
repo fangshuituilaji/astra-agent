@@ -5,6 +5,7 @@
   const messagesEl = $("messages");
   const inputEl = $("input");
   const composerWrap = document.querySelector(".composer-wrap");
+  const scrollBottomBtn = $("scrollBottomBtn");
   const sendBtn = $("send");
   const stopBtn = $("stop");
   const workspaceInput = $("workspace");
@@ -125,6 +126,7 @@
   const CTX_RING_CIRCUMFERENCE = 2 * Math.PI * CTX_RING_RADIUS;
   const IMAGE_ESTIMATED_TOKENS = 1200;
   const DEFAULT_CONTEXT_WINDOW = 128000;
+  const SCROLL_BOTTOM_THRESHOLD = 180;
 
   const STATUS = {
     idle: { text: "等待任务", cls: "" },
@@ -484,7 +486,23 @@
   }
 
   function shouldStickToBottom() {
-    return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 180;
+    if (!messagesEl) return true;
+    return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < SCROLL_BOTTOM_THRESHOLD;
+  }
+
+  function syncScrollBottomBtn() {
+    if (!scrollBottomBtn || !messagesEl) return;
+    const isHero = Boolean(
+      (mainStage && mainStage.classList.contains("hero-mode")) ||
+      messagesEl.querySelector(".intro")
+    );
+    const shouldShow = activeView === "chat" && !isHero && !shouldStickToBottom();
+    if (!shouldShow && document.activeElement === scrollBottomBtn && typeof scrollBottomBtn.blur === "function") {
+      scrollBottomBtn.blur();
+    }
+    scrollBottomBtn.classList.toggle("visible", shouldShow);
+    scrollBottomBtn.setAttribute("aria-hidden", shouldShow ? "false" : "true");
+    scrollBottomBtn.tabIndex = shouldShow ? 0 : -1;
   }
 
   function clearDocumentSelection() {
@@ -500,7 +518,14 @@
   }
 
   function scrollBottom(wasNearBottom = true) {
-    if (wasNearBottom) messagesEl.scrollTop = messagesEl.scrollHeight;
+    if (wasNearBottom && messagesEl) {
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+    syncScrollBottomBtn();
+  }
+
+  function scrollToBottomNow() {
+    scrollBottom(true);
   }
 
   function setStatus(status) {
@@ -755,6 +780,7 @@
     if (typingEl) {
       typingEl.remove();
       typingEl = null;
+      syncScrollBottomBtn();
     }
   }
 
@@ -1309,6 +1335,7 @@
       renderFromState(state);
       restoreSessionDraft(sessionId);
       renderSubagents(Array.isArray(state.subagents) ? state.subagents : []);
+      syncScrollBottomBtn();
       inputEl.focus();
     } catch (err) {
       addNotice("failed", err.message);
@@ -1345,6 +1372,7 @@
         renderFromState(state);
         restoreSessionDraft(null);
         renderSubagents(Array.isArray(state.subagents) ? state.subagents : []);
+        syncScrollBottomBtn();
       } else {
         if (Array.isArray(state.running_sessions)) {
           renderRunningSessions(state.running_sessions);
@@ -1399,16 +1427,19 @@
   }
 
   function syncHeroMode() {
-    if (!mainStage) return;
-    const hasIntro = Boolean(messagesEl && messagesEl.querySelector(".intro"));
-    const isHero = activeView === "chat" && hasIntro;
-    mainStage.classList.toggle("hero-mode", isHero);
+    if (mainStage) {
+      const hasIntro = Boolean(messagesEl && messagesEl.querySelector(".intro"));
+      const isHero = activeView === "chat" && hasIntro;
+      mainStage.classList.toggle("hero-mode", isHero);
+    }
+    syncScrollBottomBtn();
   }
 
   function setSidebarCollapsed(collapsed) {
     sidebarCollapsed = Boolean(collapsed);
     if (appRoot) appRoot.classList.toggle("sidebar-collapsed", sidebarCollapsed);
     if (expandSidebarBtn) expandSidebarBtn.hidden = !sidebarCollapsed;
+    syncScrollBottomBtn();
   }
 
   function setToolsModalOpen(open) {
@@ -1448,6 +1479,7 @@
       btn.setAttribute("aria-selected", String(match));
     });
     syncHeroMode();
+    syncScrollBottomBtn();
     requestAnimationFrame(syncAllViewSwitchInks);
     if (activeView === "tasks") {
       refreshSessions();
@@ -1630,8 +1662,10 @@
     if (messageId) {
       const existing = messagesEl.querySelector(`.message.agent[data-message-id="${CSS.escape(messageId)}"]`);
       if (existing) {
+        const wasNearBottom = shouldStickToBottom();
         const body = existing.querySelector(".text.markdown");
         if (body) renderAssistantMarkdown(body, text, imageSnapshots);
+        scrollBottom(wasNearBottom);
         return;
       }
     }
@@ -1703,12 +1737,16 @@
         ? messagesEl.querySelector(`.message.agent[data-message-id="${CSS.escape(messageId)}"]`)
         : null;
       if (domExisting) {
+        const wasNearBottom = shouldStickToBottom();
         const body = domExisting.querySelector(".text.markdown");
         if (body && finalContent) renderAssistantMarkdown(body, finalContent, imageSnapshots);
         domExisting.classList.remove("streaming");
+        if (finalContent) scrollBottom(wasNearBottom);
+        else syncScrollBottomBtn();
         return;
       }
       if (finalContent) addAssistantMessage(finalContent, timestamp, messageId, imageSnapshots);
+      else syncScrollBottomBtn();
       return;
     }
     if (entry.rafId !== null) {
@@ -1734,6 +1772,7 @@
       }
     });
     streamingMessages.clear();
+    syncScrollBottomBtn();
   }
 
   function addNotice(status, message) {
@@ -1933,6 +1972,7 @@
       const willOpen = !wrapper.classList.contains("open");
       body.hidden = false;
       wrapper.classList.toggle("open", willOpen);
+      syncScrollBottomBtn();
     });
     messagesEl.appendChild(wrapper);
     toolCards.set(key, wrapper);
@@ -2085,6 +2125,7 @@
       const willOpen = !wrapper.classList.contains("open");
       body.hidden = false;
       wrapper.classList.toggle("open", willOpen);
+      syncScrollBottomBtn();
     });
     messagesEl.appendChild(wrapper);
     thinkingCards.set(id, wrapper);
@@ -2100,6 +2141,7 @@
     text.textContent += delta;
     streamingDeltaChars += delta.length;
     renderContextRing();
+    syncScrollBottomBtn();
   }
 
   function setThinkingSummary(id, data) {
@@ -2112,6 +2154,7 @@
     });
     wrapper._hasSummary = true;
     setThinkingText(wrapper, thinkingSummaryText(wrapper) || "思考中…");
+    syncScrollBottomBtn();
   }
 
   function finishThinkingCard(id, data, animateFlip = true) {
@@ -2152,6 +2195,7 @@
       head.classList.toggle("expandable", Boolean(content));
     }
     thinkingCards.delete(id);
+    syncScrollBottomBtn();
   }
 
   function renderThinkingItem(item) {
@@ -2830,6 +2874,7 @@
       elapsedEl.textContent = "0s";
       setCrumb(hasContent ? (session.title || "新会话") : "新任务", hasContent);
       if (transcript.length) scrollBottom(true);
+      else syncScrollBottomBtn();
       return;
     }
 
@@ -2918,6 +2963,7 @@
     setRunning(false);
     elapsedEl.textContent = "0s";
     bindEvents();
+    syncScrollBottomBtn();
     requestAnimationFrame(syncAllViewSwitchInks);
     try {
       const response = await fetch("/api/state");
@@ -3361,6 +3407,7 @@
       }
       renderFromState(state);
       renderSubagents(Array.isArray(state.subagents) ? state.subagents : []);
+      syncScrollBottomBtn();
     } catch (_err) {
       // 忽略静默刷新失败
     }
@@ -3860,6 +3907,7 @@
       setActiveView("chat");
       showIntro();
       restoreSessionDraft(null);
+      syncScrollBottomBtn();
       if (payload.context_usage) {
         applyContextUsage(payload.context_usage);
       } else {
@@ -4087,7 +4135,23 @@
         uploadImageFiles(imageFiles);
       }
     });
-    if (messagesEl) messagesEl.addEventListener("click", handleDelegatedMarkdownImageClick);
+    if (messagesEl) {
+      messagesEl.addEventListener("click", handleDelegatedMarkdownImageClick);
+      messagesEl.addEventListener("scroll", syncScrollBottomBtn, { passive: true });
+      messagesEl.addEventListener("load", syncScrollBottomBtn, { capture: true });
+      messagesEl.addEventListener("error", syncScrollBottomBtn, { capture: true });
+      messagesEl.addEventListener("transitionend", syncScrollBottomBtn);
+      if (typeof window.ResizeObserver === "function") {
+        const messagesResizeObserver = new window.ResizeObserver(syncScrollBottomBtn);
+        messagesResizeObserver.observe(messagesEl);
+      }
+    }
+    if (scrollBottomBtn) {
+      scrollBottomBtn.addEventListener("mousedown", (event) => {
+        if (event.button === 0) event.preventDefault();
+      });
+      scrollBottomBtn.addEventListener("click", scrollToBottomNow);
+    }
     if (subagentModalBody) subagentModalBody.addEventListener("click", handleDelegatedMarkdownImageClick);
     if (lightboxBackdrop) lightboxBackdrop.addEventListener("click", closeLightbox);
     if (lightboxClose) lightboxClose.addEventListener("click", closeLightbox);
@@ -4115,6 +4179,7 @@
     if (chooseWorkspaceBtn) chooseWorkspaceBtn.addEventListener("click", chooseWorkspace);
     window.addEventListener("pywebviewready", setupDesktopShell);
     window.addEventListener("resize", syncAllViewSwitchInks);
+    window.addEventListener("resize", syncScrollBottomBtn);
     window.addEventListener("focus", clearUnreadTitleAlert);
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) clearUnreadTitleAlert();
