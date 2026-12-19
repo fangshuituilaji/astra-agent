@@ -38,6 +38,7 @@
   <symbol id="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"/></symbol>
   <symbol id="iconSend" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="arrowDown" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 </svg>
 
 <div class="app" id="appRoot">
@@ -100,6 +101,7 @@
         <div class="messages" id="messages" aria-live="polite"></div>
 
         <div class="composer-wrap">
+          <button class="scroll-bottom-btn" id="scrollBottomBtn" type="button" title="回到底部" aria-label="回到底部" aria-hidden="true" tabindex="-1"><svg><use href="#arrowDown"/></svg></button>
           <div class="composer" id="composer">
             <div class="composer-attachments" id="composerAttachments" hidden></div>
             <textarea id="input" placeholder="问问 MyAgent，或粘贴 / 拖入截图" rows="1"></textarea>
