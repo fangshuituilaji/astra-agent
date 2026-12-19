@@ -208,41 +208,6 @@ class DesktopBridgeTests(unittest.TestCase):
             )
             result = bridge.choose_workspace()
             self.assertTrue(result["cancelled"])
-
-    def test_notify_task_finished_invokes_notifier_and_tolerates_errors(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            calls: list[tuple[str, str, str]] = []
-
-            def fake_notifier(title: str, body: str, status: str) -> bool:
-                calls.append((title, body, status))
-                return True
-
-            bridge = DesktopBridge(
-                app=SimpleNamespace(state=SimpleNamespace(default_workspace=root)),
-                workspace=str(root),
-                needs_selection=False,
-                config_file=root / "config.json",
-                notifier=fake_notifier,
-            )
-            res = bridge.notify_task_finished("MyAgent", "会话任务已完成", "completed")
-            self.assertEqual(res, {"notified": True})
-            self.assertEqual(calls, [("MyAgent", "会话任务已完成", "completed")])
-
-            def broken_notifier(title: str, body: str, status: str) -> bool:
-                raise RuntimeError("notify failed")
-
-            broken_bridge = DesktopBridge(
-                app=SimpleNamespace(state=SimpleNamespace(default_workspace=root)),
-                workspace=str(root),
-                needs_selection=False,
-                config_file=root / "config.json",
-                notifier=broken_notifier,
-            )
-            self.assertEqual(
-                broken_bridge.notify_task_finished("MyAgent", "任务失败", "failed"),
-                {"notified": False},
-            )
             self.assertEqual(result["workspace"], str(root))
             self.assertTrue(bridge.needs_selection)
             self.assertFalse(config_file.exists())

@@ -217,7 +217,7 @@ MyAgent.spec         桌面版 PyInstaller 打包配置
 MyAgent-Setup.spec   单文件安装包 PyInstaller 配置
 tests/               自动化测试与假模型服务
 docs/
-  product-design.md    产品设计文档（精炼，已有正常字重、新功能加粗）
+  product-overview.md  产品总览（精炼，已有正常字重、新功能加粗）
   technical-design.md  技术文档（详尽，已有正常字重、新方案加粗）
   version-control.md   版本控制文档（版本标识与新增能力记录）
   testing.md           测试文档（按功能域划分聚焦范围与验收标准）
@@ -234,7 +234,7 @@ docs/
 
 ## 项目文档
 
-- [产品设计文档](docs/product-design.md)：产品全量能力总览（精炼直读）。
+- [产品总览](docs/product-overview.md)：产品定位、主流程、全局红线与需求卡片入口。
 - [技术文档](docs/technical-design.md)：架构、协议、持久化、渲染与打包的详尽实现说明。
 - [版本控制文档](docs/version-control.md)：版本号、发布记录与文档字重联动规范。
 - [测试文档](docs/testing.md)：按功能域划分的聚焦测试范围、命令与验收标准。

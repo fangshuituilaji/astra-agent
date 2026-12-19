@@ -1,12 +1,12 @@
 # MyAgent 技术文档
 
-> 当前基线版本：`v0.7.0`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
+> 当前基线版本：`v0.7.0`（对应 [产品总览](./product-overview.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
 >
 > 写作约定：本文件是 MyAgent 的唯一详尽技术参考，完整记录系统架构、数据格式、协议约定、安全边界与构建机制。已落地实现的内容使用正常字重；后续版本新增或计划变更的技术设计使用**粗体**标注，并与版本控制文档中的对应版本条目相呼应；版本发布后转为正常字重。
 
 ## 1. 文档目标与核心闭环
 
-本文档基于《MyAgent 产品设计文档》，详尽说明系统技术栈、模块划分、运行流程、持久化格式、安全渲染、防缓存策略、桌面启动器与 Windows 安装包实现，作为开发、排障与持续迭代的技术依据。
+本文档基于《MyAgent 产品总览》，详尽说明系统技术栈、模块划分、运行流程、持久化格式、安全渲染、防缓存策略、桌面启动器与 Windows 安装包实现，作为开发、排障与持续迭代的技术依据。
 
 端到端运行闭环如下：
 
@@ -119,7 +119,7 @@ myagent/
 ├─ MyAgent.spec               # 桌面绿色版 PyInstaller 配置（onedir）
 ├─ MyAgent-Setup.spec         # 单文件图形安装包 PyInstaller 配置（onefile）
 ├─ docs/
-│  ├─ product-design.md       # 产品设计文档（精炼）
+│  ├─ product-overview.md     # 产品总览（精炼）
 │  ├─ technical-design.md     # 技术文档（本文件，详尽）
 │  ├─ version-control.md      # 版本控制文档（精炼）
 │  └─ testing.md              # 测试文档（按功能域划分范围与验收标准）
