@@ -1,6 +1,6 @@
 # MyAgent 技术文档
 
-> 当前基线版本：`v0.7.1`（对应 [产品总览](./product-overview.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
+> 当前基线版本：`v0.8.0`（开发中，对应 [产品总览](./product-overview.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
 >
 > 写作约定：本文件仅保留**全局架构与跨模块契约**（技术栈、目录树、API/SSE 总表、数据格式、环境变量、安全边界与构建命令）；**各单功能的实现逻辑（对应代码锚点、自然语言流程图与论文式伪代码）统一维护在 [需求卡片/已实现需求/_索引.md](./需求卡片/已实现需求/_索引.md)**，不再在此处重复展开。已有内容使用正常字重；当前版本新增的全局架构/契约使用**粗体**标注，发布后转为正常字重。
 
@@ -17,6 +17,7 @@
 | 实时通信 | Server-Sent Events（SSE） | 推送任务状态、思考摘要、流式正文、工具与子 Agent 进展 |
 | 存储 | 本地 JSON（`~/.myagent/`）+ 进程内存 | 原子持久化会话、配置、附件元数据与后台任务日志 |
 | 桌面壳与打包 | `pywebview`（WebView2）+ PyInstaller + `tkinter` | 原生窗口绿色版 `MyAgent.exe` 与单文件安装包 `MyAgent-Setup.exe` |
+| 协议扩展 | 原生 JSON-RPC 2.0（`asyncio` + `httpx`）+ `PyYAML` | 标准 MCP 客户端（`stdio` / `Streamable HTTP` / `Legacy SSE`）与 `SKILL.md` Frontmatter 解析 |
 
 零数据库服务、零前端构建链、零外网 CDN 依赖。
 
@@ -31,12 +32,14 @@ FastAPI（app/main.py）
   ├─ ModelManager（app/model_manager.py + app/magpie.py）
   ├─ AttachmentStore（app/attachments.py → ~/.myagent/attachments/）
   ├─ BackgroundJobManager（app/background_jobs.py → ~/.myagent/jobs/）
-  ├─ SubAgentManager（app/subagents.py）
+  ├─ SkillManager（app/skills.py → ~/.agents/skills/ + <workspace>/skills/）
+  ├─ McpManager（app/mcp.py → ~/.myagent/mcp.json，健康探查与自动重启保活）
+  ├─ SubAgentManager（app/subagents.py，可继承有效 MCP 工具快照）
   ├─ TaskManager（app/tasks.py）── SessionStore（app/sessions.py → ~/.myagent/sessions/）
   └─ AgentRunner（app/agent.py）
        ├─ OpenAICompatClient（app/model.py）
        ├─ ThinkingTracker（app/thinking.py）
-       └─ ToolRegistry（app/tools/registry.py：files / commands / subagents）
+       └─ ToolRegistry（app/tools/registry.py：files / commands / subagents / skills / mcp）
 ```
 
 模块级细节逻辑请直接查阅 [需求卡片/已实现需求/_索引.md](./需求卡片/已实现需求/_索引.md) 对应卡片的第 5 节。
@@ -46,12 +49,14 @@ FastAPI（app/main.py）
 ```text
 myagent/
 ├─ app/
-│  ├─ __init__.py             # 版本号 __version__（当前 0.7.1）
+│  ├─ __init__.py             # 版本号 __version__（当前 0.8.0）
 │  ├─ main.py                 # FastAPI 入口、防缓存静态服务、REST API 与 SSE
-│  ├─ config.py               # 环境变量、~/.myagent 路径分层、config.json 与旧配置迁移
+│  ├─ config.py               # 环境变量、~/.myagent 路径分层（含全局 Skills 与 mcp.json 路径）、config.json 与旧配置迁移
 │  ├─ context_usage.py        # 上下文窗口解析、Token 估算与校准快照
 │  ├─ attachments.py          # 图片魔数校验、宽高解析与不可变附件存储
 │  ├─ background_jobs.py      # 后台长耗时命令与落盘日志管理
+│  ├─ skills.py           # Skills 发现、frontmatter 解析、启停持久化与根目录边界校验
+│  ├─ mcp.py              # 全局 MCP 多传输客户端、健康探查自愈与密钥脱敏
 │  ├─ subagents.py            # 子 Agent 执行引擎、只读观测与 TTL 清理
 │  ├─ magpie.py               # 本地 Magpie 网关发现与 /v1/models 解析
 │  ├─ model_manager.py        # 模型目录管理、会话模型解析与连接池复用
@@ -63,7 +68,7 @@ myagent/
 │  ├─ thinking.py             # 思考标点分段、并发摘要与降级
 │  ├─ model.py                # OpenAI 兼容流式客户端、缓存粘性与标题生成
 │  ├─ events.py               # SSE 事件模型与序列化
-│  └─ tools/                  # base / registry / files / commands / subagents
+│  └─ tools/                  # base / registry / files / commands / subagents / skills / mcp
 ├─ static/                    # index.html / styles.css / markdown.js / app.js / vendor/katex/
 ├─ assets/icon.ico
 ├─ tools/                     # make_icon / build_desktop / installer_app / build_installer
@@ -74,7 +79,7 @@ myagent/
 │  ├─ version-control.md      # 版本控制文档
 │  ├─ testing.md              # 测试规范与聚焦模块映射
 │  └─ 需求卡片/                # _模板.md / 已实现需求/（含 _索引.md 与 6 分类） / 待实现需求/
-├─ tests/                     # 16 个聚焦测试模块 + support/fake_openai_server.py
+├─ tests/                     # 18 个聚焦测试模块 + support/fake_openai_server.py + support/fake_mcp_server.py
 └─ requirements.txt / requirements-build.txt / .env.example / AGENTS.md / README.md
 ```
 
@@ -91,6 +96,8 @@ myagent/
 | `POST` / `GET` | `/api/attachments`、`/api/attachments/{attachment_id}` | 上传（魔数校验、10 MB）与读取持久化图片附件 |
 | `GET` | `/api/workspace/file` | 工作目录沙界内位图直读（`no-store`、无 `ETag`、`nosniff`，拒 `.env`/`.svg`） |
 | `GET` / `POST` | `/api/jobs`、`/api/jobs/{job_id}/log`、`/api/jobs/{job_id}/stop` | 后台长耗时命令列表、日志读取与终止进程树 |
+| `GET` / `POST` / `PATCH` | `/api/skills`、`/api/skills/refresh`、`/api/skills/{name}` | 扫描全局与项目 Skills、强制刷新与启停持久化 |
+| `GET` / `POST` / `PUT` / `PATCH` / `DELETE` | `/api/mcp`、`/api/mcp/servers`、`/api/mcp/servers/{id}`、`.../toggle`、`.../reconnect`、`/api/mcp/import`、`.../prompts/{prompt}` | 全局 MCP 管理、状态/工具/Prompts 查询、启停保活、重连测试与 JSON 导入（密钥脱敏） |
 | `GET` | `/api/subagents`、`/api/subagents/{subagent_id}` | 纯只读子 Agent 列表（含 5 分钟 TTL 过滤）与完整详情 |
 | `POST` | `/api/tasks` | 提交任务（支持 `session_id` / `new_session` / 纯图），返回 `202` |
 | `GET` | `/api/tasks/{task_id}/events` | SSE 事件流（支持 `Last-Event-ID` 与 15s 心跳） |
@@ -110,7 +117,7 @@ myagent/
 ## 5. 核心数据格式与状态机
 
 - **会话 JSON**（`~/.myagent/sessions/<session_id>.json`）：含 `version`、`id`（正则 `^[A-Za-z0-9_-]{8,64}$`）、`title`、`title_source`（`draft`/`pending`/`auto`/`fallback`/`user`）、`workspace`、`created_at`/`updated_at`、`tool_count`、`system_prompt`/`system_prompt_workspace`、`model_selection`、`last_usage`、`messages`、`transcript`、`subagents`。
-- **内置工具统一返回**：`{"ok": true|false, "data": {}, "error": null|{"code": ..., "message": ...}, "duration_ms": 12}`（主工具含 `read_file`、`write_file`、`list_files`、`run_command`、`command_status`、`stop_command`、`run_subagent`、`subagent_status`；子 Agent 仅挂载前 6 个）。
+- **内置工具统一返回**：`{"ok": true|false, "data": {}, "error": null|{"code": ..., "message": ...}, "duration_ms": 12}`（主工具含 `read_file`、`write_file`、`list_files`、`run_command`、`command_status`、`stop_command`、`run_subagent`、`subagent_status`、`load_skill`、`read_skill_resource`，及按任务快照挂载的 `mcp__*` / `mcp_list_resources` / `mcp_read_resource`；子 Agent 挂载基础 6 工具与有效 MCP 工具/资源快照，不含递归与 Skills 工具）。
 - **任务状态机**（终态不可逆，停止操作幂等）：`pending → running → completed | failed | stopped`。
 
 ## 6. 配置项、路径分层与安全边界
@@ -122,9 +129,9 @@ myagent/
 | `MAGPIE_ENABLED` / `MAGPIE_BASE_URL` / `MAGPIE_API_KEY` / `MAGPIE_GATEWAY_FILE` | 本地 Magpie 网关发现与覆盖 | `true` / 可选 / 可选 / `~/.config/magpie/gateway.json` |
 | `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` / `DEEPSEEK_REASONING_EFFORT` | 直连回退配置（如 `deepseek-flash`） | 可选 / 可选 / 可选 / `high` |
 | `THINKING_SUMMARY_MODEL` / `ENABLED` / `THRESHOLD` / `CHUNK_CHARS` / `MAX_CHARS` / `TIMEOUT_SECONDS` / `CONCURRENCY` | 思考摘要默认参数 | 空 / `true` / `100` / `600` / `40` / `30` / `3` |
-| `MYAGENT_HOST` / `MYAGENT_PORT` / `MYAGENT_HOME` | 监听地址、首选端口、用户目录隔离 | `127.0.0.1` / `8000` / `~/.myagent` |
+| `MYAGENT_HOST` / `MYAGENT_PORT` / `MYAGENT_HOME` / `MYAGENT_SKILLS_DIR` | 监听地址、首选端口、用户目录隔离、全局 Skills 覆盖目录 | `127.0.0.1` / `8000` / `~/.myagent` / `~/.agents/skills` |
 
-三层路径模型：`resource_root()`（只读静态资源）、`data_root()`（程序目录与兼容回退 `.env`）、`user_home_dir()`（`~/.myagent/` 存放 `.env`、`config.json`、`sessions/`、`attachments/`、`jobs/`、`logs/`、`webview/`）。
+三层路径模型：`resource_root()`（只读静态资源）、`data_root()`（程序目录与兼容回退 `.env`）、`user_home_dir()`（`~/.myagent/` 存放 `.env`、`config.json`、`mcp.json`、`sessions/`、`attachments/`、`jobs/`、`logs/`、`webview/`），全局 Skills 目录位于 `~/.agents/skills/`。
 
 全局安全红线：
 - 默认绑定 `127.0.0.1`，不对外暴露；文件与工作区接口解析真实路径后强校验位于工作目录内，阻止 `..`、绝对路径与符号链接逃逸；命令固定工作目录非交互执行且有超时与截断。

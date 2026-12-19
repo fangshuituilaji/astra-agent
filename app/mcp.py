@@ -272,6 +272,20 @@ class McpServerConfig:
     timeout_seconds: float = DEFAULT_MCP_TIMEOUT_SECONDS
 
 
+def _strip_outer_quotes(value: str | None) -> str | None:
+    """去除首尾空白与成对引号（兼容 Windows 复制文件地址自带的双引号）。"""
+    if value is None:
+        return None
+    cleaned = str(value).strip()
+    while (
+        len(cleaned) >= 2
+        and cleaned[0] == cleaned[-1]
+        and cleaned[0] in ('"', "'")
+    ):
+        cleaned = cleaned[1:-1].strip()
+    return cleaned or None
+
+
 def parse_server_entry(server_id: str, raw: Mapping[str, Any]) -> McpServerConfig:
     sid = str(server_id or "").strip()
     if not sid:
@@ -280,8 +294,8 @@ def parse_server_entry(server_id: str, raw: Mapping[str, Any]) -> McpServerConfi
         raise ValueError(f"MCP Server '{sid}' 配置必须是对象。")
 
     raw_transport = raw.get("transport") or raw.get("type")
-    command = str(raw.get("command") or "").strip() or None
-    url = str(raw.get("url") or "").strip() or None
+    command = _strip_outer_quotes(raw.get("command"))
+    url = _strip_outer_quotes(raw.get("url"))
     transport = normalize_transport(
         str(raw_transport) if raw_transport is not None else None,
         command=command,
@@ -318,7 +332,7 @@ def parse_server_entry(server_id: str, raw: Mapping[str, Any]) -> McpServerConfi
         if str(k).strip() and v is not None
     }
 
-    cwd = str(raw.get("cwd") or "").strip() or None
+    cwd = _strip_outer_quotes(raw.get("cwd"))
 
     raw_disabled = raw.get("disabled_tools") or []
     if not isinstance(raw_disabled, list):
@@ -575,13 +589,23 @@ class StdioMcpTransport(_BaseMcpTransport):
 
     async def connect(self, timeout: float) -> None:
         del timeout
-        resolved_cmd = expand_env_placeholders(self.command).strip()
+        resolved_cmd = _strip_outer_quotes(expand_env_placeholders(self.command)) or ""
         resolved_args = [expand_env_placeholders(arg) for arg in self.args]
-        resolved_cwd = expand_env_placeholders(self.cwd).strip() if self.cwd else None
-        if resolved_cwd and not os.path.isdir(resolved_cwd):
-            raise McpTransportError(
-                "mcp_cwd_invalid", f"工作目录不存在：{resolved_cwd}"
-            )
+        resolved_cwd = (
+            _strip_outer_quotes(expand_env_placeholders(self.cwd))
+            if self.cwd
+            else None
+        )
+        if resolved_cwd:
+            if os.path.isfile(resolved_cwd):
+                raise McpTransportError(
+                    "mcp_cwd_invalid",
+                    f"工作目录必须是文件夹而非文件（脚本路径请填到 args 参数列表）：{resolved_cwd}",
+                )
+            if not os.path.isdir(resolved_cwd):
+                raise McpTransportError(
+                    "mcp_cwd_invalid", f"工作目录不存在：{resolved_cwd}"
+                )
 
         proc_env = os.environ.copy()
         for k, v in self.env.items():

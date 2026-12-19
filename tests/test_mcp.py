@@ -1093,6 +1093,62 @@ class McpConfigAndSecretSecurityTests(McpTestBase):
             ids = [s["server_id"] for s in client.get("/api/mcp").json()["servers"]]
             self.assertNotIn("CRUD Server", ids)
 
+    def test_mcp_windows_quote_cwd_validation_and_import_guidance(self) -> None:
+        self.write_mcp_config({})
+        app = self.make_app()
+        with TestClient(app) as client:
+            # 1) Windows 复制路径自带双引号：command 与 cwd 首尾成对引号自动剥离并成功连接
+            quoted_ok = client.post(
+                "/api/mcp/servers",
+                json={
+                    "server_id": "Quoted Path MCP",
+                    "command": f'"{sys.executable}"',
+                    "args": [str(FAKE_MCP_SERVER)],
+                    "cwd": f'"{self.workspace}"',
+                },
+            )
+            self.assertIn(quoted_ok.status_code, (200, 201))
+            ok_info = self.wait_server_status(client, "Quoted Path MCP", ("connected",))
+            self.assertEqual(ok_info["command"], sys.executable)
+            self.assertEqual(ok_info["cwd"], str(self.workspace))
+
+            # 2) cwd 误填文件路径时：剥离引号并给出明确的“工作目录必须是文件夹而非文件”中文提示
+            file_cwd = client.post(
+                "/api/mcp/servers",
+                json={
+                    "server_id": "File Cwd MCP",
+                    "command": sys.executable,
+                    "args": [str(FAKE_MCP_SERVER)],
+                    "cwd": f'"{FAKE_MCP_SERVER}"',
+                },
+            )
+            self.assertIn(file_cwd.status_code, (200, 201))
+            bad_info = self.wait_server_status(client, "File Cwd MCP", ("reconnecting", "error"))
+            self.assertIn("工作目录必须是文件夹而非文件", bad_info.get("error") or "")
+
+            # 3) 导入 server.json 清单或缺少外层服务名的 JSON 时返回可读中文引导而非英文 Pydantic 报错
+            manifest_resp = client.post(
+                "/api/mcp/import",
+                json={
+                    "mcpServers": {
+                        "name": "deepseek",
+                        "lang": "python",
+                        "entry": "server.py",
+                    }
+                },
+            )
+            self.assertEqual(manifest_resp.status_code, 422)
+            manifest_detail = manifest_resp.json().get("detail", "")
+            self.assertIn("不是标准 mcpServers 配置", manifest_detail)
+            self.assertNotIn("Input should be a valid dictionary", manifest_detail)
+
+            flat_resp = client.post(
+                "/api/mcp/import",
+                json={"mcpServers": {"command": "python", "args": ["-m", "demo"]}},
+            )
+            self.assertEqual(flat_resp.status_code, 422)
+            self.assertIn("缺少服务名称外层", flat_resp.json().get("detail", ""))
+
 
 class McpMultiTransportAndPrimitivesTests(McpTestBase):
     """规则 2：stdio（含 Windows 无黑框）、Streamable HTTP、Legacy SSE 自动探测、三大原语与故障隔离。"""

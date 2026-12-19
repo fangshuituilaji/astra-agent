@@ -190,10 +190,17 @@ class McpServerPayload(BaseModel):
 
     @field_validator("server_id", "transport", "type", "command", "cwd", "url")
     @classmethod
-    def strip_optional_str(cls, value: str | None) -> str | None:
+    def strip_optional_str(cls, value: str | None, info: Any) -> str | None:
         if value is None:
             return None
         cleaned = value.strip()
+        if info.field_name in ("command", "cwd", "url"):
+            while (
+                len(cleaned) >= 2
+                and cleaned[0] == cleaned[-1]
+                and cleaned[0] in ('"', "'")
+            ):
+                cleaned = cleaned[1:-1].strip()
         return cleaned or None
 
     @field_validator("args", "disabled_tools", mode="before")
@@ -226,7 +233,7 @@ class McpServerToggleRequest(BaseModel):
 class McpImportRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    mcpServers: dict[str, dict[str, Any]] | None = None
+    mcpServers: dict[str, Any] | None = None
     raw_json: str | None = None
     overwrite: bool = True
 

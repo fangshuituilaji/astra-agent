@@ -671,6 +671,34 @@ def create_app(
                 status_code=422,
                 content=_error_detail("请提供有效的 mcpServers JSON 对象。"),
             )
+        if not servers_dict:
+            return JSONResponse(
+                status_code=422,
+                content=_error_detail(
+                    '导入的 mcpServers 不能为空对象，请按 {"mcpServers": {"服务名": {"command": "...", "args": [...]}}} 格式粘贴。'
+                ),
+            )
+        if any(not isinstance(val, dict) for val in servers_dict.values()):
+            if any(k in servers_dict for k in ("command", "url", "transport", "type")):
+                return JSONResponse(
+                    status_code=422,
+                    content=_error_detail(
+                        '导入 JSON 缺少服务名称外层，请按 {"mcpServers": {"服务名": {"command": "...", "args": [...]}}} 格式粘贴，或点「+ 添加 MCP」填写。'
+                    ),
+                )
+            if any(k in servers_dict for k in ("entry", "lang", "name")):
+                return JSONResponse(
+                    status_code=422,
+                    content=_error_detail(
+                        '该 JSON 不是标准 mcpServers 配置（检测到项目清单字段如 name/entry/lang）。请改用 {"mcpServers": {"服务名": {"command": "...", "args": [...]}}} 格式，或点「+ 添加 MCP」手动填写启动命令、参数与工作目录。'
+                    ),
+                )
+            return JSONResponse(
+                status_code=422,
+                content=_error_detail(
+                    '导入 JSON 格式不正确：mcpServers 下每个服务的值必须是配置对象，例如 {"mcpServers": {"Deepseek MCP": {"command": "python", "args": ["-m", "deepseek_mcp"]}}}。'
+                ),
+            )
         try:
             imported = await resolved_mcp_manager.import_servers(
                 servers_dict, overwrite=payload.overwrite

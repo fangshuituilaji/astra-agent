@@ -1405,7 +1405,7 @@ button { cursor: pointer; }
   left: 0;
   bottom: calc(100% + 10px);
   width: min(560px, 100%);
-  max-height: min(340px, calc(100vh - 200px));
+  max-height: min(280px, 42vh);
   overflow-y: auto;
   background: #ffffff;
   border: 1px solid var(--line-strong);
@@ -1461,6 +1461,7 @@ button { cursor: pointer; }
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
 .slash-item.active .slash-item-name {
   color: var(--sky-active-ink);
 }
@@ -1499,6 +1500,7 @@ button { cursor: pointer; }
   padding: 10px 12px;
   font-size: 12px;
   color: var(--muted);
+}
 
 .composer:focus-within {
   border-color: #c2d7f8;

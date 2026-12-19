@@ -16,11 +16,13 @@
 - 全量单测：`.venv\Scripts\python.exe -m unittest discover -s tests -q`
 - 假模型端到端服务：终端 1 运行 `.venv\Scripts\python.exe tests\support\fake_openai_server.py 8765`，终端 2 设置隔离 `MYAGENT_HOME` 及 `DEEPSEEK_BASE_URL=http://127.0.0.1:8765/v1` 启动 `.venv\Scripts\python.exe -m app.main`。
 
-## 2. 聚焦测试域映射（共 16 个模块）
+## 2. 聚焦测试域映射（共 18 个模块）
 
 | 功能域 | 对应代码 | 聚焦测试模块 | 守住的核心底线 |
 |---|---|---|---|
 | 文件、命令、读图与后台任务 | `app/tools/`、`app/attachments.py`、`app/background_jobs.py` | `tests.test_tools`、`tests.test_multimodal_jobs` | 越界/软链拦截、Windows 无黑框与超时杀进程树、魔数校验、10 MB 上限、后台任务生命周期 |
+| Skills 渐进式披露与触发 | `app/skills.py`、`app/tools/skills.py`、`app/agent.py`、`app/main.py`、`static/` | `tests.test_skills` | 仅扫全局 `~/.agents/skills` 与 `<workspace>/skills`（禁扫 `.agents`）、首轮仅摘要进上下文、跨目录安全只读、技能根目录边界拦截、子 Agent 隔离与 `/` 向上菜单 |
+| 全局 MCP 客户端与保活 | `app/mcp.py`、`app/tools/mcp.py`、`app/subagents.py`、`app/agent.py`、`app/main.py`、`static/` | `tests.test_mcp` | 仅全局 `mcp.json`、密钥脱敏、`stdio` 无黑框/`Streamable HTTP`/`Legacy SSE`、三大原语与图片多模态、健康探查自动重启、主/子 Agent 调用与停止/插话/退服清理 |
 | Agent 主循环、插话、子 Agent 与模型 | `app/agent.py`、`app/subagents.py`、`app/tools/subagents.py`、`app/model.py`、`app/magpie.py`、`app/model_manager.py`、`app/context_usage.py`、`app/thinking.py`、`app/events.py` | `tests.test_agent`、`tests.test_subagents`、`tests.test_steer`、`tests.test_thinking`、`tests.test_models`、`tests.test_context_usage` | 未闭合 `tool_call_id` 修复、插话保前缀与角色交替、子 Agent 405 只读/防递归/回传唤醒、Magpie 回退与独立模型路由、思考分段降级、上下文校准 |
 | HTTP API、SSE 与配置 | `app/main.py`、`app/schemas.py`、`app/config.py` | `tests.test_api`、`tests.test_config` | 密钥零泄露、工作区图片强防缓存与按消息快照、SSE 续传、环境变量优先级与 `MYAGENT_HOME` 隔离 |
 | 离线 Markdown 与 KaTeX | `static/markdown.js`、`static/vendor/katex/` | `tests.test_markdown` | Node 实跑安全渲染、防 XSS、`trust: false`、货币/代码/未闭合公式防误伤 |

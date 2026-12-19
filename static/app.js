@@ -3757,6 +3757,26 @@
     }
   }
 
+  function stripOuterQuotes(value) {
+    let cleaned = String(value == null ? "" : value).trim();
+    while (
+      cleaned.length >= 2 &&
+      cleaned[0] === cleaned[cleaned.length - 1] &&
+      (cleaned[0] === '"' || cleaned[0] === "'")
+    ) {
+      cleaned = cleaned.slice(1, -1).trim();
+    }
+    return cleaned;
+  }
+
+  function normalizeArgLine(line) {
+    const trimmed = String(line || "").trim();
+    if (/^(["'])(?:[A-Za-z]:[\\/]|\\\\|\/).+\1$/.test(trimmed)) {
+      return trimmed.slice(1, -1).trim();
+    }
+    return trimmed;
+  }
+
   async function saveMcpServerForm(event) {
     event.preventDefault();
     if (!mcpFieldId || !mcpFieldTransport) return;
@@ -3773,18 +3793,18 @@
       if (rawArgsText.startsWith("[")) {
         try {
           const parsed = JSON.parse(rawArgsText);
-          if (Array.isArray(parsed)) args = parsed.map((x) => String(x));
+          if (Array.isArray(parsed)) args = parsed.map((x) => normalizeArgLine(String(x)));
         } catch (_e) {
-          args = rawArgsText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+          args = rawArgsText.split(/\r?\n/).map(normalizeArgLine).filter(Boolean);
         }
       } else if (rawArgsText) {
-        args = rawArgsText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        args = rawArgsText.split(/\r?\n/).map(normalizeArgLine).filter(Boolean);
       }
       body = {
         transport,
-        command: mcpFieldCommand ? mcpFieldCommand.value.trim() : "",
+        command: stripOuterQuotes(mcpFieldCommand ? mcpFieldCommand.value : ""),
         args,
-        cwd: (mcpFieldCwd && mcpFieldCwd.value.trim()) || null,
+        cwd: stripOuterQuotes(mcpFieldCwd ? mcpFieldCwd.value : "") || null,
         env: parseKvLines(mcpFieldEnv ? mcpFieldEnv.value : "", "="),
         timeout_seconds: timeoutSeconds,
         enabled,
@@ -3792,7 +3812,7 @@
     } else {
       body = {
         transport,
-        url: mcpFieldUrl ? mcpFieldUrl.value.trim() : "",
+        url: stripOuterQuotes(mcpFieldUrl ? mcpFieldUrl.value : ""),
         headers: parseKvLines(mcpFieldHeaders ? mcpFieldHeaders.value : "", ":"),
         timeout_seconds: timeoutSeconds,
         enabled,
@@ -3832,7 +3852,16 @@
     try {
       if (mcpImportError) mcpImportError.hidden = true;
       const parsed = JSON.parse(raw);
-      const mcpServersObj = parsed && typeof parsed.mcpServers === "object" ? parsed.mcpServers : parsed;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error('请粘贴 JSON 对象，格式为 {"mcpServers": {"服务名": {"command": "...", "args": [...]}}}');
+      }
+      if (
+        "mcpServers" in parsed &&
+        (!parsed.mcpServers || typeof parsed.mcpServers !== "object" || Array.isArray(parsed.mcpServers))
+      ) {
+        throw new Error('mcpServers 字段必须是对象，例如 {"mcpServers": {"Deepseek MCP": {"command": "python", "args": [...]}}}');
+      }
+      const mcpServersObj = "mcpServers" in parsed ? parsed.mcpServers : parsed;
       const response = await fetch("/api/mcp/import", {
         method: "POST",
         headers: { "Content-Type": "application/json" },

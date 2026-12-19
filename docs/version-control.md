@@ -1,6 +1,6 @@
 # MyAgent 版本控制文档
 
-> 当前最新发布版本：`v0.7.1`（与 `app/__init__.py` 中的 `__version__` 保持一致）
+> 当前最新发布版本：`v0.8.0`（对应 `app/__init__.py`）
 
 ## 1. 版本号与文档联动规则
 
@@ -18,6 +18,7 @@
 
 | 版本 | 日期 | 状态 | 核心主题 |
 |---|---|---|---|
+| `v0.8.0` | 2026-12-19 | 已发布 | 新增标准 Skills 技能加载（全局 `~/.agents/skills/` + 项目 `<workspace>/skills/`、三层渐进式披露与跨工作区只读边界、输入框 `/` 向上弹出触发与开关面板）与全局 MCP 客户端集成（`~/.myagent/mcp.json`、`stdio` 无黑框 / `Streamable HTTP` / `Legacy SSE`、`Tools`/`Resources`/`Prompts` 与多模态图像返回、主/子 Agent 共用、开启态定期探查与指数退避自动重启保活、Server 级 `/` 触发、密钥脱敏、Windows 路径引号剥离与导入引导） |
 | `v0.7.1` | 2026-12-19 | 已发布 | 新增对话视图悬浮居中「一键回到底部」按钮（`180px` 显示、瞬间置底），并修复旧版「流式正文输出」因 `< 180px` 强拽与 `showTyping()` 硬编码跟底导致输出期间无法上翻回看的缺陷（改为意图驱动跟底，手动滚回最底 `<= 24px` 或点按钮即续上展示） |
 | `v0.7.0` | 2026-12-16 | 已发布 | 新增会话任务结束提醒（页内 Toast 与后台会话一键跳转、柔和提示音、桌面原生通知/任务栏闪烁与浏览器系统通知），并修复任务停止/崩溃后未闭合 `tool_call_id` 上下文损坏、绿色版打包携带真实 `.env` 泄露风险及工作区同名图片覆盖更新缓存问题 |
 | `v0.6.2` | 2026-12-16 | 已发布 | 修复子 Agent 输出未回传主 Agent 的缺陷（同步调用时最终输出作为 `run_subagent` 工具返回值返回并写入主 Agent 对话上下文；后台调用完成后自动回传并唤醒主 Agent 继续回复并注入完整结果，失败回传明确错误、停止不唤醒，前端自动续播续跑任务） |
@@ -37,6 +38,14 @@
 | `v0.2.1` | 2026-12-12 | 已发布 | 修复桌面端命令工具弹出黑框窗口与 AI 输出文本无法选择复制的问题 |
 | `v0.2.0` | 2026-12-12 | 已发布 | Markdown 安全渲染、静态资源防缓存、多目录持久化会话、自动/手动标题、`.myagent` 统一与 Windows 安装包 |
 | `v0.1.0` | 2026-12-10 | 已发布 | 本地工作台闭环、思考流式分段摘要与原生桌面启动器 |
+
+---
+
+### v0.8.0（2026-12-19 · 已发布）
+
+补齐个人 Agent 标配扩展能力（`Skills` 渐进式披露体系 + `MCP` 标准协议客户端）：
+- Skills 技能加载与渐进式披露（`app/skills.py`、`app/tools/skills.py`、`app/agent.py`、`app/main.py`、`static/`、`tests/test_skills.py`）：仅扫描全局 `%USERPROFILE%\.agents\skills\`（支持软链/联接）与项目 `<workspace>/skills/`（不扫描 `<workspace>/.agents/skills/`，同名项目覆盖全局）；严格执行三层渐进式披露——首轮 `system_prompt` 仅按序注入已启用技能的 `name`、`description` 与作用域（绝不预塞正文，已有会话冻结前缀保缓存），模型按需通过 `load_skill` 跨目录只读读取 `SKILL.md` 源文件并通过 `read_skill_resource` 仅在技能根目录内只读查看 `references/`/`scripts/`/`assets/`（守住 `read_file` 工作目录安全边界与子 Agent 不挂载原则）；支持 `/api/skills` 启停持久化、手动刷新与输入框 `/` 向上弹出菜单触发。
+- 全局 MCP 客户端集成与健康探查自愈（`app/mcp.py`、`app/tools/mcp.py`、`app/subagents.py`、`app/agent.py`、`app/main.py`、`app/schemas.py`、`static/`、`tests/test_mcp.py`）：基于已有 `asyncio` + `httpx` 实现零新增依赖标准 JSON-RPC 2.0 MCP 客户端，仅读取全局 `~/.myagent/mcp.json`（不读项目 `.mcp.json`），完整支持 `stdio`（Windows `CREATE_NO_WINDOW` 无黑框）、`Streamable HTTP`（含 `Mcp-Session-Id`）与 `Legacy HTTP+SSE`（仅配 `url` 自动探测回退）以及 `Tools`（支持图片返回转存多模态递交）、`Resources`（`mcp_list_resources` / `mcp_read_resource`）与 `Prompts`；主 Agent 与子 Agent 均按任务快照调用 MCP 工具（子 Agent 仍禁递归）且计入上下文估算；开启态运行后台健康探查协程，进程崩溃或服务异常时自动清理并指数退避重启恢复，关闭开关或停服立即终止子进程树；接口与日志全程脱敏 `env`/`headers` 密钥；左下角统一三标签弹窗（`内置工具 / Skills / MCP`）提供启停开关、增删改（自动剥离 Windows 复制路径首尾引号并区分文件/目录错误）与 `mcpServers` JSON 导入（提供清晰中文格式引导），输入框 `/` 菜单按 Server 级展示已启用 MCP 服务。
 
 ---
 
