@@ -93,7 +93,21 @@
   const toolsModal = $("toolsModal");
   const toolsModalBackdrop = $("toolsModalBackdrop");
   const toolsModalClose = $("toolsModalClose");
+  const toolsModalTabs = $("toolsModalTabs");
+  const toolsTabBuiltin = $("toolsTabBuiltin");
+  const toolsTabSkills = $("toolsTabSkills");
+  const toolsTabMcp = $("toolsTabMcp");
+  const skillsTabCount = $("skillsTabCount");
+  const mcpTabCount = $("mcpTabCount");
+  const toolsPanelBuiltin = $("toolsPanelBuiltin");
+  const toolsPanelSkills = $("toolsPanelSkills");
+  const toolsPanelMcp = $("toolsPanelMcp");
+  const skillsListEl = $("skillsList");
+  const skillsDirHint = $("skillsDirHint");
+  const refreshSkillsBtn = $("refreshSkillsBtn");
+  const mcpSummaryListEl = $("mcpSummaryList");
   const toolsModalWorkspace = $("toolsModalWorkspace");
+  const slashMenu = $("slashMenu");
   const ctxSlot = $("ctxSlot");
   const ctxRingTrigger = $("ctxRingTrigger");
   const ctxRingArc = $("ctxRingArc");
@@ -146,6 +160,8 @@
     stop_command: "停止后台",
     run_subagent: "调用子 Agent",
     subagent_status: "子 Agent 状态",
+    load_skill: "加载技能",
+    read_skill_resource: "读取技能资源",
   };
   const INTRO_HTML = `
     <div class="intro">
@@ -188,6 +204,16 @@
   let pickerOpen = false;
   let workspaceOpen = false;
   let toolsModalOpen = false;
+  let activeToolsTab = "builtin";
+  let skillsState = [];
+  let skillsDirs = { global_dir: "", project_dir: "" };
+  let mcpServersState = [];
+  let refreshingSkills = false;
+  let togglingSkillName = null;
+  let slashMenuOpen = false;
+  let slashItems = [];
+  let slashActiveIndex = 0;
+  let slashMatchRange = null;
   let pendingAttachments = [];
   let uploadingCount = 0;
   let backgroundJobs = [];
@@ -955,6 +981,9 @@
     const changed = cleaned && normalizeWorkspaceKey(cleaned) !== prevKey;
     updateDirDetail(changed);
     renderSessionGroups();
+    if (prevKey && changed) {
+      loadSkills({ silent: true });
+    }
     if (closePopover) setWorkspaceOpen(false);
     if (announce && changed) {
       showToast(`工作目录已切换为「${workspaceBasename(cleaned)}」`);
@@ -1366,6 +1395,7 @@
         throw new Error(state.detail || `切换会话失败（HTTP ${response.status}）`);
       }
       closeEvents();
+      closeSlashMenu();
       taskId = null;
       turnHasOutput = false;
       clearStreamingMessages();
@@ -1490,6 +1520,436 @@
     syncScrollBottomBtn();
   }
 
+  function setToolsTab(tab) {
+    const nextTab = ["builtin", "skills", "mcp"].includes(tab) ? tab : "builtin";
+    activeToolsTab = nextTab;
+    const tabPairs = [
+      ["builtin", toolsTabBuiltin, toolsPanelBuiltin],
+      ["skills", toolsTabSkills, toolsPanelSkills],
+      ["mcp", toolsTabMcp, toolsPanelMcp],
+    ];
+    tabPairs.forEach(([key, btn, panel]) => {
+      const isActive = key === nextTab;
+      if (btn) {
+        btn.classList.toggle("active", isActive);
+        btn.setAttribute("aria-selected", String(isActive));
+      }
+      if (panel) panel.hidden = !isActive;
+    });
+  }
+
+  function renderSkillsList() {
+    const items = Array.isArray(skillsState) ? skillsState : [];
+    const activeCount = items.filter((s) => s && s.enabled && !s.error).length;
+    if (skillsTabCount) {
+      skillsTabCount.textContent = String(items.length);
+      skillsTabCount.title = `已启用 ${activeCount} / 共 ${items.length}`;
+    }
+    if (skillsDirHint) {
+      const gDir = skillsDirs.global_dir || "~/.agents/skills";
+      const pDir = skillsDirs.project_dir || "<workspace>/skills";
+      skillsDirHint.textContent = `全局：${gDir} · 项目：${pDir}`;
+      skillsDirHint.title = `全局：${gDir}\n项目：${pDir}`;
+    }
+    if (!skillsListEl) return;
+    skillsListEl.innerHTML = "";
+    if (!items.length) {
+      const empty = document.createElement("div");
+      empty.className = "skills-empty";
+      empty.textContent = "暂未发现 Skills。可将包含 SKILL.md 的技能目录放入 ~/.agents/skills/（全局）或当前工作目录的 skills/（项目）后点击刷新。";
+      skillsListEl.appendChild(empty);
+      return;
+    }
+    items.forEach((skill) => {
+      if (!skill || !skill.name) return;
+      const card = document.createElement("div");
+      const hasError = Boolean(skill.error);
+      card.className = `skill-card${hasError ? " has-error" : ""}`;
+      card.dataset.skillName = skill.name;
+
+      const head = document.createElement("div");
+      head.className = "skill-card-head";
+
+      const titleWrap = document.createElement("div");
+      titleWrap.className = "skill-card-title";
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "skill-name";
+      nameEl.textContent = skill.name;
+      titleWrap.appendChild(nameEl);
+
+      const scopeEl = document.createElement("span");
+      const isProject = skill.scope === "project";
+      scopeEl.className = `skill-pill${isProject ? " project" : ""}`;
+      scopeEl.textContent = isProject ? "项目" : "全局";
+      titleWrap.appendChild(scopeEl);
+
+      const statusEl = document.createElement("span");
+      if (hasError) {
+        statusEl.className = "skill-pill error";
+        statusEl.textContent = "异常";
+      } else if (skill.enabled) {
+        statusEl.className = "skill-pill enabled";
+        statusEl.textContent = "已启用";
+      } else {
+        statusEl.className = "skill-pill disabled";
+        statusEl.textContent = "已禁用";
+      }
+      titleWrap.appendChild(statusEl);
+
+      const switchBtn = document.createElement("button");
+      switchBtn.type = "button";
+      switchBtn.className = "skill-switch";
+      switchBtn.setAttribute("role", "switch");
+      const isOn = Boolean(skill.enabled && !hasError);
+      switchBtn.setAttribute("aria-checked", String(isOn));
+      switchBtn.setAttribute("aria-label", `${isOn ? "禁用" : "启用"}技能 ${skill.name}`);
+      switchBtn.dataset.skillName = skill.name;
+      switchBtn.dataset.skillToggle = skill.name;
+      switchBtn.disabled = hasError || togglingSkillName === skill.name;
+      switchBtn.title = hasError ? "技能解析异常，无法启用" : (isOn ? "点击禁用" : "点击启用");
+      switchBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        toggleSkill(skill.name, !skill.enabled);
+      });
+
+      head.append(titleWrap, switchBtn);
+      card.appendChild(head);
+
+      if (skill.description) {
+        const descEl = document.createElement("div");
+        descEl.className = "skill-desc";
+        descEl.textContent = skill.description;
+        card.appendChild(descEl);
+      }
+
+      const resCount = typeof skill.resource_count === "number"
+        ? skill.resource_count
+        : (Array.isArray(skill.resources) ? skill.resources.length : 0);
+      if (resCount > 0) {
+        const metaEl = document.createElement("div");
+        metaEl.className = "skill-meta-row";
+        metaEl.textContent = `附带资源：${resCount} 个文件`;
+        card.appendChild(metaEl);
+      }
+
+      if (hasError) {
+        const errEl = document.createElement("div");
+        errEl.className = "skill-error-box";
+        errEl.textContent = `解析错误：${skill.error}`;
+        card.appendChild(errEl);
+      }
+
+      skillsListEl.appendChild(card);
+    });
+  }
+
+  function renderMcpSummaryList() {
+    const servers = Array.isArray(mcpServersState) ? mcpServersState : [];
+    if (mcpTabCount) {
+      mcpTabCount.hidden = servers.length === 0;
+      mcpTabCount.textContent = String(servers.length);
+    }
+    if (!mcpSummaryListEl) return;
+    mcpSummaryListEl.innerHTML = "";
+    if (!servers.length) {
+      const empty = document.createElement("div");
+      empty.className = "skills-empty";
+      empty.textContent = "暂未配置全局 MCP 服务。";
+      mcpSummaryListEl.appendChild(empty);
+      return;
+    }
+    servers.forEach((srv) => {
+      if (!srv) return;
+      const card = document.createElement("div");
+      card.className = "skill-card";
+      const head = document.createElement("div");
+      head.className = "skill-card-head";
+      const titleWrap = document.createElement("div");
+      titleWrap.className = "skill-card-title";
+      const nameEl = document.createElement("span");
+      nameEl.className = "skill-name";
+      nameEl.textContent = srv.name || srv.id || "MCP Server";
+      const stEl = document.createElement("span");
+      const isEnabled = srv.enabled !== false;
+      const isConnected = Boolean(srv.connected || srv.status === "connected");
+      stEl.className = `skill-pill ${!isEnabled ? "disabled" : isConnected ? "enabled" : "error"}`;
+      stEl.textContent = !isEnabled ? "已禁用" : isConnected ? "已连接" : (srv.status || "未连接");
+      const count = typeof srv.tool_count === "number"
+        ? srv.tool_count
+        : (Array.isArray(srv.tools) ? srv.tools.length : 0);
+      const countEl = document.createElement("span");
+      countEl.className = "skill-pill";
+      countEl.textContent = `${count} 个工具`;
+      titleWrap.append(nameEl, stEl, countEl);
+      head.appendChild(titleWrap);
+      card.appendChild(head);
+      mcpSummaryListEl.appendChild(card);
+    });
+  }
+
+  function currentWorkspaceQuery() {
+    const ws = workspaceInput ? workspaceInput.value.trim() : "";
+    return ws ? `?workspace=${encodeURIComponent(ws)}` : "";
+  }
+
+  async function loadSkills({ refresh = false, silent = false } = {}) {
+    if (refresh && refreshingSkills) return;
+    if (refresh) {
+      refreshingSkills = true;
+      if (refreshSkillsBtn) {
+        refreshSkillsBtn.disabled = true;
+        refreshSkillsBtn.classList.add("spinning");
+      }
+    }
+    try {
+      const qs = currentWorkspaceQuery();
+      const url = refresh ? `/api/skills/refresh${qs}` : `/api/skills${qs}`;
+      const response = await fetch(url, refresh ? { method: "POST" } : undefined);
+      const payload = await readJson(response);
+      if (!response.ok) {
+        throw new Error(payload.detail || `获取 Skills 失败（HTTP ${response.status}）`);
+      }
+      if (Array.isArray(payload.skills)) {
+        skillsState = payload.skills;
+        if (typeof payload.global_dir === "string" || typeof payload.project_dir === "string") {
+          skillsDirs = {
+            global_dir: payload.global_dir || skillsDirs.global_dir,
+            project_dir: payload.project_dir || skillsDirs.project_dir,
+          };
+        }
+        renderSkillsList();
+        if (slashMenuOpen) updateSlashMenu();
+      }
+      if (refresh && !silent) {
+        showToast(`已刷新 Skills（共 ${skillsState.length} 个）`);
+      }
+    } catch (err) {
+      if (!silent) addNotice("failed", err.message);
+    } finally {
+      if (refresh) {
+        refreshingSkills = false;
+        if (refreshSkillsBtn) {
+          refreshSkillsBtn.disabled = false;
+          refreshSkillsBtn.classList.remove("spinning");
+        }
+      }
+    }
+  }
+
+  async function toggleSkill(name, nextEnabled) {
+    if (!name || togglingSkillName) return;
+    togglingSkillName = name;
+    renderSkillsList();
+    try {
+      const qs = currentWorkspaceQuery();
+      const response = await fetch(`/api/skills/${encodeURIComponent(name)}${qs}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: Boolean(nextEnabled) }),
+      });
+      const payload = await readJson(response);
+      if (!response.ok) {
+        throw new Error(payload.detail || `更新技能开关失败（HTTP ${response.status}）`);
+      }
+      if (Array.isArray(payload.skills)) {
+        skillsState = payload.skills;
+      } else if (payload.skill && payload.skill.name) {
+        skillsState = skillsState.map((item) => (
+          item && item.name === payload.skill.name ? payload.skill : item
+        ));
+      }
+      renderSkillsList();
+      if (slashMenuOpen) updateSlashMenu();
+    } catch (err) {
+      addNotice("failed", err.message);
+      renderSkillsList();
+    } finally {
+      togglingSkillName = null;
+      renderSkillsList();
+    }
+  }
+
+  function closeSlashMenu() {
+    slashMenuOpen = false;
+    slashItems = [];
+    slashActiveIndex = 0;
+    slashMatchRange = null;
+    if (slashMenu) {
+      slashMenu.hidden = true;
+      slashMenu.innerHTML = "";
+    }
+  }
+
+  function setSlashActiveIndex(nextIndex) {
+    if (!slashItems.length || !slashMenu) return;
+    const total = slashItems.length;
+    slashActiveIndex = ((nextIndex % total) + total) % total;
+    const options = slashMenu.querySelectorAll(".slash-item");
+    options.forEach((btn, idx) => {
+      const isAct = idx === slashActiveIndex;
+      btn.classList.toggle("active", isAct);
+      btn.setAttribute("aria-selected", String(isAct));
+    });
+  }
+
+  function selectSlashItem(item) {
+    if (!item || !inputEl) return;
+    const value = inputEl.value || "";
+    const range = slashMatchRange || { start: value.length, end: value.length };
+    const before = value.slice(0, range.start);
+    const after = value.slice(range.end);
+    const inserted = `/${item.value}`;
+    const needsSpace = !after || !/^\s/.test(after);
+    const spacer = needsSpace ? " " : "";
+    inputEl.value = `${before}${inserted}${spacer}${after}`;
+    const nextPos = before.length + inserted.length + spacer.length;
+    if (typeof inputEl.setSelectionRange === "function") {
+      inputEl.setSelectionRange(nextPos, nextPos);
+    }
+    closeSlashMenu();
+    autoSize();
+    renderContextRing();
+    inputEl.focus({ preventScroll: true });
+  }
+
+  function buildSlashCandidates(query) {
+    const q = String(query || "").trim().toLowerCase();
+    const skills = (Array.isArray(skillsState) ? skillsState : []).filter((skill) => {
+      if (!skill || !skill.name || !skill.enabled || skill.error) return false;
+      if (!q) return true;
+      return String(skill.name).toLowerCase().includes(q);
+    });
+    const mcps = (Array.isArray(mcpServersState) ? mcpServersState : []).filter((srv) => {
+      if (!srv || srv.enabled === false) return false;
+      const label = String(srv.name || srv.id || "").trim();
+      if (!label) return false;
+      if (!q) return true;
+      return label.toLowerCase().includes(q) || String(srv.id || "").toLowerCase().includes(q);
+    });
+    return { skills, mcps };
+  }
+
+  function renderSlashMenu(skills, mcps) {
+    if (!slashMenu) return;
+    slashItems = [];
+    slashMenu.innerHTML = "";
+    if (!skills.length && !mcps.length) {
+      closeSlashMenu();
+      return;
+    }
+
+    const appendOption = (item) => {
+      const idx = slashItems.length;
+      slashItems.push(item);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `slash-item${idx === 0 ? " active" : ""}`;
+      btn.setAttribute("role", "option");
+      btn.setAttribute("aria-selected", String(idx === 0));
+      btn.dataset.slashValue = item.value;
+      btn.dataset.slashKind = item.kind;
+
+      const top = document.createElement("div");
+      top.className = "slash-item-top";
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "slash-item-name";
+      nameEl.textContent = `/${item.value}`;
+
+      const tagEl = document.createElement("span");
+      tagEl.className = `slash-scope-tag${item.tagClass ? ` ${item.tagClass}` : ""}`;
+      tagEl.textContent = item.tag;
+
+      top.append(nameEl, tagEl);
+      btn.appendChild(top);
+
+      if (item.desc) {
+        const descEl = document.createElement("div");
+        descEl.className = "slash-item-desc";
+        descEl.textContent = item.desc;
+        btn.appendChild(descEl);
+      }
+
+      btn.addEventListener("mousedown", (event) => {
+        event.preventDefault();
+      });
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        selectSlashItem(item);
+      });
+      slashMenu.appendChild(btn);
+    };
+
+    if (skills.length) {
+      const label = document.createElement("div");
+      label.className = "slash-group-label";
+      label.textContent = "Skills（全局 & 项目）";
+      slashMenu.appendChild(label);
+      skills.forEach((skill) => {
+        const isProject = skill.scope === "project";
+        appendOption({
+          kind: "skill",
+          value: skill.name,
+          tag: isProject ? "项目" : "全局",
+          tagClass: isProject ? "project" : "",
+          desc: skill.description || "",
+        });
+      });
+    }
+
+    if (skills.length && mcps.length) {
+      const divider = document.createElement("div");
+      divider.className = "slash-divider";
+      slashMenu.appendChild(divider);
+    }
+
+    if (mcps.length) {
+      const label = document.createElement("div");
+      label.className = "slash-group-label";
+      label.textContent = "MCP（已启用服务）";
+      slashMenu.appendChild(label);
+      mcps.forEach((srv) => {
+        const serverName = String(srv.name || srv.id || "").trim();
+        const isConn = Boolean(srv.connected || srv.status === "connected");
+        const count = typeof srv.tool_count === "number"
+          ? srv.tool_count
+          : (Array.isArray(srv.tools) ? srv.tools.length : 0);
+        appendOption({
+          kind: "mcp",
+          value: serverName,
+          tag: `${isConn ? "已连接" : "未连接"} · ${count} 个工具`,
+          tagClass: "mcp",
+          desc: "",
+        });
+      });
+    }
+
+    slashActiveIndex = 0;
+    slashMenuOpen = true;
+    slashMenu.hidden = false;
+  }
+
+  function updateSlashMenu() {
+    if (!slashMenu || !inputEl) return;
+    const value = inputEl.value || "";
+    const cursor = typeof inputEl.selectionStart === "number" ? inputEl.selectionStart : value.length;
+    const before = value.slice(0, cursor);
+    const match = before.match(/(?:^|\s)(\/([^\s]*))$/);
+    if (!match) {
+      closeSlashMenu();
+      return;
+    }
+    const tokenWithSlash = match[1];
+    const query = match[2] || "";
+    slashMatchRange = {
+      start: cursor - tokenWithSlash.length,
+      end: cursor,
+    };
+    const { skills, mcps } = buildSlashCandidates(query);
+    renderSlashMenu(skills, mcps);
+  }
+
   function setToolsModalOpen(open) {
     toolsModalOpen = Boolean(open);
     if (toolsModal) toolsModal.hidden = !toolsModalOpen;
@@ -1497,8 +1957,14 @@
       openToolsBtn.setAttribute("aria-expanded", String(toolsModalOpen));
       openToolsBtn.classList.toggle("active", toolsModalOpen);
     }
-    if (toolsModalOpen && toolsModalWorkspace) {
-      toolsModalWorkspace.textContent = (workspaceInput && workspaceInput.value.trim()) || "未选择工作目录";
+    if (toolsModalOpen) {
+      setToolsTab(activeToolsTab);
+      if (toolsModalWorkspace) {
+        toolsModalWorkspace.textContent = (workspaceInput && workspaceInput.value.trim()) || "未选择工作目录";
+      }
+      renderSkillsList();
+      renderMcpSummaryList();
+      loadSkills({ silent: true });
     }
   }
 
@@ -1549,6 +2015,7 @@
     messagesEl.querySelectorAll(".suggestion").forEach((button) => {
       button.addEventListener("click", () => {
         inputEl.value = button.dataset.prompt || "";
+        closeSlashMenu();
         clearDocumentSelection();
         inputEl.focus();
         autoSize();
@@ -1861,6 +2328,13 @@
     if (name === "subagent_status") {
       return truncate(args.subagent_id || "全部子 Agent", 90);
     }
+    if (name === "load_skill") {
+      return truncate(args.name || "", 90);
+    }
+    if (name === "read_skill_resource") {
+      const parts = [args.name, args.path].filter(Boolean);
+      return truncate(parts.join(" · "), 90);
+    }
     if (args.path) return truncate(args.path, 90);
     return "";
   }
@@ -1946,6 +2420,18 @@
         if (payload.current_step) lines.push(`当前步骤：${payload.current_step}`);
         if (payload.result) lines.push(`\n${payload.result}`);
       }
+    } else if (name === "load_skill" && typeof payload.content === "string") {
+      const scopeLabel = payload.scope === "project" ? "项目" : "全局";
+      const resList = Array.isArray(payload.resources) ? payload.resources : [];
+      lines.push(`技能：${payload.name || ""}（${scopeLabel}）${resList.length ? ` · 附带 ${resList.length} 个资源文件` : ""}`);
+      if (resList.length) {
+        lines.push(`资源清单：${resList.join(", ")}`);
+      }
+      lines.push(`\n${payload.content}`);
+      if (payload.truncated) lines.push("\n[内容已截断]");
+    } else if (name === "read_skill_resource" && typeof payload.content === "string") {
+      lines.push(payload.content);
+      if (payload.truncated) lines.push("\n[内容已截断]");
     } else if (name === "run_command") {
       const stdout = (payload.stdout || "").replace(/\s+$/, "");
       const stderr = (payload.stderr || "").replace(/\s+$/, "");
@@ -2873,6 +3359,14 @@
     if (Array.isArray(state.subagents)) {
       renderSubagents(state.subagents);
     }
+    if (Array.isArray(state.skills)) {
+      skillsState = state.skills;
+      renderSkillsList();
+    }
+    if (Array.isArray(state.mcp_servers)) {
+      mcpServersState = state.mcp_servers;
+      renderMcpSummaryList();
+    }
     const tools = Array.isArray(state.tools) ? state.tools : [];
     if ($("toolTotal")) $("toolTotal").textContent = `${tools.length} 个`;
     const list = $("toolList");
@@ -3453,6 +3947,7 @@
       if (!serverTask || !serverTask.task_id) return;
       if (serverTask.task_id === taskId) return;
       closeEvents();
+      closeSlashMenu();
       taskId = null;
       turnHasOutput = false;
       clearStreamingMessages();
@@ -3812,6 +4307,7 @@
         throw new Error(payload.detail || `中途发送失败（HTTP ${response.status}）`);
       }
       inputEl.value = "";
+      closeSlashMenu();
       clearPendingAttachments();
       autoSize();
       autoFollowBottom = true;
@@ -3876,6 +4372,7 @@
       addUserMessage(prompt, null, sentAttachments);
       sessionDrafts.delete(draftKeyForSession(activeSessionId));
       inputEl.value = "";
+      closeSlashMenu();
       clearPendingAttachments();
       autoSize();
       taskId = payload.task_id;
@@ -3943,6 +4440,7 @@
         throw new Error(payload.detail || `请求失败（HTTP ${response.status}）`);
       }
       closeEvents();
+      closeSlashMenu();
       taskId = null;
       activeSessionId = null;
       turnHasOutput = false;
@@ -3961,6 +4459,7 @@
       stopTimer(null);
       elapsedEl.textContent = "0s";
       setCrumb("新任务", false);
+      closeSlashMenu();
       messagesEl.innerHTML = "";
       autoFollowBottom = true;
       lastKnownScrollTop = 0;
@@ -4055,6 +4554,20 @@
     }
     if (toolsModalBackdrop) toolsModalBackdrop.addEventListener("click", () => setToolsModalOpen(false));
     if (toolsModalClose) toolsModalClose.addEventListener("click", () => setToolsModalOpen(false));
+    if (toolsModalTabs) {
+      toolsModalTabs.querySelectorAll(".tools-tab-btn[data-tab]").forEach((btn) => {
+        btn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          setToolsTab(btn.dataset.tab);
+        });
+      });
+    }
+    if (refreshSkillsBtn) {
+      refreshSkillsBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        loadSkills({ refresh: true });
+      });
+    }
     if (workspaceChip) {
       workspaceChip.addEventListener("click", (event) => {
         event.stopPropagation();
@@ -4124,9 +4637,16 @@
       if (ctxPopoverOpen && ctxSlot && (!(event.target instanceof Node) || !ctxSlot.contains(event.target))) {
         setCtxPopoverOpen(false);
       }
+      if (slashMenuOpen && composerEl && (!(event.target instanceof Node) || !composerEl.contains(event.target))) {
+        closeSlashMenu();
+      }
     });
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
+        if (slashMenuOpen) {
+          closeSlashMenu();
+          return;
+        }
         if (ctxPopoverOpen) {
           setCtxPopoverOpen(false);
           return;
@@ -4305,7 +4825,7 @@
       const target = event.target;
       if (
         target instanceof Element &&
-        target.closest(".workspace-picker, .model-picker, .ctx-slot, .composer-popover, .composer-attachments, .view-switch, textarea, input, button, a, select, [contenteditable='true']")
+        target.closest(".workspace-picker, .model-picker, .ctx-slot, .composer-popover, .composer-attachments, .slash-menu, .view-switch, textarea, input, button, a, select, [contenteditable='true']")
       ) {
         return;
       }
@@ -4319,9 +4839,37 @@
     inputEl.addEventListener("input", () => {
       autoSize();
       renderContextRing();
+      updateSlashMenu();
     });
     inputEl.addEventListener("keydown", (event) => {
       if (event.isComposing || event.keyCode === 229) return;
+      if (slashMenuOpen && slashItems.length) {
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          setSlashActiveIndex(slashActiveIndex + 1);
+          return;
+        }
+        if (event.key === "ArrowUp") {
+          event.preventDefault();
+          setSlashActiveIndex(slashActiveIndex - 1);
+          return;
+        }
+        if (event.key === "Enter" && !event.shiftKey) {
+          event.preventDefault();
+          selectSlashItem(slashItems[slashActiveIndex]);
+          return;
+        }
+        if (event.key === "Tab") {
+          event.preventDefault();
+          selectSlashItem(slashItems[slashActiveIndex]);
+          return;
+        }
+        if (event.key === "Escape") {
+          event.preventDefault();
+          closeSlashMenu();
+          return;
+        }
+      }
       if (event.key === "Enter" && !event.shiftKey) {
         event.preventDefault();
         submitTask();

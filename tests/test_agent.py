@@ -126,6 +126,8 @@ class AgentTestCase(unittest.IsolatedAsyncioTestCase):
                 "stop_command",
                 "run_subagent",
                 "subagent_status",
+                "load_skill",
+                "read_skill_resource",
             ],
         )
         event_types = [event.type for event in task.events]

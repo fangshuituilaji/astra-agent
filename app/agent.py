@@ -23,6 +23,7 @@ from app.tools.registry import ToolRegistry
 if TYPE_CHECKING:
     from app.attachments import AttachmentStore
     from app.background_jobs import BackgroundJobManager
+    from app.skills import SkillManager
     from app.subagents import SubAgentManager, SubAgentModelFactory
 
 
@@ -48,6 +49,7 @@ class TaskSteered(Exception):
 def build_system_prompt(
     workspace: str,
     available_models: list[dict[str, Any]] | None = None,
+    available_skills: list[dict[str, Any]] | None = None,
 ) -> str:
     prompt = (
         "你是 MyAgent，一个在用户本地工作目录中执行任务的个人 Agent。\n"
@@ -76,6 +78,30 @@ def build_system_prompt(
             lines.append(f"- `{model_id}`（{display}{effort_part}）")
         if len(lines) > 1:
             prompt += "\n".join(lines)
+    if available_skills:
+        skill_lines = [
+            "\n\n可用 Skills（渐进式披露：仅当任务匹配下列 description 或用户通过 `/技能名` 指定时，"
+            "先调用 load_skill(name) 读取完整 SKILL.md 源文件，需要参考文件、模板或脚本时再调用 read_skill_resource(name, path)）："
+        ]
+        ordered_skills = sorted(
+            (item for item in available_skills if isinstance(item, dict)),
+            key=lambda item: (
+                str(item.get("name") or "").lower(),
+                str(item.get("name") or ""),
+            ),
+        )
+        for item in ordered_skills:
+            if item.get("enabled") is False or item.get("error"):
+                continue
+            skill_name = str(item.get("name") or "").strip()
+            skill_desc = " ".join(str(item.get("description") or "").split())
+            if not skill_name or not skill_desc:
+                continue
+            scope = str(item.get("scope") or "global").strip().lower()
+            scope_label = "项目" if scope == "project" else "全局"
+            skill_lines.append(f"- `{skill_name}`（{scope_label}）：{skill_desc}")
+        if len(skill_lines) > 1:
+            prompt += "\n".join(skill_lines)
     return prompt
 
 
@@ -92,6 +118,7 @@ class AgentRunner:
         attachment_store: "AttachmentStore | None" = None,
         subagent_manager: "SubAgentManager | None" = None,
         subagent_model_factory: "SubAgentModelFactory | None" = None,
+        skill_manager: "SkillManager | None" = None,
         available_models: list[dict[str, Any]] | None = None,
         context_window: int | None = None,
         context_window_source: str = "default",
@@ -108,6 +135,7 @@ class AgentRunner:
         self.attachment_store = attachment_store
         self.subagent_manager = subagent_manager
         self.subagent_model_factory = subagent_model_factory
+        self.skill_manager = skill_manager
         self._available_models = copy.deepcopy(available_models) if available_models else None
         self._context_window = (
             int(context_window)
@@ -396,7 +424,16 @@ class AgentRunner:
             and normalize_workspace_key(self.session.system_prompt_workspace) == current_ws_key
         ):
             return self.session.system_prompt
-        prompt = build_system_prompt(self.task.workspace, self._available_models)
+        available_skills = (
+            self.skill_manager.prompt_index(self.task.workspace)
+            if self.skill_manager is not None
+            else None
+        )
+        prompt = build_system_prompt(
+            self.task.workspace,
+            self._available_models,
+            available_skills=available_skills,
+        )
         self.session.system_prompt = prompt
         self.session.system_prompt_workspace = self.task.workspace
         self.session.save()
@@ -712,6 +749,7 @@ class AgentRunner:
             attachment_store=self.attachment_store,
             subagent_manager=self.subagent_manager,
             subagent_model_factory=self.subagent_model_factory,
+            skill_manager=self.skill_manager,
         )
 
     @staticmethod

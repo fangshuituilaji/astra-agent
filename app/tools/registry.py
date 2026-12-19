@@ -189,6 +189,7 @@ def build_default_registry() -> ToolRegistry:
         STOP_COMMAND_SPEC,
     )
     from app.tools.files import LIST_FILES_SPEC, READ_FILE_SPEC, WRITE_FILE_SPEC
+    from app.tools.skills import LOAD_SKILL_SPEC, READ_SKILL_RESOURCE_SPEC
     from app.tools.subagents import RUN_SUBAGENT_SPEC, SUBAGENT_STATUS_SPEC
 
     return ToolRegistry(
@@ -201,5 +202,7 @@ def build_default_registry() -> ToolRegistry:
             STOP_COMMAND_SPEC,
             RUN_SUBAGENT_SPEC,
             SUBAGENT_STATUS_SPEC,
+            LOAD_SKILL_SPEC,
+            READ_SKILL_RESOURCE_SPEC,
         ]
     )

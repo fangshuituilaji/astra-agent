@@ -143,6 +143,12 @@ class ModelSelectionRequest(BaseModel):
         return value.strip().lower()
 
 
+class SkillToggleRequest(BaseModel):
+    """启用或禁用指定技能的请求体。"""
+
+    enabled: bool
+
+
 class ToolCallRequest(BaseModel):
     """模型请求调用某个工具。"""
 
