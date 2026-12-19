@@ -1,6 +1,6 @@
 # MyAgent 技术文档
 
-> 当前基线版本：`v0.6.2` | **当前开发中版本：`v0.7.0`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）**
+> 当前基线版本：`v0.7.0`（对应 [产品设计文档](./product-design.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
 >
 > 写作约定：本文件是 MyAgent 的唯一详尽技术参考，完整记录系统架构、数据格式、协议约定、安全边界与构建机制。已落地实现的内容使用正常字重；后续版本新增或计划变更的技术设计使用**粗体**标注，并与版本控制文档中的对应版本条目相呼应；版本发布后转为正常字重。
 
@@ -80,7 +80,7 @@ FastAPI（app/main.py）
 ```text
 myagent/
 ├─ app/
-│  ├─ __init__.py             # 版本号 __version__（当前 0.6.2）
+│  ├─ __init__.py             # 版本号 __version__（当前 0.7.0）
 │  ├─ main.py                 # FastAPI 入口、防缓存静态服务、HTTP API（含附件、后台任务与只读子 Agent 观测）与 SSE
 │  ├─ config.py               # 环境变量、~/.myagent 路径分层、原子 config.json 读写与旧配置迁移
 │  ├─ context_usage.py        # 模型上下文窗口上限解析、本地轻量 Token 估算、usage 校准与分段快照构造
@@ -169,7 +169,7 @@ myagent/
 5. 本轮流结束后收尾 `ThinkingTracker.finish()`，检查停止信号。
 6. 若模型返回 `tool_calls`：若有中间文本则先展示；将含 `content`、`tool_calls`、`reasoning_content` 的 `assistant` 消息写入 `session.messages` 并落盘；逐个校验路径/参数并执行工具，推送 `tool.started` 与 `tool.finished`，把结构化 JSON 结果以 `role="tool"` 追加到 `session.messages` 并落盘，回到第 4 步继续循环。
 7. 若模型返回最终文本：将含 `content` 与 `reasoning_content` 的 `assistant` 消息写入 `session.messages`、记录展示项并落盘，推送 `model.message`；若异步标题任务仍在运行，最多优雅等待 2.5 秒使其落定并推送 `session.title_updated`（超时不阻塞，后台继续落盘）；最后发布 `task.completed` 结束任务。
-8. 任意阶段捕获到 `TaskStopped` / `CancelledError` / `ModelError` / 兜底异常时，安全取消未完成的思考摘要与标题任务、关闭残余运行中工具卡片、落盘提示信息并发布对应终态事件，确保服务进程永不崩溃。**（`v0.7.0`）同时在 `Session.close_running_tools`（覆盖 `TaskStopped` / `CancelledError` / `ModelError` / 兜底异常分支）中联动调用未闭合工具上下文修复逻辑，自动为 `session.messages` 中尚未产生对应 `role="tool"` 回应的 `assistant.tool_calls` 补齐结构化 JSON 错误消息并落盘，确保停止或异常后下一轮对话请求满足模型接口协议。**
+8. 任意阶段捕获到 `TaskStopped` / `CancelledError` / `ModelError` / 兜底异常时，安全取消未完成的思考摘要与标题任务、关闭残余运行中工具卡片、落盘提示信息并发布对应终态事件，确保服务进程永不崩溃。（`v0.7.0`）同时在 `Session.close_running_tools`（覆盖 `TaskStopped` / `CancelledError` / `ModelError` / 兜底异常分支）中联动调用未闭合工具上下文修复逻辑，自动为 `session.messages` 中尚未产生对应 `role="tool"` 回应的 `assistant.tool_calls` 补齐结构化 JSON 错误消息并落盘，确保停止或异常后下一轮对话请求满足模型接口协议。
 
 系统不设强制最大工具调用轮数，但用户在流式等待、摘要生成或子进程执行期间随时可通过停止按钮立即中断，也可直接发送新消息触发中途插话（`POST /api/tasks/{task_id}/steer`）。
 
@@ -248,7 +248,7 @@ myagent/
 可靠性机制：
 - 原子写入：先写入同目录临时文件 `.<id>.<pid>.<uuid>.tmp`，再通过 `os.replace` 原子覆盖目标文件，防止进程异常终止产生半写入坏文件。
 - 坏文件容错：遍历加载时跳过无法解析或字段非法的 JSON 文件并记录告警日志，不影响其他会话加载。
-- 崩溃残留清理：`sanitize_loaded_transcript` 在加载历史会话时将残留的 `tool.status == "running"` 和 `thinking.summary_status == "streaming"` 修正为 `stopped`，避免界面出现永久转圈卡片。**（`v0.7.0`）新增 `repair_unclosed_tool_calls` 与 `sanitize_loaded_messages`（`app/sessions.py`），在 `SessionStore._read_file` 与 `Session.from_dict` 加载历史会话时同步扫描全部携带 `tool_calls` 的 `assistant` 消息，在其紧邻的 `role="tool"` 连续响应块末尾为所有缺失 `tool_call_id` 按原调用顺序补齐结构化 JSON 错误消息（`{"ok": false, "data": {}, "error": {"code": "interrupted" / "stopped", "message": ...}, "duration_ms": 0}`），严格不修改已闭合的历史消息前缀。**
+- 崩溃残留清理：`sanitize_loaded_transcript` 在加载历史会话时将残留的 `tool.status == "running"` 和 `thinking.summary_status == "streaming"` 修正为 `stopped`，避免界面出现永久转圈卡片。（`v0.7.0`）新增 `repair_unclosed_tool_calls` 与 `sanitize_loaded_messages`（`app/sessions.py`），在 `SessionStore._read_file` 与 `Session.from_dict` 加载历史会话时同步扫描全部携带 `tool_calls` 的 `assistant` 消息，在其紧邻的 `role="tool"` 连续响应块末尾为所有缺失 `tool_call_id` 按原调用顺序补齐结构化 JSON 错误消息（`{"ok": false, "data": {}, "error": {"code": "interrupted" / "stopped", "message": ...}, "duration_ms": 0}`），严格不修改已闭合的历史消息前缀。
 - 草稿态不落盘：启动默认或点击“新建任务”均进入草稿会话（`has_content = False`），直到用户提交首条消息才首次落盘，避免产生大量空会话文件。
 
 ### 7.2 工作目录分组规则
@@ -333,7 +333,7 @@ pending → running → completed
 | `PATCH` | `/api/models/selection` | 按目标会话（支持 `session_id`，缺省作用于当前视图会话）热切换主对话模型、思考强度（`reasoning_effort`）与思考摘要模型（支持 `follow` / `custom`），写入目标会话 `model_selection` 并同步更新 `config.json`（含 `model_efforts`）作为新会话默认偏好；目标会话运行中返回 `409`，模型或 effort 不支持返回 `422` |
 | `POST` | `/api/attachments` | 上传图片（支持原始二进制 `image/*` 或 JSON Base64，上限 10 MB，魔数校验），返回附件元数据与预览 `url` |
 | `GET` | `/api/attachments/{attachment_id}` | 返回已持久化图片文件（带 `Cache-Control: private, max-age=3600`），供输入区/消息气泡/工具卡片预览与灯箱展示 |
-| `GET` | `/api/workspace/file` | 受工作目录沙界约束的只读图片预览接口：经 `resolve_path` 防越界（`403`）、检查 10 MB 上限（`413`）及 `detect_image_info` 位图魔数校验（仅允许 PNG/JPEG/WEBP/GIF/BMP，拒绝 `.env`/`.svg` 等返回 `415`），**（`v0.7.0`）改为直读校验后最新字节通过 `Response` 返回（不附带 `ETag`/`Last-Modified`，杜绝 304 复用与 Windows 文件句柄占用），响应头固定为 `Cache-Control: no-store, no-cache, must-revalidate`、`Pragma: no-cache`、`Expires: 0`、`X-Content-Type-Options: nosniff`，并兼容可选防缓存查询参数 `v`** |
+| `GET` | `/api/workspace/file` | 受工作目录沙界约束的只读图片预览接口：经 `resolve_path` 防越界（`403`）、检查 10 MB 上限（`413`）及 `detect_image_info` 位图魔数校验（仅允许 PNG/JPEG/WEBP/GIF/BMP，拒绝 `.env`/`.svg` 等返回 `415`），（`v0.7.0`）改为直读校验后最新字节通过 `Response` 返回（不附带 `ETag`/`Last-Modified`，杜绝 304 复用与 Windows 文件句柄占用），响应头固定为 `Cache-Control: no-store, no-cache, must-revalidate`、`Pragma: no-cache`、`Expires: 0`、`X-Content-Type-Options: nosniff`，并兼容可选防缓存查询参数 `v` |
 | `GET` | `/api/jobs` | 列出所有后台长时间命令状态、耗时、PID 与退出码 |
 | `GET` | `/api/jobs/{job_id}/log` | 获取指定后台任务的最新日志尾部或按 `offset` 增量读取 |
 | `POST` | `/api/jobs/{job_id}/stop` | 从工作台一键终止指定后台任务及其子进程树 |
@@ -383,13 +383,13 @@ pending → running → completed
 - 极简顶栏与原地实时重命名：右上角完全留空；左上角仅展示当前会话标题（`#crumbTitle`）与编辑按钮（`#editCrumbTitle`），无论侧栏展开或收起，点击编辑按钮或双击标题均可直接在顶栏原地展开下划线生长输入框（`#crumbTitleInput`），提交后通过 `PATCH /api/sessions/{session_id}` 持久化并双向实时同步至侧栏。
 - 对话区、无框流程行与悬浮胶囊输入：空状态（`.hero-mode`）采用柔和浅天蓝径向弥散光晕并居中展示欢迎语、快捷提示词与无硬边框悬浮胶囊输入区；进入对话后平滑切换为宽屏纯净阅读流，工具调用与 `THINKING` 思考行去除外框、耗时文本与步骤间竖向连线，以 `26px` 左侧轨道（中心 `13px`）与 `40px` 内容左边缘建立双基准像素对齐。工具行在 `.step-dot` 中以琥珀旋转开环弧线（`.step-spin`）表现运行态、以闭合纯色净环（`.step-ring`，绿=成功、红=失败、灰=已停止）表现终态，右侧承载 `15px` 大写轻徽章（`.tool-badge`）、参数摘要与 SVG 展开箭头；`THINKING` 行不渲染状态点，由星标直落左侧轨道，右侧以包含 `#brain` 大脑图标的 `15px` 柔紫轻徽章（`.thinking-badge`）与摘要文本承接，展开态支持自由划词复制；AI 回复、用户消息气泡与输入框统一采用 `16px` 排版字号。输入胶囊集中承载图片上传/粘贴/拖拽、工作目录胶囊（`#workspaceChip` 仅显示末级文件夹名，支持最近目录与桌面原生选择框）、统一模型弹层（`#modelPicker`，集中切换主对话模型、分段式思考强度、思考摘要模型与刷新列表）以及发送按钮左侧的极简上下文环形微表（`#ctxRingTrigger` 展示 `20×20` 进度圈、流式波纹与安全/琥珀/红色状态阶，实时累加草稿与待发图片预估 Token，点击弹出 `#ctxRingPopover` 四分段明细与缓存命中面板并在 `>=85%` 提供「新开会话」快捷按钮）。
 - 「对话 / 任务」分段切换：输入区下方居中提供带平滑指示滑块的 `[ 对话 | 任务 ]` 分段切换胶囊，切换至 `#tasksView` 展示当前任务运行状态、工具调用计数、实时耗时、**运行中会话**总览卡片（`#runningSessionsList`，集中列出所有并发运行会话并提供「切回查看」与「停止」操作，存在后台运行会话时每 1.8s 自动轮询 `/api/sessions` 同步）、近 5 分钟内活跃/结束的子 Agent 任务卡片（带环形闲置倒计时与超时折叠清理）及后台长耗时任务列表（支持实时日志弹窗与一键停止）。
-- **（`v0.7.0`）会话任务结束多通道提醒：覆盖当前激活会话（通过 SSE `task.completed` / `task.failed` 即时触发）与后台并发会话（通过 `/api/sessions` 轮询比对上一轮运行中会话的任务状态变化检测终态），并以 `notifiedTaskIds` 按 `task_id` 严格去重；用户手动停止（`stopped`）默认不弹窗不响铃打扰。完成或失败时：① 弹出页内 Toast 提示（展示会话标题与结果摘要，后台会话 Toast 支持一键点击切回对应会话）；② 通过 Web Audio API 合成轻柔双音提示（完成/失败区分音色，零外部音频依赖并静默容错）；③ 当窗口失焦、最小化或处于后台标签页时，桌面端调用 `window.pywebview.api.notify_task_finished(title, body, status)` 触发 Windows 系统通知与任务栏闪烁，浏览器端在用户交互后按需申请 `Notification` 权限弹出系统通知（点击聚焦窗口并跳转目标会话）并闪烁更新 `document.title`（窗口重新聚焦时自动恢复为 `MyAgent`）。**
+- （`v0.7.0`）会话任务结束多通道提醒：覆盖当前激活会话（通过 SSE `task.completed` / `task.failed` 即时触发）与后台并发会话（通过 `/api/sessions` 轮询比对上一轮运行中会话的任务状态变化检测终态），并以 `notifiedTaskIds` 按 `task_id` 严格去重；用户手动停止（`stopped`）默认不弹窗不响铃打扰。完成或失败时：① 弹出页内 Toast 提示（展示会话标题与结果摘要，后台会话 Toast 支持一键点击切回对应会话）；② 通过 Web Audio API 合成轻柔双音提示（完成/失败区分音色，零外部音频依赖并静默容错）；③ 当窗口失焦、最小化或处于后台标签页时，桌面端调用 `window.pywebview.api.notify_task_finished(title, body, status)` 触发 Windows 系统通知与任务栏闪烁，浏览器端在用户交互后按需申请 `Notification` 权限弹出系统通知（点击聚焦窗口并跳转目标会话）并闪烁更新 `document.title`（窗口重新聚焦时自动恢复为 `MyAgent`）。
 
 ### 10.2 离线安全 Markdown 与数学公式渲染器（`static/markdown.js`）
 
 采用无占位符注入风险的逐行块级解析器 + 递归下降行内扫描器，并结合本地内置的 KaTeX 0.19.1（`static/vendor/katex/`）实现离线 LaTeX 数学公式渲染（同时支持浏览器 `window.MyAgentMarkdown` 与 Node.js `module.exports` 导出以便单元测试直接执行）：
 - 块级语法：ATX 标题（`h1`–`h6`）、段落（段内换行保留 `<br>`，并自动合并折行图片语法 `![alt]\n(path)`）、围栏代码块（```` ``` ```` / `~~~`，含语言标识白名单校验）、块级数学公式（单行/多行 `\[...\]`、`$$...$$` 及常见 `\begin{env}...\end{env}` 数学环境，支持嵌套在引用块与列表项中，以 `.md-math-block` 容器提供超宽横向滚动）、水平分割线、递归引用块（`>` 内支持列表/代码/公式/嵌套引用）、多级嵌套有序与无序列表（支持空格与 Tab 缩进及 `<ol start>`）、GFM 表格（支持对齐列、跳过行内代码与数学公式内 `|`/`\|`、转义 `\|`、列数补齐截断与 `.md-table-wrap` 横向滚动）。
-- 行内语法：多反引号行内代码（保留字面反斜杠如 Windows 路径且不触发公式渲染）、行内数学公式（`\(...\)`、`$...$` 以及嵌入行内的 `\[...\]`/`$$...$$`，在反斜杠转义与强调解析前优先识别，`$...$` 遵循非空白边界与后置非数字规则，避免误伤 `$100`、`$5-$10` 等货币文本）、反斜杠标点转义（含 `\$`）、图片 `![alt](src)`（经 `sanitizeImageUrl(raw, options)` 放行 `/api/attachments/...`、`/api/workspace/file?...`、`https://`/`http://` 及工作目录 PNG/JPEG/WEBP/GIF/BMP 路径并映射为 `/api/workspace/file`，**（`v0.7.0`）支持可选 `options.cacheBust` 为 `/api/workspace/file` 自动附加 `v=<token>` 防缓存参数（未传时保持原 URL 不变）；前端 `static/app.js` 在流式渲染期间为每条助手消息分配稳定的 `data-img-bust` 令牌以避免流式闪烁并绕过 Blink `MemoryCache`，后端通过 `snapshot_markdown_workspace_images`（`app/attachments.py`）在每条助手消息落盘与推送 `model.message` 时将引用的工作区图片保存为不可变 `AttachmentStore` 附件快照（持久化在 `transcript` 的 `image_snapshots` 中，绝不修改 `session.messages` 前缀缓存），前端定稿及历史恢复时按 `resolveImageUrl` 优先渲染该消息专属不可变快照，确保旧轮次图文与灯箱不被后续同名覆盖改写、新轮次立即呈现最新磁盘图片**，前端按原图比例内嵌渲染并支持灯箱放大）、粗斜体/粗体/斜体/删除线（`_` 与 `__` 严格词边界保护，避免误伤 `draw_framework.py` 等标识符；单 `~` 不误伤 `~$` 文件名；强调与链接扫描自动跳过公式区间）、安全外链 `[label](url)` 与自动链接 `<https://...>`。
+- 行内语法：多反引号行内代码（保留字面反斜杠如 Windows 路径且不触发公式渲染）、行内数学公式（`\(...\)`、`$...$` 以及嵌入行内的 `\[...\]`/`$$...$$`，在反斜杠转义与强调解析前优先识别，`$...$` 遵循非空白边界与后置非数字规则，避免误伤 `$100`、`$5-$10` 等货币文本）、反斜杠标点转义（含 `\$`）、图片 `![alt](src)`（经 `sanitizeImageUrl(raw, options)` 放行 `/api/attachments/...`、`/api/workspace/file?...`、`https://`/`http://` 及工作目录 PNG/JPEG/WEBP/GIF/BMP 路径并映射为 `/api/workspace/file`，（`v0.7.0`）支持可选 `options.cacheBust` 为 `/api/workspace/file` 自动附加 `v=<token>` 防缓存参数（未传时保持原 URL 不变）；前端 `static/app.js` 在流式渲染期间为每条助手消息分配稳定的 `data-img-bust` 令牌以避免流式闪烁并绕过 Blink `MemoryCache`，后端通过 `snapshot_markdown_workspace_images`（`app/attachments.py`）在每条助手消息落盘与推送 `model.message` 时将引用的工作区图片保存为不可变 `AttachmentStore` 附件快照（持久化在 `transcript` 的 `image_snapshots` 中，绝不修改 `session.messages` 前缀缓存），前端定稿及历史恢复时按 `resolveImageUrl` 优先渲染该消息专属不可变快照，确保旧轮次图文与灯箱不被后续同名覆盖改写、新轮次立即呈现最新磁盘图片，前端按原图比例内嵌渲染并支持灯箱放大）、粗斜体/粗体/斜体/删除线（`_` 与 `__` 严格词边界保护，避免误伤 `draw_framework.py` 等标识符；单 `~` 不误伤 `~$` 文件名；强调与链接扫描自动跳过公式区间）、安全外链 `[label](url)` 与自动链接 `<https://...>`。
 - XSS 安全防御与容错：所有原始 HTML 标签在 `<` 处全部转义为实体；KaTeX 强制配置 `trust: false`、`strict: false`、`maxSize: 100`、`maxExpand: 1000`、`throwOnError: true`，禁止公式内 `\href{javascript:...}` 等不安全指令，流式未闭合公式不吞噬后续块级结构，非法公式语法安全降级为 `.md-math-fallback` 转义文本；URL 与图片地址经控制字符/引号剥离与白名单校验，拦截 `javascript:`、`vbscript:`、`data:`、`blob:` 与 `.svg` 等高危路径并降级为转义纯文本，不生成 `<a>` 或 `<img>` 标签；安全链接强制附加 `target="_blank" rel="noopener noreferrer"`；块级与行内解析均设最大递归深度 16 防止恶意嵌套栈溢出。
 - 仅 `addAssistantMessage` 与流式渲染共用入口 `renderAssistantMarkdown` 调用 Markdown 渲染，渲染器缺失时自动回退 `textContent`；用户消息、思考行与工具输出全部使用 `textContent` 纯文本展示。
 
@@ -452,7 +452,7 @@ pending → running → completed
 - 网络监听：默认绑定 `127.0.0.1`，不直接暴露到局域网或公网。
 - 文件边界：所有文件操作解析真实路径后强校验位于工作目录内，阻止 `..`、绝对路径、目录联接与符号链接逃逸。
 - 命令边界：固定在工作目录非交互执行，强制超时与输出截断。
-- 密钥安全：API Key 不进入前端、HTTP 响应、日志或安装包载荷；**（`v0.7.0`）绿色版构建目录（`dist/MyAgent/`）同样只包含 `.env.example` 模板并自动清除任何残留 `.env`，杜绝直接分享绿色版时泄露构建机密钥；**日志仅记录任务 ID、工具名、耗时、思考长度与摘要状态，不输出密钥、完整文件内容或思考原文。
+- 密钥安全：API Key 不进入前端、HTTP 响应、日志或安装包载荷；（`v0.7.0`）绿色版构建目录（`dist/MyAgent/`）同样只包含 `.env.example` 模板并自动清除任何残留 `.env`，杜绝直接分享绿色版时泄露构建机密钥；日志仅记录任务 ID、工具名、耗时、思考长度与摘要状态，不输出密钥、完整文件内容或思考原文。
 - 异常降级：模型错误、流中断、摘要超时、标题生成失败与工具错误均有可读中文提示且隔离在单次任务内，不导致服务或窗口崩溃退出。
 
 ## 13. 桌面启动器与 Windows 单文件安装包
@@ -463,11 +463,11 @@ pending → running → completed
 - 窗口标题 `MyAgent`，默认尺寸取主屏可用区域约 80%（最小 1024×640），背景色 `#f5f6f8`，带 `assets/icon.ico` 图标。
 - 在导入 `app.main` 前先配置落盘日志写入 `%USERPROFILE%\.myagent\logs\myagent.log`，Uvicorn 传 `log_config=None` 复用根日志器，避免 `console=False` 下 `stderr` 报错。
 - `pick_port` 优先尝试 `MYAGENT_PORT`，占用时自动分配空闲端口；后台线程运行 `uvicorn.Server` 并轮询 `GET /api/state` 返回 200 后才打开窗口；关闭窗口后 `Server.should_exit = True` 并等待后台线程退出。
-- 通过 `DesktopBridge`（`js_api`）向前端暴露 `get_workspace_state()` 与 `choose_workspace()`，后者调用 `window.create_file_dialog(webview.FOLDER_DIALOG, ...)` 弹出原生文件夹选择框；首次启动（无已保存 `config.json`）自动弹出一次，选择结果持久化至 `%USERPROFILE%\.myagent\config.json`。**（`v0.7.0`）同时新增 `notify_task_finished(title, body, status)` 方法：当桌面窗口处于非激活或最小化状态时，在后台线程通过零依赖 Windows `ctypes` 调用 `Shell_NotifyIconW`（`NIF_INFO` 气球/系统通知）与 `FlashWindowEx`（任务栏闪烁提醒，窗口激活自动停止），全程静默容错不阻塞主线程与窗口关闭。**
+- 通过 `DesktopBridge`（`js_api`）向前端暴露 `get_workspace_state()` 与 `choose_workspace()`，后者调用 `window.create_file_dialog(webview.FOLDER_DIALOG, ...)` 弹出原生文件夹选择框；首次启动（无已保存 `config.json`）自动弹出一次，选择结果持久化至 `%USERPROFILE%\.myagent\config.json`。（`v0.7.0`）同时新增 `notify_task_finished(title, body, status)` 方法：当桌面窗口处于非激活或最小化状态时，在后台线程通过零依赖 Windows `ctypes` 调用 `Shell_NotifyIconW`（`NIF_INFO` 气球/系统通知）与 `FlashWindowEx`（任务栏闪烁提醒，窗口激活自动停止），全程静默容错不阻塞主线程与窗口关闭。
 
 ### 13.2 绿色版与单文件图形安装包构建
 
-- 绿色目录版（`MyAgent.spec` + `tools/build_desktop.py`）：PyInstaller `onedir`、`console=False`，显式收集 `webview`、`pythonnet`、`clr_loader` 资源并排除未使用的 Qt/GTK/tkinter，产出 `dist/MyAgent/MyAgent.exe`。**（`v0.7.0`）`tools/build_desktop.py` 将 `ENV_FILES` 收敛为仅 `(".env.example",)` 并通过 `sync_dist_env_files` 清理任何已存在的 `dist/MyAgent/.env`，保证绿色版目录零真实密钥。**
+- 绿色目录版（`MyAgent.spec` + `tools/build_desktop.py`）：PyInstaller `onedir`、`console=False`，显式收集 `webview`、`pythonnet`、`clr_loader` 资源并排除未使用的 Qt/GTK/tkinter，产出 `dist/MyAgent/MyAgent.exe`。（`v0.7.0`）`tools/build_desktop.py` 将 `ENV_FILES` 收敛为仅 `(".env.example",)` 并通过 `sync_dist_env_files` 清理任何已存在的 `dist/MyAgent/.env`，保证绿色版目录零真实密钥。
 - 单文件图形安装包（`MyAgent-Setup.spec` + `tools/build_installer.py` + `tools/installer_app.py`）：
   1. 先构建绿色版 `dist/MyAgent/MyAgent.exe`，再由 `create_payload_zip` 压缩为 `build/installer_payload/MyAgent-payload.zip`，压缩时显式排除根目录 `.env`（仅保留 `.env.example`），彻底杜绝密钥泄露。
   2. PyInstaller `onefile`、`console=False` 打包 `tools/installer_app.py` 并内嵌 `MyAgent-payload.zip` 与 `icon.ico`，产出单文件 `dist/MyAgent-Setup.exe`。
