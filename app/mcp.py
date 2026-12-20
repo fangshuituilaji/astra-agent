@@ -38,6 +38,7 @@ logger = logging.getLogger("astra.mcp")
 MCP_PROTOCOL_VERSION = "2025-03-26"
 DEFAULT_MCP_TIMEOUT_SECONDS = 60.0
 DEFAULT_MCP_PROBE_INTERVAL_SECONDS = 20.0
+MAX_STDIO_LINE_BYTES = 32 * 1024 * 1024
 NORMAL_RECONNECT_BACKOFF_SECONDS = (2.0, 5.0, 10.0, 30.0)
 MASKED_SECRET = "••••••••"
 
@@ -652,7 +653,17 @@ class StdioMcpTransport(_BaseMcpTransport):
                 while True:
                     nl_idx = buffer.find(b"\n")
                     if nl_idx < 0:
+                        if len(buffer) > MAX_STDIO_LINE_BYTES:
+                            raise McpTransportError(
+                                "mcp_frame_too_large",
+                                "MCP stdio 单行输出超过 32 MB 安全上限，已断开该服务。",
+                            )
                         break
+                    if nl_idx > MAX_STDIO_LINE_BYTES:
+                        raise McpTransportError(
+                            "mcp_frame_too_large",
+                            "MCP stdio 单行输出超过 32 MB 安全上限，已断开该服务。",
+                        )
                     raw_line = bytes(buffer[:nl_idx])
                     del buffer[: nl_idx + 1]
                     self._handle_stdout_line(raw_line)
@@ -660,6 +671,8 @@ class StdioMcpTransport(_BaseMcpTransport):
                 self._handle_stdout_line(bytes(buffer))
         except asyncio.CancelledError:
             raise
+        except McpTransportError as exc:
+            self._fail_all_pending(exc)
         except Exception as exc:  # noqa: BLE001
             self._fail_all_pending(
                 McpTransportError(
@@ -760,9 +773,11 @@ class StdioMcpTransport(_BaseMcpTransport):
             payload["params"] = params
 
         try:
-            await self._write_json(payload)
-            return await asyncio.wait_for(fut, timeout=timeout)
-        except asyncio.TimeoutError as exc:
+            # 写入（含背压 drain）与等待响应共用同一个总超时，避免服务端不读 stdin 时永久挂起。
+            async with asyncio.timeout(timeout):
+                await self._write_json(payload)
+                return await fut
+        except TimeoutError as exc:
             self._pending.pop(key, None)
             await self.send_cancelled(req_id, "timeout")
             raise McpTimeoutError(
@@ -2158,6 +2173,40 @@ class McpManager:
             secrets=self._collect_all_secrets(),
         )
 
+    async def _list_server_resources(
+        self, supervisor: McpServerSupervisor
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """按 nextCursor 完整拉取单个 Server 的资源；检测重复游标与页数上限。"""
+        collected: list[dict[str, Any]] = []
+        cursor: str | None = None
+        seen_cursors: set[str] = set()
+        truncated = False
+        for page in range(50):
+            params = {"cursor": cursor} if cursor else {}
+            res = await supervisor.request_active("resources/list", params)
+            batch = res.get("resources") if isinstance(res.get("resources"), list) else []
+            for item in batch:
+                if isinstance(item, dict):
+                    collected.append(copy.deepcopy(item))
+            next_cursor = res.get("nextCursor")
+            if not next_cursor:
+                break
+            next_cursor_str = str(next_cursor)
+            if next_cursor_str in seen_cursors:
+                truncated = True
+                logger.warning(
+                    "MCP resources/list 返回重复游标 server=%s cursor=%s",
+                    supervisor.server_id,
+                    next_cursor_str,
+                )
+                break
+            if page >= 49:
+                truncated = True
+                break
+            seen_cursors.add(next_cursor_str)
+            cursor = next_cursor_str
+        return collected, truncated
+
     async def list_resources(
         self,
         *,
@@ -2169,28 +2218,32 @@ class McpManager:
                 raise ToolError(
                     "mcp_server_not_found", f"MCP Server 不存在：{server_id}"
                 )
-            res = await sup.request_active("resources/list", {})
-            items = res.get("resources") if isinstance(res.get("resources"), list) else []
-            return {
+            items, truncated = await self._list_server_resources(sup)
+            payload: dict[str, Any] = {
                 "server_id": server_id,
                 "resources": [
-                    {**item, "server_id": server_id}
-                    for item in items
-                    if isinstance(item, dict)
+                    {**item, "server_id": server_id} for item in items
                 ],
             }
+            if truncated:
+                payload["truncated"] = True
+            return payload
 
         combined: list[dict[str, Any]] = []
+        truncated_any = False
         for sid in sorted(self._supervisors):
             sup = self._supervisors[sid]
             if not (sup.enabled and sup.supports_resources):
                 continue
-            res = await sup.request_active("resources/list", {})
-            items = res.get("resources") if isinstance(res.get("resources"), list) else []
+            items, truncated = await self._list_server_resources(sup)
+            if truncated:
+                truncated_any = True
             for item in items:
-                if isinstance(item, dict):
-                    combined.append({**item, "server_id": sid})
-        return {"resources": combined}
+                combined.append({**item, "server_id": sid})
+        result: dict[str, Any] = {"resources": combined}
+        if truncated_any:
+            result["truncated"] = True
+        return result
 
     async def read_resource(
         self,

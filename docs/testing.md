@@ -16,7 +16,7 @@
 - 全量单测：`<平台 Python> -m unittest discover -s tests -q`
 - 假模型端到端服务：终端 1 运行 `<平台 Python> tests/support/fake_openai_server.py 8765`，终端 2 设置隔离 `ASTRA_HOME` 及 `DEEPSEEK_BASE_URL=http://127.0.0.1:8765/v1` 启动 `<平台 Python> -m app.main`。
 
-## 2. 聚焦测试域映射（共 **20** 个模块）
+## 2. 聚焦测试域映射（共 **24** 个模块）
 
 | 功能域 | 对应代码 | 聚焦测试模块 | 守住的核心底线 |
 |---|---|---|---|
@@ -28,8 +28,11 @@
 | HTTP API、SSE 与配置 | `app/main.py`、`app/schemas.py`、`app/config.py` | `tests.test_api`、`tests.test_config` | 密钥零泄露、工作区图片强防缓存与按消息快照、SSE 续传、环境变量优先级与 `ASTRA_HOME` 隔离（兼容 `MYAGENT_HOME`） |
 | 离线 Markdown 与 KaTeX | `static/markdown.js`、`static/vendor/katex/` | `tests.test_markdown` | Node 实跑安全渲染、防 XSS、`trust: false`、货币/代码/未闭合公式防误伤 |
 | 对话界面与滚底交互 | `static/index.html`、`static/styles.css`、`static/app.js` | `tests.test_scroll_bottom` | 悬浮「一键回到底部」挂载与层级、`180px` 阈值、瞬间置底恢复跟底、多源同步与空态/切视图隐藏 |
+| **长会话渐进渲染** | **`static/app.js`、`static/styles.css`** | **`tests.test_history_windowing`** | **首屏最近 30 条、上翻 `120px` 阈值与每批 20 条、锚点视口保持、全部历史终态、短会话、自动跟底、运行中实时追加、完整工具计数与快速切换隔离** |
+| **设置、图标与任务返回交互** | **`static/index.html`、`static/styles.css`、`static/app.js`** | **`tests.test_ui_polish`** | **设置命名一致、精细 SVG 与点击区域、品牌中心线及字号层级、任务返回按钮显隐与状态保留** |
 | 会话持久化、标题与并发 | `app/sessions.py`、`app/tasks.py` | `tests.test_sessions`、`tests.test_concurrent_sessions` | 原子写入、坏文件跳过、**Windows/POSIX 路径语义分组**、手动标题锁、16 并发上限与模型/草稿/停止/删除隔离 |
-| **桌面壳与双平台安装包** | **`app/desktop.py`、`tools/build_desktop.py`、`tools/build_installer.py`、`tools/installer_app.py`、`Astra*.spec`** | **`tests.test_desktop`、`tests.test_installer`、`tests.test_macos_packaging`** | **Windows/macOS 后端与通知、静态 SHA256、零敏感内容、MyAgent→Astra 数据/安装迁移、最小所有权卸载与危险路径拒绝** |
+| 核心可靠性与前端流畅度 | `app/agent.py`、`app/tasks.py`、`app/sessions.py`、`app/background_jobs.py`、`app/mcp.py`、`app/subagents.py`、`static/app.js`、`static/markdown.js` | `tests.test_reliability_regressions` | Agent 停止/失败后的协议交替与部分回复保留、手动压缩占用互斥、后台监控异常清理进程树、MCP 写入总超时/单行上限/资源分页、子 Agent 初始化失败释放槽位、前端思考增量 rAF 合批、会话与日志竞态隔离及未闭合 Markdown 线性处理 |
+| **桌面壳与双平台安装包** | **`app/desktop.py`、`tools/build_desktop.py`、`tools/build_installer.py`、`tools/installer_app.py`、`Astra*.spec`** | **`tests.test_desktop`、`tests.test_installer`、`tests.test_macos_packaging`** | **Windows/macOS 后端与通知、静态 SHA256、零敏感内容、MyAgent→Astra 数据/安装迁移、最小所有权卸载与危险路径拒绝、macOS DMG Applications 拖拽入口** |
 
 ## 3. 通用交付红线
 

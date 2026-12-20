@@ -9,6 +9,12 @@ from PyInstaller.utils.hooks import collect_all
 
 project_root = SPECPATH  # noqa: F821 - PyInstaller 注入
 target_arch = "arm64" if sys.platform == "darwin" else None
+with open(os.path.join(project_root, "app", "__init__.py"), encoding="utf-8") as _init_file:
+    _version_line = next(
+        (line.strip() for line in _init_file if line.strip().startswith("__version__")),
+        "__version__ = '0.0.0'",
+    )
+astra_version = _version_line.split("=", 1)[1].strip().strip("'\"")
 
 datas = [(os.path.join(project_root, "static"), "static")]
 if os.path.isfile(os.path.join(project_root, ".env.example")):
@@ -70,4 +76,5 @@ app = BUNDLE(
     name="Astra.app",
     icon=os.path.join(project_root, "assets", "icon.icns"),
     bundle_identifier="com.astra.desktop",
+    version=astra_version,
 )

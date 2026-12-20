@@ -419,6 +419,17 @@
 
     let out = "";
     let i = 0;
+    // 同一次行内扫描中，若某类闭合标记直到文本末尾都不存在，后续同标记无需重复全量回扫。
+    const missingDelimiters = new Set();
+    const findClose = (start, delim, requireBoundary = false) => {
+      const key = `${delim}:${requireBoundary ? 1 : 0}`;
+      if (missingDelimiters.has(key)) return -1;
+      const close = findClosingDelimiter(text, start, delim, requireBoundary);
+      if (close === -1) missingDelimiters.add(key);
+      return close;
+    };
+    const missingBacktickRuns = new Set();
+    const lastClosingBracket = text.lastIndexOf("]");
     while (i < text.length) {
       const ch = text[i];
 
@@ -426,7 +437,10 @@
       if (ch === "`") {
         let run = 0;
         while (i + run < text.length && text[i + run] === "`") run += 1;
-        const close = findClosingBackticks(text, i + run, run);
+        const close = missingBacktickRuns.has(run)
+          ? -1
+          : findClosingBackticks(text, i + run, run);
+        if (close === -1) missingBacktickRuns.add(run);
         if (close !== -1) {
           let code = text.slice(i + run, close);
           if (
@@ -464,7 +478,7 @@
       }
 
       // 4. 图片 ![alt](src)
-      if (ch === "!" && text[i + 1] === "[") {
+      if (ch === "!" && text[i + 1] === "[" && i + 1 < lastClosingBracket) {
         const img = parseLinkAt(text, i + 1);
         if (img) {
           const safeImgUrl = sanitizeImageUrl(img.rawUrl, options);
@@ -484,7 +498,7 @@
       }
 
       // 5. 链接 [label](url)
-      if (ch === "[") {
+      if (ch === "[" && i < lastClosingBracket) {
         const link = parseLinkAt(text, i);
         if (link) {
           const safeUrl = sanitizeUrl(link.rawUrl);
@@ -522,7 +536,7 @@
 
       // 6. 删除线 ~~text~~
       if (ch === "~" && text[i + 1] === "~" && text[i + 2] && !/\s/.test(text[i + 2])) {
-        const close = findClosingDelimiter(text, i + 2, "~~", false);
+        const close = findClose(i + 2, "~~", false);
         if (close !== -1) {
           out += `<del>${renderInline(text.slice(i + 2, close), depth + 1, options)}</del>`;
           i = close + 2;
@@ -537,7 +551,7 @@
         text[i + 3] &&
         !/\s/.test(text[i + 3])
       ) {
-        const close = findClosingDelimiter(text, i + 3, "***", false);
+        const close = findClose(i + 3, "***", false);
         if (close !== -1) {
           out += `<strong><em>${renderInline(text.slice(i + 3, close), depth + 1, options)}</em></strong>`;
           i = close + 3;
@@ -553,7 +567,7 @@
         const delim = ch + ch;
         const requireBoundary = ch === "_";
         if (text[i + 2] && !/\s/.test(text[i + 2])) {
-          const close = findClosingDelimiter(text, i + 2, delim, requireBoundary);
+          const close = findClose(i + 2, delim, requireBoundary);
           if (close !== -1) {
             out += `<strong>${renderInline(text.slice(i + 2, close), depth + 1, options)}</strong>`;
             i = close + 2;
@@ -569,7 +583,7 @@
       ) {
         const requireBoundary = ch === "_";
         if (text[i + 1] && !/\s/.test(text[i + 1])) {
-          const close = findClosingDelimiter(text, i + 1, ch, requireBoundary);
+          const close = findClose(i + 1, ch, requireBoundary);
           if (close !== -1) {
             out += `<em>${renderInline(text.slice(i + 1, close), depth + 1, options)}</em>`;
             i = close + 1;

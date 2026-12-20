@@ -327,7 +327,48 @@ class SessionStore:
         )
         return records
 
-    def _read_file(self, path: Path) -> dict[str, Any] | None:
+    def list_summaries(self) -> list[dict[str, Any]]:
+        """启动时仅提取侧栏摘要，跳过整段消息修复与深拷贝以降低启动峰值耗时。"""
+        if not self.sessions_dir.is_dir():
+            return []
+        summaries: list[dict[str, Any]] = []
+        for path in self.sessions_dir.glob("*.json"):
+            if path.name.startswith("."):
+                continue
+            record = self._read_file(path, sanitize=False)
+            if record is None:
+                continue
+            transcript = record.get("transcript")
+            transcript_len = len(transcript) if isinstance(transcript, list) else 0
+            tool_count = record.get("tool_count")
+            if not isinstance(tool_count, int) or tool_count < 0:
+                tool_count = sum(
+                    1
+                    for item in (transcript if isinstance(transcript, list) else [])
+                    if isinstance(item, dict) and item.get("kind") == "tool"
+                )
+            summaries.append(
+                {
+                    "id": str(record.get("id") or ""),
+                    "title": str(record.get("title") or "").strip() or "新会话",
+                    "title_source": str(record.get("title_source") or "fallback"),
+                    "workspace": str(record.get("workspace") or ""),
+                    "created_at": str(record.get("created_at") or ""),
+                    "updated_at": str(record.get("updated_at") or ""),
+                    "tool_count": tool_count,
+                    "message_count": transcript_len,
+                }
+            )
+        summaries.sort(
+            key=lambda item: (
+                str(item.get("updated_at") or ""),
+                str(item.get("created_at") or ""),
+            ),
+            reverse=True,
+        )
+        return summaries
+
+    def _read_file(self, path: Path, *, sanitize: bool = True) -> dict[str, Any] | None:
         raw: str | None = None
         for attempt in range(6):
             try:
@@ -351,6 +392,8 @@ class SessionStore:
         session_id = data.get("id")
         if not isinstance(session_id, str) or not is_valid_session_id(session_id):
             return None
+        if not sanitize:
+            return data
         if not isinstance(data.get("messages"), list):
             data["messages"] = []
         else:

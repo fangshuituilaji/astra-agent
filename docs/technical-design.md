@@ -1,6 +1,6 @@
 # Astra 技术文档
 
-> 当前基线版本：`v0.10.0`（已发布），对应 [产品总览](./product-overview.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)
+> 当前基线版本：`v0.10.1`（已发布），对应 [产品总览](./product-overview.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)
 >
 > 写作约定：本文件仅保留全局架构与跨模块契约（技术栈、目录树、API/SSE 总表、数据格式、环境变量、安全边界与构建命令）；各单功能的实现逻辑（对应代码锚点、自然语言流程图与论文式伪代码）统一维护在 [需求卡片/已实现需求/_索引.md](./需求卡片/已实现需求/_索引.md)，不再在此处重复展开。已有内容使用正常字重；当前版本新增的全局架构/契约使用粗体标注，发布后转为正常字重。
 
@@ -16,7 +16,7 @@
 | 排版与公式 | `static/markdown.js` + 内置 KaTeX 0.19.1 | 离线防 XSS Markdown 与 LaTeX 数学公式渲染 |
 | 实时通信 | Server-Sent Events（SSE） | 推送任务状态、原始 Thinking、流式正文、工具与子 Agent 进展 |
 | 存储 | 本地 JSON（`~/.astra/`，兼容旧 `~/.myagent/` 迁移）+ 进程内存 | 原子持久化会话、配置、附件元数据与后台任务日志 |
-| 桌面壳与打包 | `pywebview`（Windows WebView2 / macOS WKWebView）+ PyInstaller + `tkinter` + `hdiutil` | Windows `Astra.exe` / `Astra-Setup.exe`；macOS arm64 `Astra.app` / DMG |
+| 桌面壳与打包 | `pywebview`（Windows WebView2 / macOS WKWebView）+ PyInstaller + `tkinter` + `hdiutil` | Windows `Astra.exe` / `Astra-Setup.exe`；macOS arm64 `Astra.app` / DMG（临时 staging 内复制 `Astra.app` 并创建指向 `/Applications` 的符号链接，支持 Finder 拖拽安装） |
 | 协议扩展 | 原生 JSON-RPC 2.0（`asyncio` + `httpx`）+ `PyYAML` | 标准 MCP 客户端（`stdio` / `Streamable HTTP` / `Legacy SSE`）与 `SKILL.md` Frontmatter 解析 |
 
 零数据库服务、零前端构建链、零外网 CDN 依赖。
@@ -49,7 +49,7 @@ FastAPI（app/main.py）
 ```text
 astra/
 ├─ app/
-│  ├─ __init__.py             # 版本号 __version__（当前 0.10.0）
+│  ├─ __init__.py             # 版本号 __version__（当前 0.10.1）
 │  ├─ main.py                 # FastAPI 入口、防缓存静态服务、REST API 与 SSE
 │  ├─ config.py               # 环境变量、~/.astra 路径分层（含全局 Skills 与 mcp.json 路径）、config.json（含上下文压缩设置）与旧配置迁移
 │  ├─ context_usage.py        # 上下文窗口解析、Token 估算与校准快照（含系统基础占用估算）
@@ -80,7 +80,7 @@ astra/
 │  ├─ version-control.md      # 版本控制文档
 │  ├─ testing.md              # 测试规范与聚焦模块映射
 │  └─ 需求卡片/                # _模板.md / 已实现需求/（含 _索引.md 与 6 分类） / 待实现需求/
-├─ tests/                     # 20 个聚焦测试模块 + support/fake_openai_server.py + support/fake_mcp_server.py
+├─ tests/                     # 24 个聚焦测试模块 + support/fake_openai_server.py + support/fake_mcp_server.py
 └─ requirements.txt / requirements-build.txt / .env.example / AGENTS.md / README.md
 ```
 

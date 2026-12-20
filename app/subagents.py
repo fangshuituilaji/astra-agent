@@ -435,11 +435,50 @@ class SubAgentManager:
         )
         record._registry = self.build_registry(registry)
         self._records[subagent_id] = record
-        self._persist_subagent(session, record, force=True)
+        try:
+            self._persist_subagent(session, record, force=True)
+        except Exception as exc:
+            # 初始化落盘失败时撤销占位，避免留下永不结束的 pending 记录耗尽并发槽位。
+            self._records.pop(subagent_id, None)
+            session.subagents = [
+                item
+                for item in session.subagents
+                if str(item.get("subagent_id") or "") != subagent_id
+            ]
+            record.status = "failed"
+            record.error = f"子 Agent 初始化保存失败：{type(exc).__name__}"
+            record.current_step = "初始化失败"
+            record.finished_at = utc_now_iso()
+            record._done_event.set()
+            raise
         record._runner_task = asyncio.create_task(
             self._run_subagent(record, parent_task, session, client),
             name=f"myagent-subagent-{subagent_id}",
         )
+
+        def _finalize_unstarted_runner(finished: asyncio.Task[None]) -> None:
+            if record._done_event.is_set():
+                return
+            # 协程在首次调度前就被取消或启动失败时，补写终态以释放并发槽位。
+            if finished.cancelled():
+                record.status = "stopped"
+                record.error = "子 Agent 在启动前已停止。"
+                record.current_step = "启动前已停止"
+            else:
+                exc = finished.exception()
+                record.status = "failed"
+                record.error = (
+                    f"子 Agent 启动异常：{type(exc).__name__ if exc else 'UnknownError'}"
+                )
+                record.current_step = "启动失败"
+            record.finished_at = utc_now_iso()
+            record._finished_monotonic = time.monotonic()
+            record._done_event.set()
+            logger.info(
+                "子 Agent 启动器已收口 id=%s status=%s", record.subagent_id, record.status
+            )
+
+        record._runner_task.add_done_callback(_finalize_unstarted_runner)
         logger.info(
             "子 Agent 已创建 id=%s parent_task=%s name=%s model=%s effort=%s bg=%s",
             subagent_id,
@@ -744,8 +783,27 @@ class SubAgentManager:
         record.started_at = utc_now_iso()
         record._started_monotonic = time.monotonic()
         record.current_step = "正在分析子任务…"
-        self._persist_subagent(session, record, force=False)
-        await self._publish_update(parent_task, record, "subagent.started")
+        try:
+            self._persist_subagent(session, record, force=False)
+            await self._publish_update(parent_task, record, "subagent.started")
+        except asyncio.CancelledError:
+            record.status = "stopped"
+            record.current_step = "初始化已停止"
+            record.error = "子 Agent 在初始化阶段已停止。"
+            record.finished_at = utc_now_iso()
+            record._finished_monotonic = time.monotonic()
+            record._done_event.set()
+            raise
+        except Exception as exc:  # noqa: BLE001
+            message = f"子 Agent 初始化异常：{type(exc).__name__}"
+            record.status = "failed"
+            record.current_step = "初始化失败"
+            record.error = message
+            record.finished_at = utc_now_iso()
+            record._finished_monotonic = time.monotonic()
+            record._done_event.set()
+            logger.warning("子 Agent 初始化失败 id=%s type=%s", record.subagent_id, type(exc).__name__)
+            return
 
         messages: list[dict[str, Any]] = [
             {

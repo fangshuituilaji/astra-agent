@@ -1899,6 +1899,7 @@ class ScrollBottomStateMachineTests(unittest.TestCase):
               data: { thinking_id: "th_raw", delta },
               timestamp: `2026-01-01T00:00:0${index + 1}Z`,
             }));
+            h.flushRaf();
             const card = h.doc.querySelector('.thinking[data-thinking-id="th_raw"]');
             h.assert.ok(card, "流式思考应创建工具式 Thinking 卡片");
             const body = card.querySelector(".thinking-body");

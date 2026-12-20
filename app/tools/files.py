@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 
 from pydantic import BaseModel, Field
@@ -126,7 +127,7 @@ def _map_os_error(exc: OSError, path: str) -> ToolError:
     )
 
 
-async def read_file(params: ReadFileArgs, ctx: ToolContext) -> dict:
+def _read_file_sync(params: ReadFileArgs, ctx: ToolContext) -> dict:
     target = resolve_path(ctx.workspace, params.path)
     display = relative_display(ctx.workspace, target)
     if os.path.isdir(target):
@@ -204,7 +205,7 @@ async def read_file(params: ReadFileArgs, ctx: ToolContext) -> dict:
     }
 
 
-async def write_file(params: WriteFileArgs, ctx: ToolContext) -> dict:
+def _write_file_sync(params: WriteFileArgs, ctx: ToolContext) -> dict:
     target = resolve_path(ctx.workspace, params.path)
     display = relative_display(ctx.workspace, target)
     payload = params.content.encode("utf-8")
@@ -231,7 +232,7 @@ async def write_file(params: WriteFileArgs, ctx: ToolContext) -> dict:
     }
 
 
-async def list_files(params: ListFilesArgs, ctx: ToolContext) -> dict:
+def _list_files_sync(params: ListFilesArgs, ctx: ToolContext) -> dict:
     target = resolve_path(ctx.workspace, params.path)
     display = relative_display(ctx.workspace, target)
     if not os.path.isdir(target):
@@ -275,6 +276,21 @@ async def list_files(params: ListFilesArgs, ctx: ToolContext) -> dict:
         "total": total,
         "truncated": truncated,
     }
+
+
+
+async def read_file(params: ReadFileArgs, ctx: ToolContext) -> dict:
+    return await asyncio.to_thread(_read_file_sync, params, ctx)
+
+
+async def write_file(params: WriteFileArgs, ctx: ToolContext) -> dict:
+    # 写操作不使用线程卸载：取消线程中的 to_thread Future 不会中止底层写入，
+    # 会破坏“停止后不再改文件”的边界；单次写入上限 1 MB，直接同步完成更可控。
+    return _write_file_sync(params, ctx)
+
+
+async def list_files(params: ListFilesArgs, ctx: ToolContext) -> dict:
+    return await asyncio.to_thread(_list_files_sync, params, ctx)
 
 
 READ_FILE_SPEC = ToolSpec(

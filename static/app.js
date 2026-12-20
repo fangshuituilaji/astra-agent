@@ -227,6 +227,7 @@
   let finishedAt = null;
   let elapsedTimer = null;
   let eventSource = null;
+  let sseRecoveryTimer = null;
   let typingEl = null;
   let toolCount = 0;
   const toolCards = new Map();
@@ -283,6 +284,16 @@
   let lastRunningSessionsSignature = "";
   let lastJobsSignature = "";
   let viewSwitchSeq = 0;
+  let sessionSelectChain = Promise.resolve();
+  let pendingSessionSelects = 0;
+  let sessionsRefreshPromise = null;
+  let sessionsRefreshQueued = false;
+  let subagentRefreshSeq = 0;
+  let jobLogActiveRequest = null;
+  let jobLogReloadQueued = false;
+  let bulkTranscriptRenderDepth = 0;
+  let streamingRenderCostMs = 0;
+  let streamingSkipFrames = 0;
   const sessionDrafts = new Map();
   let activeView = "chat";
   let sidebarCollapsed = false;
@@ -736,6 +747,7 @@
   }
 
   function scrollBottom(follow = true) {
+    // 批量回放历史时禁止逐条读取 scrollHeight 触发同步布局，最后统一滚动一次。
     if (historyRenderTarget) return;
     if (follow && messagesEl) {
       if (isChatScrollActive()) {
@@ -1246,7 +1258,7 @@
     if (editingSessionId) return;
     const collapsedKey = Array.from(collapsedGroups).sort().join(",");
     const runningKey = runningSessions.map((r) => `${r.session_id}:${r.status}`).join(",");
-    const sig = `${activeSessionId || ""}|${running ? "1" : "0"}|${workspaceInput.value || ""}|${collapsedKey}|${runningKey}|${workspaceGroups.map((g) => `${g.workspace_key}:${(g.sessions || []).map((s) => `${s.id}:${s.title}:${s.updated_at}:${s.running ? 1 : 0}`).join(",")}`).join(";")}`;
+    const sig = `${activeSessionId || ""}|${running ? "1" : "0"}|${workspaceInput.value || ""}|${collapsedKey}|${runningKey}|${workspaceGroups.map((g) => `${g.workspace_key}:${(g.sessions || []).map((s) => `${s.id}:${s.title}:${s.running ? 1 : 0}`).join(",")}`).join(";")}`;
     if (sig === lastSessionGroupsSignature && sessionGroupsEl.children.length > 0) {
       return;
     }
@@ -1413,25 +1425,46 @@
   }
 
   async function refreshSessions() {
-    try {
-      const response = await fetch("/api/sessions");
-      const payload = await readJson(response);
-      if (!response.ok) return;
-      if (Array.isArray(payload.running_sessions) && Array.isArray(payload.sessions)) {
-        detectFinishedTrackedTasks(payload.running_sessions, payload.sessions);
-      }
-      if (Array.isArray(payload.running_sessions)) {
-        renderRunningSessions(payload.running_sessions);
-      }
-      if (activeSessionId && Array.isArray(payload.sessions)) {
-        const current = payload.sessions.find((item) => item.id === activeSessionId);
-        if (current && current.title) {
-          setCrumb(current.title, true);
+    // 轮询/事件/操作可能同时请求：同一时刻只保留一个在途请求，并在结束后补拉一次最新状态。
+    if (sessionsRefreshPromise) {
+      sessionsRefreshQueued = true;
+      return sessionsRefreshPromise;
+    }
+    const run = async () => {
+      try {
+        const response = await fetch("/api/sessions");
+        const payload = await readJson(response);
+        if (!response.ok) return;
+        if (Array.isArray(payload.running_sessions) && Array.isArray(payload.sessions)) {
+          detectFinishedTrackedTasks(payload.running_sessions, payload.sessions);
         }
+        if (Array.isArray(payload.running_sessions)) {
+          renderRunningSessions(payload.running_sessions);
+        }
+        if (activeSessionId && Array.isArray(payload.sessions)) {
+          const current = payload.sessions.find((item) => item.id === activeSessionId);
+          if (
+            current && current.title
+            && current.title !== activeSessionTitle
+            && !(crumbWrap && crumbWrap.classList.contains("editing"))
+          ) {
+            setCrumb(current.title, true);
+          }
+        }
+        renderSessionGroups(payload.workspace_groups || []);
+      } catch (_err) {
+        // 忽略静默刷新失败
       }
-      renderSessionGroups(payload.workspace_groups || []);
-    } catch (_err) {
-      // 忽略静默刷新失败
+    };
+    sessionsRefreshPromise = run();
+    try {
+      return await sessionsRefreshPromise;
+    } finally {
+      sessionsRefreshPromise = null;
+      if (sessionsRefreshQueued) {
+        sessionsRefreshQueued = false;
+        refreshSessions();
+      }
     }
   }
 
@@ -1569,8 +1602,8 @@
         }
       });
     });
-    if (id === activeSessionId) {
-      setCrumb(title, true, true);
+    if (id === activeSessionId && !(crumbWrap && crumbWrap.classList.contains("editing"))) {
+      if (title !== activeSessionTitle) setCrumb(title, true, true);
     }
     if (found) {
       renderSessionGroups();
@@ -1579,14 +1612,31 @@
     }
   }
 
-  async function selectSession(sessionId) {
-    if (!sessionId) return;
-    if (sessionId === activeSessionId) {
+  function selectSession(sessionId) {
+    if (!sessionId) return Promise.resolve();
+    if (sessionId === activeSessionId && pendingSessionSelects === 0) {
       setActiveView("chat");
-      return;
+      return Promise.resolve();
     }
     const seq = ++viewSwitchSeq;
     saveCurrentSessionDraft();
+    // 串行化服务端 select 请求：快速连点 A→B→A 时保证服务端最终激活会话与界面一致。
+    pendingSessionSelects += 1;
+    const chained = sessionSelectChain
+      .catch(() => {})
+      .then(async () => {
+        try {
+          await runSelectSession(sessionId, seq);
+        } finally {
+          pendingSessionSelects = Math.max(0, pendingSessionSelects - 1);
+        }
+      });
+    sessionSelectChain = chained;
+    return chained;
+  }
+
+  async function runSelectSession(sessionId, seq) {
+    if (seq !== viewSwitchSeq) return;
     try {
       const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/select`, {
         method: "POST",
@@ -2625,12 +2675,41 @@
     return entry;
   }
 
+  function streamingClockNow() {
+    if (typeof performance !== "undefined" && performance && typeof performance.now === "function") {
+      return performance.now();
+    }
+    return Date.now();
+  }
+
+  function scheduleStreamingFlush(messageId) {
+    const entry = streamingMessages.get(messageId);
+    if (!entry || entry.rafId !== null) return;
+    entry.rafId = window.requestAnimationFrame(() => flushStreamingMessage(messageId));
+  }
+
   function flushStreamingMessage(messageId) {
     const entry = streamingMessages.get(messageId);
     if (!entry) return;
     entry.rafId = null;
+    // 长正文单帧 Markdown 渲染超预算时自适应隔帧刷新，短文本仍保持每帧更新。
+    if (streamingSkipFrames > 0 && entry.rawText.length > 4000) {
+      streamingSkipFrames -= 1;
+      scheduleStreamingFlush(messageId);
+      return;
+    }
     const wasNearBottom = shouldStickToBottom();
+    const startedAtMs = streamingClockNow();
     renderAssistantMarkdown(entry.body, entry.rawText);
+    const costMs = Math.max(0, streamingClockNow() - startedAtMs);
+    if (entry.rawText.length > 4000) {
+      streamingRenderCostMs = streamingRenderCostMs * 0.7 + costMs * 0.3;
+      streamingSkipFrames = streamingRenderCostMs >= 24 ? 2 : streamingRenderCostMs >= 12 ? 1 : 0;
+    } else {
+      streamingRenderCostMs = 0;
+      streamingSkipFrames = 0;
+    }
+    renderContextRing();
     scrollBottom(wasNearBottom);
   }
 
@@ -2640,10 +2719,7 @@
     if (!entry) return;
     entry.rawText += delta;
     streamingDeltaChars += delta.length;
-    renderContextRing();
-    if (entry.rafId === null) {
-      entry.rafId = window.requestAnimationFrame(() => flushStreamingMessage(messageId));
-    }
+    scheduleStreamingFlush(messageId);
   }
 
   function finishStreamingMessage(messageId, finalContent, timestamp, imageSnapshots = null) {
@@ -2673,10 +2749,15 @@
     entry.wrapper.classList.remove("streaming");
     renderAssistantMarkdown(entry.body, finalContent || entry.rawText, imageSnapshots);
     streamingMessages.delete(messageId);
+    streamingSkipFrames = 0;
+    streamingRenderCostMs = 0;
+    renderContextRing();
     scrollBottom(wasNearBottom);
   }
 
   function clearStreamingMessages() {
+    streamingSkipFrames = 0;
+    streamingRenderCostMs = 0;
     streamingMessages.forEach((entry) => {
       if (entry.rafId !== null) {
         window.cancelAnimationFrame(entry.rafId);
@@ -3087,6 +3168,8 @@
     const wrapper = document.createElement("div");
     wrapper.className = "thinking step-row status-running";
     wrapper.dataset.thinkingId = id;
+    wrapper._pendingThinkingText = "";
+    wrapper._thinkingRafId = null;
     wrapper.innerHTML = `
       <div class="thinking-head">
         <span class="thinking-icon">${icon("spark")}</span>
@@ -3104,6 +3187,7 @@
     const body = wrapper.querySelector(".thinking-body");
     const caret = wrapper.querySelector(".thinking-caret");
     head.addEventListener("click", () => {
+      flushPendingThinking(wrapper);
       if (!body || !body.textContent.trim()) return;
       const willOpen = !wrapper.classList.contains("open");
       body.hidden = !willOpen;
@@ -3112,6 +3196,11 @@
       syncScrollBottomBtn();
     });
     wrapper._setThinkingBody = (content) => {
+      if (wrapper._thinkingRafId !== null) {
+        window.cancelAnimationFrame(wrapper._thinkingRafId);
+        wrapper._thinkingRafId = null;
+      }
+      wrapper._pendingThinkingText = "";
       body.textContent = content || "";
       body.hidden = true;
       const expandable = Boolean(body.textContent.trim());
@@ -3128,27 +3217,52 @@
     return wrapper;
   }
 
+  function flushPendingThinking(wrapper) {
+    if (!wrapper) return;
+    if (wrapper._thinkingRafId !== null) {
+      window.cancelAnimationFrame(wrapper._thinkingRafId);
+      wrapper._thinkingRafId = null;
+    }
+    const pending = wrapper._pendingThinkingText || "";
+    wrapper._pendingThinkingText = "";
+    if (!pending) return;
+    const body = wrapper.querySelector(".thinking-body");
+    if (!body) return;
+    body.textContent += pending;
+    if (body.textContent.trim()) {
+      const caret = wrapper.querySelector(".thinking-caret");
+      const head = wrapper.querySelector(".thinking-head");
+      if (caret) caret.hidden = false;
+      if (head) {
+        head.classList.add("expandable");
+        head.setAttribute("role", "button");
+        head.setAttribute("tabindex", "0");
+      }
+    }
+    renderContextRing();
+    if (wrapper.classList.contains("open")) {
+      scrollBottom(shouldStickToBottom());
+    }
+  }
+
   function appendThinkingDelta(id, delta) {
     const wrapper = thinkingCards.get(id);
     if (!wrapper || !delta) return;
-    const wasFollowing = shouldStickToBottom();
-    const body = wrapper.querySelector(".thinking-body");
-    body.textContent += delta;
-    if (body.textContent.trim()) {
-      wrapper.querySelector(".thinking-caret").hidden = false;
-      wrapper.querySelector(".thinking-head").classList.add("expandable");
-      wrapper.querySelector(".thinking-head").setAttribute("role", "button");
-      wrapper.querySelector(".thinking-head").setAttribute("tabindex", "0");
-    }
+    wrapper._pendingThinkingText = (wrapper._pendingThinkingText || "") + delta;
     streamingDeltaChars += delta.length;
-    renderContextRing();
-    scrollBottom(wasFollowing);
+    if (wrapper._thinkingRafId === null) {
+      wrapper._thinkingRafId = window.requestAnimationFrame(() => {
+        wrapper._thinkingRafId = null;
+        flushPendingThinking(wrapper);
+      });
+    }
   }
 
   function finishThinkingCard(id, data, animateFlip = true) {
     const wasFollowing = shouldStickToBottom();
     let wrapper = thinkingCards.get(id);
     if (!wrapper) wrapper = addThinkingCard({ thinking_id: id });
+    flushPendingThinking(wrapper);
     const status = data.status || (data.summary_status === "stopped" ? "stopped" : "completed");
     const content = data.content || "";
     const text = wrapper.querySelector(".thinking-text");
@@ -3182,6 +3296,7 @@
 
   function markThinkingStopped(targetStatus = "stopped") {
     thinkingCards.forEach((wrapper) => {
+      flushPendingThinking(wrapper);
       applyStepStatus(
         wrapper,
         targetStatus === "error" ? "error" : targetStatus === "completed" ? "success" : "stopped",
@@ -3196,6 +3311,16 @@
       wrapper.classList.remove("open");
       head.setAttribute("aria-expanded", "false");
     });
+  }
+
+  function renderTranscriptItems(items, renderer = renderTranscriptItem) {
+    if (!Array.isArray(items) || !items.length) return;
+    bulkTranscriptRenderDepth += 1;
+    try {
+      items.forEach((item, index) => renderer(item, index));
+    } finally {
+      bulkTranscriptRenderDepth = Math.max(0, bulkTranscriptRenderDepth - 1);
+    }
   }
 
   function renderTranscriptItem(item) {
@@ -3226,6 +3351,10 @@
   }
 
   function closeEvents() {
+    if (sseRecoveryTimer !== null) {
+      clearTimeout(sseRecoveryTimer);
+      sseRecoveryTimer = null;
+    }
     if (eventSource) {
       eventSource.onmessage = null;
       eventSource.onerror = null;
@@ -3234,9 +3363,48 @@
     }
   }
 
+  function scheduleSseStateReconcile(source, failedTaskId, failedSessionId) {
+    if (sseRecoveryTimer !== null) return;
+    sseRecoveryTimer = setTimeout(async () => {
+      sseRecoveryTimer = null;
+      if (eventSource !== source || taskId !== failedTaskId || !running) return;
+      if (failedSessionId && activeSessionId !== failedSessionId) return;
+      try {
+        const query = failedSessionId ? `?session_id=${encodeURIComponent(failedSessionId)}` : "";
+        const response = await fetch(`/api/state${query}`);
+        const state = await readJson(response);
+        if (!response.ok || eventSource !== source || taskId !== failedTaskId) return;
+        const serverTask = state.task;
+        const serverRunning = Boolean(
+          serverTask && !["completed", "failed", "stopped"].includes(serverTask.status)
+        );
+        if (serverRunning && serverTask.task_id === failedTaskId) {
+          // 服务端任务仍在运行，交给 EventSource 自动重连，不打断当前界面。
+          return;
+        }
+        // 服务重启导致运行任务丢失，或终态事件已在断线期间错过：清空后按最新状态整体重放。
+        closeEvents();
+        closeSlashMenu();
+        clearStreamingMessages();
+        toolCards.clear();
+        thinkingCards.clear();
+        renderedSteerIds.clear();
+        renderedCompactionKeys.clear();
+        messagesEl.innerHTML = "";
+        turnHasOutput = false;
+        autoFollowBottom = true;
+        lastKnownScrollTop = 0;
+        renderFromState(state);
+      } catch (_err) {
+        // 服务暂时不可达时保留自动重连，下次 onerror 再核对。
+      }
+    }, 1500);
+  }
+
   function connectEvents(id) {
     closeEvents();
     const source = new EventSource(`/api/tasks/${id}/events`);
+    const connectedSessionId = activeSessionId;
     eventSource = source;
     source.onmessage = (event) => {
       let payload;
@@ -3247,6 +3415,10 @@
       }
       if (payload.task_id && payload.task_id !== taskId) return;
       handleEvent(payload);
+    };
+    source.onerror = () => {
+      if (eventSource !== source) return;
+      scheduleSseStateReconcile(source, id, connectedSessionId);
     };
   }
 
@@ -4861,7 +5033,9 @@
       clearTimeout(subagentWakeTimer);
       subagentWakeTimer = null;
     }
-    if (!activeSessionId) {
+    const seq = ++subagentRefreshSeq;
+    const requestSessionId = activeSessionId;
+    if (!requestSessionId) {
       renderSubagents([]);
       return;
     }
@@ -4869,9 +5043,10 @@
       (item) => item.status === "running" || item.status === "pending"
     );
     try {
-      const response = await fetch(`/api/subagents?session_id=${encodeURIComponent(activeSessionId)}`);
+      const response = await fetch(`/api/subagents?session_id=${encodeURIComponent(requestSessionId)}`);
       const payload = await readJson(response);
       if (!response.ok) return;
+      if (seq !== subagentRefreshSeq || requestSessionId !== activeSessionId) return;
       const items = payload.subagents || [];
       renderSubagents(items);
       if (activeSubagentId && subagentModal && !subagentModal.hidden) {
@@ -5040,18 +5215,26 @@
 
   async function loadSubagentDetail(subagentId) {
     if (!subagentId || !subagentModalBody) return;
+    const requestedSessionId = activeSessionId;
     lastSubagentDetailFetchAt = Date.now();
+    const stillCurrent = () => (
+      activeSubagentId === subagentId
+      && subagentModal && !subagentModal.hidden
+      && activeSessionId === requestedSessionId
+    );
     try {
-      const query = activeSessionId ? `?session_id=${encodeURIComponent(activeSessionId)}` : "";
+      const query = requestedSessionId ? `?session_id=${encodeURIComponent(requestedSessionId)}` : "";
       const response = await fetch(`/api/subagents/${encodeURIComponent(subagentId)}${query}`);
       const payload = await readJson(response);
       if (!response.ok) {
         throw new Error(payload.detail || `读取子 Agent 进展失败（HTTP ${response.status}）`);
       }
+      if (!stillCurrent()) return;
       if (payload.subagent) {
         renderSubagentDetail(payload.subagent);
       }
     } catch (err) {
+      if (!stillCurrent()) return;
       subagentModalBody.innerHTML = "";
       const errEl = document.createElement("div");
       errEl.className = "subagent-tl-empty";
@@ -5183,12 +5366,25 @@
 
   async function loadJobLog(jobId) {
     if (!jobId || !jobLogBody) return;
+    if (jobLogActiveRequest && jobLogActiveRequest.jobId === jobId) {
+      jobLogReloadQueued = true;
+      return;
+    }
+    const requestToken = {};
+    jobLogActiveRequest = { jobId, token: requestToken };
     try {
       const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/log?tail_lines=200`);
       const payload = await readJson(response);
       if (!response.ok) {
         throw new Error(payload.detail || `读取日志失败（HTTP ${response.status}）`);
       }
+      if (
+        !jobLogActiveRequest
+        || jobLogActiveRequest.token !== requestToken
+        || activeLogJobId !== jobId
+        || !jobLogModal
+        || jobLogModal.hidden
+      ) return;
       const job = payload.job || {};
       if (jobLogTitle) jobLogTitle.textContent = job.command || jobId;
       if (jobLogMeta) {
@@ -5199,10 +5395,31 @@
       if (jobLogStop) {
         jobLogStop.hidden = job.status !== "running";
       }
-      jobLogBody.textContent = payload.output || "（暂无输出）";
-      jobLogBody.scrollTop = jobLogBody.scrollHeight;
+      const stickToBottom = jobLogBody.scrollHeight - jobLogBody.scrollTop - jobLogBody.clientHeight <= 24;
+      const nextText = payload.output || "（暂无输出）";
+      if (jobLogBody.textContent !== nextText) {
+        jobLogBody.textContent = nextText;
+        if (stickToBottom) jobLogBody.scrollTop = jobLogBody.scrollHeight;
+      }
     } catch (err) {
-      jobLogBody.textContent = `读取日志失败：${err.message}`;
+      if (
+        jobLogActiveRequest
+        && jobLogActiveRequest.token === requestToken
+        && activeLogJobId === jobId
+        && jobLogModal
+        && !jobLogModal.hidden
+      ) {
+        jobLogBody.textContent = `读取日志失败：${err.message}`;
+      }
+    } finally {
+      const ownsRequest = Boolean(
+        jobLogActiveRequest && jobLogActiveRequest.token === requestToken
+      );
+      if (ownsRequest) jobLogActiveRequest = null;
+      if (ownsRequest && jobLogReloadQueued) {
+        jobLogReloadQueued = false;
+        if (activeLogJobId && jobLogModal && !jobLogModal.hidden) loadJobLog(activeLogJobId);
+      }
     }
   }
 
@@ -5240,11 +5457,14 @@
   }
 
   async function steerRunningTask(prompt, workspace, readyAttachments) {
+    const steerTaskId = taskId;
+    const steerSessionId = activeSessionId;
+    const steerSeq = viewSwitchSeq;
     submitting = true;
     setRunning(running);
     let fallbackToNewTask = false;
     try {
-      const response = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/steer`, {
+      const response = await fetch(`/api/tasks/${encodeURIComponent(steerTaskId)}/steer`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -5260,6 +5480,14 @@
       if (!response.ok) {
         throw new Error(payload.detail || `中途发送失败（HTTP ${response.status}）`);
       }
+      if (
+        steerSeq !== viewSwitchSeq
+        || activeSessionId !== steerSessionId
+        || taskId !== steerTaskId
+      ) {
+        refreshSessions();
+        return;
+      }
       inputEl.value = "";
       closeSlashMenu();
       clearPendingAttachments();
@@ -5268,12 +5496,19 @@
       scrollBottom(true);
       focusInputIfIdle();
     } catch (err) {
-      addNotice("failed", err.message);
+      if (steerSeq === viewSwitchSeq && activeSessionId === steerSessionId) {
+        addNotice("failed", err.message);
+      }
     } finally {
       submitting = false;
       setRunning(running);
     }
-    if (fallbackToNewTask) {
+    if (
+      fallbackToNewTask
+      && steerSeq === viewSwitchSeq
+      && activeSessionId === steerSessionId
+      && taskId === steerTaskId
+    ) {
       setRunning(false);
       await submitTask();
     }
@@ -5289,6 +5524,8 @@
       showToast("当前暂无对话历史可压缩", { variant: "info" });
       return;
     }
+    const compactSessionId = activeSessionId;
+    const compactSeq = viewSwitchSeq;
     manualCompacting = true;
     submitting = true;
     setRunning(false);
@@ -5297,7 +5534,7 @@
     autoSize();
     showToast("正在由压缩模型压缩上下文…", { variant: "info" });
     try {
-      const response = await fetch(`/api/sessions/${encodeURIComponent(activeSessionId)}/compact`, {
+      const response = await fetch(`/api/sessions/${encodeURIComponent(compactSessionId)}/compact`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ instructions: extraInstructions || null }),
@@ -5306,13 +5543,20 @@
       if (!response.ok) {
         throw new Error(payload.detail || `上下文压缩失败（HTTP ${response.status}）`);
       }
+      if (compactSeq !== viewSwitchSeq || activeSessionId !== compactSessionId) {
+        refreshSessions();
+        showToast("原会话上下文已压缩", { variant: "success" });
+        return;
+      }
       if (payload.compaction) addCompactionCard(payload.compaction);
       if (payload.context_usage) applyContextUsage(payload.context_usage);
       sessionDrafts.delete(draftKeyForSession(activeSessionId));
       refreshSessions();
       showToast("上下文已全量压缩并开启新接力起点", { variant: "success" });
     } catch (err) {
-      addNotice("failed", err.message);
+      if (compactSeq === viewSwitchSeq && activeSessionId === compactSessionId) {
+        addNotice("failed", err.message);
+      }
       showToast(err.message, { variant: "error" });
     } finally {
       manualCompacting = false;
@@ -5347,6 +5591,8 @@
       return;
     }
 
+    const submitSeq = viewSwitchSeq;
+    const submitSessionId = activeSessionId;
     submitting = true;
     setRunning(running);
     try {
@@ -5365,6 +5611,22 @@
       if (!response.ok) {
         throw new Error(payload.detail || `提交失败（HTTP ${response.status}）`);
       }
+      const resolvedSessId = payload.session && payload.session.id ? payload.session.id : activeSessionId;
+      const resolvedTitle = (payload.session && payload.session.title) || truncate(prompt || "查看图片", 28);
+      if (submitSeq !== viewSwitchSeq || activeSessionId !== submitSessionId) {
+        // 提交期间已切换会话：任务归属于原会话，不污染当前视图与草稿。
+        if (payload.task_id) {
+          trackedRunningTasks.set(payload.task_id, {
+            sessionId: resolvedSessId || "",
+            title: resolvedTitle,
+            workspace,
+          });
+        }
+        showToast("任务已在原会话启动，可点击任务查看", { variant: "info" });
+        refreshSessions();
+        syncRunningSessionsPolling();
+        return;
+      }
       rememberWorkspace(workspace);
       removeIntro();
       autoFollowBottom = true;
@@ -5379,8 +5641,6 @@
       clearPendingAttachments();
       autoSize();
       taskId = payload.task_id;
-      const resolvedSessId = payload.session && payload.session.id ? payload.session.id : activeSessionId;
-      const resolvedTitle = (payload.session && payload.session.title) || truncate(prompt || "查看图片", 28);
       if (resolvedSessId) {
         activeSessionId = resolvedSessId;
         sessionDrafts.delete(draftKeyForSession(activeSessionId));
@@ -5394,7 +5654,6 @@
         });
       }
       maybeRequestBrowserNotificationPermission();
-      updateToolCount(messagesEl.querySelectorAll(".tool").length);
       startedAt = null;
       finishedAt = null;
       turnHasOutput = false;
@@ -5407,7 +5666,9 @@
       refreshSessions();
       connectEvents(taskId);
     } catch (err) {
-      addNotice("failed", err.message);
+      if (submitSeq === viewSwitchSeq && activeSessionId === submitSessionId) {
+        addNotice("failed", err.message);
+      }
     } finally {
       submitting = false;
       setRunning(running);
@@ -5416,19 +5677,23 @@
 
   async function stopTask() {
     if (!taskId) return;
-    manuallyStoppedTaskIds.add(taskId);
+    const stopTaskId = taskId;
+    manuallyStoppedTaskIds.add(stopTaskId);
     stopBtn.disabled = true;
     stopBtn.textContent = "停止中…";
     try {
-      const response = await fetch(`/api/tasks/${taskId}/stop`, { method: "POST" });
+      const response = await fetch(`/api/tasks/${encodeURIComponent(stopTaskId)}/stop`, { method: "POST" });
       const payload = await readJson(response);
       if (!response.ok) {
         throw new Error(payload.detail || `请求失败（HTTP ${response.status}）`);
       }
     } catch (err) {
-      stopBtn.disabled = false;
-      stopBtn.textContent = "停止";
-      addNotice("failed", `停止请求失败：${err.message}`);
+      manuallyStoppedTaskIds.delete(stopTaskId);
+      if (taskId === stopTaskId) {
+        stopBtn.disabled = false;
+        stopBtn.textContent = "停止";
+        addNotice("failed", `停止请求失败：${err.message}`);
+      }
     }
   }
 

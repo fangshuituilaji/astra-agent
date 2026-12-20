@@ -154,7 +154,13 @@ class BackgroundJobManager:
             raise
         except Exception:  # noqa: BLE001
             logger.warning("后台任务日志读取异常 job=%s", job.job_id, exc_info=True)
-            code = process.returncode
+            # 日志写入失败（如磁盘已满）或管道异常时，子进程仍可能存活并占满输出管道；
+            # 必须先终止整棵进程树，避免任务已标记终态却无法再被停止。
+            with contextlib.suppress(Exception):
+                await terminate_process(process)
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(process.wait(), timeout=2.0)
+            code = process.returncode if process.returncode is not None else -1
         finally:
             job.exit_code = code
             job.finished_at = utc_now_iso()

@@ -610,6 +610,7 @@ class TaskManager:
         self._live_sessions: dict[str, Session] = {}
         self._tasks_by_id: dict[str, TaskRecord] = {}
         self._session_tasks: dict[str, TaskRecord] = {}
+        self._compacting_sessions: set[str] = set()
         self.session = self._new_draft_session()
         self.workspace: str | None = None
         if self.store is not None:
@@ -622,9 +623,10 @@ class TaskManager:
 
     def _load_existing_summaries(self) -> None:
         assert self.store is not None
-        for record in self.store.list_records():
-            session = Session.from_dict(record)
-            self._summaries[session.id] = session.summary()
+        for summary in self.store.list_summaries():
+            session_id = str(summary.get("id") or "")
+            if session_id:
+                self._summaries[session_id] = summary
 
     def persist_session(self, session: Session | None = None) -> None:
         target = session or self.session
@@ -655,6 +657,21 @@ class TaskManager:
     def is_session_running(self, session_id: str) -> bool:
         task = self._session_tasks.get(session_id)
         return task is not None and task.state in (TaskState.PENDING, TaskState.RUNNING)
+
+    def is_session_compacting(self, session_id: str) -> bool:
+        return bool(session_id) and session_id in self._compacting_sessions
+
+    def begin_session_compaction(self, session_id: str) -> bool:
+        """为手动压缩占用会话，防止压缩等待期间被新任务或删除操作改写历史。"""
+        if not session_id or session_id in self._compacting_sessions:
+            return False
+        if self.is_session_running(session_id):
+            return False
+        self._compacting_sessions.add(session_id)
+        return True
+
+    def end_session_compaction(self, session_id: str) -> None:
+        self._compacting_sessions.discard(session_id)
 
     @property
     def is_running(self) -> bool:
@@ -782,6 +799,9 @@ class TaskManager:
         selection: dict[str, Any],
     ) -> Session:
         """将模型配置绑定到指定会话（或当前激活草稿/会话），存在内容时立即持久化。"""
+        target_session_id = session_id or self.session.id
+        if self.is_session_compacting(target_session_id):
+            raise TaskConflictError("该会话正在压缩上下文，请稍候再切换模型。")
         cleaned_selection = copy.deepcopy(selection)
         if not session_id or session_id == self.session.id:
             self.session.model_selection = cleaned_selection
@@ -852,6 +872,8 @@ class TaskManager:
             raise TaskConflictError(
                 "当前会话已有任务正在运行，请直接发送消息插话或等待任务结束。"
             )
+        if target.id in self._compacting_sessions:
+            raise TaskConflictError("当前会话正在压缩上下文，请稍候再提交任务。")
         if len(self.running_tasks) >= MAX_CONCURRENT_SESSIONS:
             raise TaskConflictError(
                 f"同时运行的会话数已达上限（{MAX_CONCURRENT_SESSIONS} 个），请先等待或停止部分会话。"
@@ -969,6 +991,8 @@ class TaskManager:
 
     def select_session(self, session_id: str) -> Session:
         """切换到指定历史或运行中会话，不影响其他并发运行会话。"""
+        if self.is_session_compacting(session_id):
+            raise TaskConflictError("该会话正在压缩上下文，请稍候再切换。")
         if self.session.id == session_id and (
             self.session.has_content or self.is_session_running(session_id)
         ):
@@ -996,6 +1020,8 @@ class TaskManager:
         return loaded
 
     def rename_session(self, session_id: str, title: str) -> dict[str, Any]:
+        if self.is_session_compacting(session_id):
+            raise TaskConflictError("该会话正在压缩上下文，请稍候再重命名。")
         cleaned = " ".join((title or "").split())
         if not cleaned:
             raise ValueError("会话标题不能为空。")
@@ -1026,6 +1052,8 @@ class TaskManager:
         source: str = "auto",
     ) -> dict[str, Any] | None:
         """写入自动生成的标题；若用户已手动改名则不覆盖。"""
+        if self.is_session_compacting(session_id):
+            return None
         target: Session | None = None
         if self.session.id == session_id and self.session.has_content:
             target = self.session
@@ -1056,6 +1084,8 @@ class TaskManager:
     def delete_session(self, session_id: str) -> None:
         if self.is_session_running(session_id):
             raise TaskConflictError("该会话有任务正在运行，请先停止后再删除。")
+        if self.is_session_compacting(session_id):
+            raise TaskConflictError("该会话正在压缩上下文，请稍候再删除。")
         existed = session_id in self._summaries
         if self.store is not None:
             existed = self.store.delete_record(session_id) or existed

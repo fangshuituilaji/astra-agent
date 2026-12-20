@@ -162,6 +162,7 @@ class AgentRunner:
         self._compaction_config = normalize_compaction_config(compaction_config)
         self._summary_model_display = summary_model_display or ""
         self._thinking: ThinkingTracker | None = None
+        self._needs_compact_check = False
         self._title_task: asyncio.Task[None] | None = None
         self._active_stream: tuple[str, list[str]] | None = None
         self._finished = False
@@ -309,6 +310,15 @@ class AgentRunner:
                 await self._apply_pending_steers()
                 compacted_pre_turn = True
             if not compacted_pre_turn:
+                if self.session.messages and self.session.messages[-1].get("role") == "user":
+                    # 上一轮在模型回复前被停止/失败时可能留下悬空 user，先补助手占位保持协议合法。
+                    self.session.messages.append(
+                        {
+                            "role": "assistant",
+                            "content": "（上一轮回复在生成前已中断。）",
+                            "reasoning_content": "",
+                        }
+                    )
                 self.session.messages.append(user_message)
                 self.session.save()
                 await self._publish_context_usage(streaming=True)
@@ -317,6 +327,16 @@ class AgentRunner:
                 if self.task.steer_requested:
                     await self._apply_pending_steers()
                 await self._apply_pending_notifications()
+                if self._needs_compact_check:
+                    self._needs_compact_check = False
+                    try:
+                        await self._maybe_compact(
+                            pending_user_message=None,
+                            continue_mode=True,
+                        )
+                    except TaskSteered:
+                        await self._apply_pending_steers()
+                        continue
                 tracker = ThinkingTracker(
                     task, self.session, self.thinking_config
                 )
@@ -440,6 +460,7 @@ class AgentRunner:
                     await self._apply_pending_steers()
                     continue
                 await self._await_title_gracefully()
+                self._raise_if_stopped()
                 if self.task.steer_requested:
                     await self._apply_pending_steers()
                     continue
@@ -627,7 +648,7 @@ class AgentRunner:
             self.attachment_store,
         )
 
-    async def _finalize_partial_stream(self) -> str:
+    async def _finalize_partial_stream(self, *, append_to_messages: bool = True) -> str:
         """若在正文流式输出中途被停止、打断或出错，保留已输出内容到记录并通知前端收尾。"""
         active = self._active_stream
         self._active_stream = None
@@ -637,6 +658,20 @@ class AgentRunner:
         partial = "".join(parts).strip()
         if not partial:
             return ""
+        if append_to_messages:
+            tracker = self._thinking
+            reasoning_content = (
+                tracker.buffer
+                if tracker is not None and getattr(tracker, "buffer", "")
+                else ""
+            )
+            self.session.messages.append(
+                {
+                    "role": "assistant",
+                    "content": partial,
+                    "reasoning_content": reasoning_content,
+                }
+            )
         image_snapshots = self._snapshot_reply_images(partial)
         self.session.record_assistant(
             self.task.id,
@@ -663,7 +698,7 @@ class AgentRunner:
         fallback_content: str | None = None,
     ) -> None:
         """模型流式生成阶段被用户新消息打断：保持前缀严格只增不改并追加新消息。"""
-        partial_text = await self._finalize_partial_stream()
+        partial_text = await self._finalize_partial_stream(append_to_messages=False)
         if not partial_text and fallback_content and fallback_content.strip():
             partial_text = fallback_content.strip()
             image_snapshots = self._snapshot_reply_images(partial_text)
@@ -753,7 +788,17 @@ class AgentRunner:
         }
         if merged_attachments:
             user_message["attachments"] = merged_attachments
+        if self.session.messages and self.session.messages[-1].get("role") == "user":
+            # 自动压缩后的单条接力起点等场景下，补一条助手占位以维持 user/assistant 交替。
+            self.session.messages.append(
+                {
+                    "role": "assistant",
+                    "content": "（已收到用户补充消息，将承接当前上下文继续处理。）",
+                    "reasoning_content": "",
+                }
+            )
         self.session.messages.append(user_message)
+        self._needs_compact_check = True
         self.session.save()
         await self._publish_context_usage(streaming=True)
         logger.info(
@@ -772,6 +817,7 @@ class AgentRunner:
         self.session.messages.append(
             {"role": "user", "content": "\n\n".join(items)}
         )
+        self._needs_compact_check = True
         self.session.save()
         await self._publish_context_usage(streaming=True)
         logger.info(
@@ -1174,14 +1220,29 @@ class AgentRunner:
         title_task = self._title_task
         if title_task is None or title_task.done():
             return
+        title_wait = asyncio.ensure_future(asyncio.shield(title_task))
+        stop_wait = asyncio.create_task(self.task.stop_event.wait())
+        steer_wait = asyncio.create_task(self.task.steer_event.wait())
+        waiters = {title_wait, stop_wait, steer_wait}
         try:
-            await asyncio.wait_for(
-                asyncio.shield(title_task), timeout=TITLE_WAIT_GRACE_SECONDS
+            done, pending = await asyncio.wait(
+                waiters,
+                timeout=TITLE_WAIT_GRACE_SECONDS,
+                return_when=asyncio.FIRST_COMPLETED,
             )
-        except asyncio.TimeoutError:
-            logger.debug("会话标题仍在后台生成，先结束主任务。")
+            for waiter in pending:
+                waiter.cancel()
+            if title_wait in pending and not done - {stop_wait, steer_wait}:
+                logger.debug("会话标题仍在后台生成，先结束主任务。")
+        except asyncio.CancelledError:
+            for waiter in waiters:
+                if not waiter.done():
+                    waiter.cancel()
+            raise
         except Exception:  # noqa: BLE001 - 标题异常不影响主任务终态
-            pass
+            for waiter in waiters:
+                if not waiter.done():
+                    waiter.cancel()
 
     def _mark_tool_interrupted(
         self,

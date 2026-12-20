@@ -482,6 +482,8 @@ def create_app(
                 target_session.id if payload.session_id else None,
                 updated.to_dict(),
             )
+        except TaskConflictError as exc:
+            return JSONResponse(status_code=409, content=_error_detail(str(exc)))
         except SessionNotFoundError as exc:
             return JSONResponse(status_code=404, content=_error_detail(str(exc)))
         except ValueError as exc:
@@ -841,6 +843,8 @@ def create_app(
     async def rename_session(session_id: str, payload: SessionRenameRequest) -> Any:
         try:
             summary = task_manager.rename_session(session_id, payload.title)
+        except TaskConflictError as exc:
+            return JSONResponse(status_code=409, content=_error_detail(str(exc)))
         except SessionNotFoundError as exc:
             return JSONResponse(status_code=404, content=_error_detail(str(exc)))
         except ValueError as exc:
@@ -918,82 +922,91 @@ def create_app(
                 content=_error_detail("当前会话暂无可压缩的对话历史。"),
             )
 
-        sel = _session_selection(session_obj)
-        active_model = app.state.model
-        if active_model is None:
-            await _ensure_models_initialized()
-            sel = _session_selection(session_obj)
-            try:
-                active_model = resolved_model_manager.build_client(selection=sel)
-            except ModelError as exc:
-                return JSONResponse(status_code=503, content=_error_detail(exc.message))
-
-        compact_fn = getattr(active_model, "compact_history", None)
-        if not callable(compact_fn):
+        if not task_manager.begin_session_compaction(session_obj.id):
             return JSONResponse(
-                status_code=422,
-                content=_error_detail("当前模型客户端不支持上下文压缩。"),
-            )
-
-        extra_instructions = (payload.instructions if payload is not None else None) or None
-        prior_messages = list(session_obj.messages)
-        payload_text = serialize_history_for_compaction(
-            prior_messages,
-            extra_instructions=extra_instructions,
-        )
-        if not payload_text:
-            return JSONResponse(
-                status_code=422,
-                content=_error_detail("当前会话暂无可压缩的对话内容。"),
+                status_code=409,
+                content=_error_detail("当前会话正在压缩上下文，请稍候。"),
             )
 
         try:
-            summary_text = await compact_fn(
-                payload_text,
+            sel = _session_selection(session_obj)
+            active_model = app.state.model
+            if active_model is None:
+                await _ensure_models_initialized()
+                sel = _session_selection(session_obj)
+                try:
+                    active_model = resolved_model_manager.build_client(selection=sel)
+                except ModelError as exc:
+                    return JSONResponse(status_code=503, content=_error_detail(exc.message))
+
+            compact_fn = getattr(active_model, "compact_history", None)
+            if not callable(compact_fn):
+                return JSONResponse(
+                    status_code=422,
+                    content=_error_detail("当前模型客户端不支持上下文压缩。"),
+                )
+
+            extra_instructions = (payload.instructions if payload is not None else None) or None
+            prior_messages = list(session_obj.messages)
+            payload_text = serialize_history_for_compaction(
+                prior_messages,
                 extra_instructions=extra_instructions,
             )
-        except ModelError as exc:
-            return JSONResponse(status_code=422, content=_error_detail(exc.message))
+            if not payload_text:
+                return JSONResponse(
+                    status_code=422,
+                    content=_error_detail("当前会话暂无可压缩的对话内容。"),
+                )
 
-        models_info = resolved_model_manager.models_payload(selection=sel)
-        context_window, context_window_source = resolved_model_manager.active_context_window(
-            selection=sel
-        )
-        active_registry = resolved_mcp_manager.augment_registry(tool_registry)
-        system_prompt = session_obj.system_prompt or ""
-        new_messages = build_handover_messages(summary_text, continue_mode=False)
-        meta, after_snap = compute_compaction_metrics(
-            before_messages=prior_messages,
-            after_messages=new_messages,
-            system_prompt=system_prompt,
-            tool_definitions=active_registry.definitions(),
-            before_last_usage=session_obj.last_usage,
-            context_window=context_window,
-            context_window_source=context_window_source,
-            model=models_info.get("model") or "",
-            model_display=models_info.get("model_display") or "",
-            summary_text=summary_text,
-        )
-        session_obj.messages = new_messages
-        session_obj.last_usage = None
-        session_obj.compaction_epoch = (
-            int(getattr(session_obj, "compaction_epoch", 0) or 0) + 1
-        )
-        summary_display = resolved_model_manager.active_compaction_display(selection=sel)
-        comp_record = session_obj.record_compaction(
-            before_tokens=meta["before_tokens"],
-            after_tokens=meta["after_tokens"],
-            freed_percent=meta["freed_percent"],
-            compressed_message_count=meta["compressed_message_count"],
-            summary=summary_text,
-            summary_model=summary_display,
-            trigger="manual",
-        )
-        return {
-            "compaction": comp_record,
-            "context_usage": after_snap,
-            "session": session_obj.summary(),
-        }
+            try:
+                summary_text = await compact_fn(
+                    payload_text,
+                    extra_instructions=extra_instructions,
+                )
+            except ModelError as exc:
+                return JSONResponse(status_code=422, content=_error_detail(exc.message))
+
+            models_info = resolved_model_manager.models_payload(selection=sel)
+            context_window, context_window_source = resolved_model_manager.active_context_window(
+                selection=sel
+            )
+            active_registry = resolved_mcp_manager.augment_registry(tool_registry)
+            system_prompt = session_obj.system_prompt or ""
+            new_messages = build_handover_messages(summary_text, continue_mode=False)
+            meta, after_snap = compute_compaction_metrics(
+                before_messages=prior_messages,
+                after_messages=new_messages,
+                system_prompt=system_prompt,
+                tool_definitions=active_registry.definitions(),
+                before_last_usage=session_obj.last_usage,
+                context_window=context_window,
+                context_window_source=context_window_source,
+                model=models_info.get("model") or "",
+                model_display=models_info.get("model_display") or "",
+                summary_text=summary_text,
+            )
+            session_obj.messages = new_messages
+            session_obj.last_usage = None
+            session_obj.compaction_epoch = (
+                int(getattr(session_obj, "compaction_epoch", 0) or 0) + 1
+            )
+            summary_display = resolved_model_manager.active_compaction_display(selection=sel)
+            comp_record = session_obj.record_compaction(
+                before_tokens=meta["before_tokens"],
+                after_tokens=meta["after_tokens"],
+                freed_percent=meta["freed_percent"],
+                compressed_message_count=meta["compressed_message_count"],
+                summary=summary_text,
+                summary_model=summary_display,
+                trigger="manual",
+            )
+            return {
+                "compaction": comp_record,
+                "context_usage": after_snap,
+                "session": session_obj.summary(),
+            }
+        finally:
+            task_manager.end_session_compaction(session_obj.id)
 
     @app.delete("/api/sessions/{session_id}")
     async def delete_session(session_id: str) -> Any:
