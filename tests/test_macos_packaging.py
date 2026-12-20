@@ -130,6 +130,40 @@ class NativePackagingContractTests(unittest.TestCase):
         )
         self.assertEqual(pyinstaller_command[-1], str(self.root / "Astra-macOS.spec"))
 
+    def test_macos_desktop_build_cleans_source_and_historical_real_env(self):
+        app_bundle = self.dist / "Astra.app"
+        packed_static = app_bundle / "Contents" / "Resources" / "static"
+        packed_static.mkdir(parents=True)
+        (packed_static / "app.js").write_bytes((self.static / "app.js").read_bytes())
+        (self.root / ".env").write_text("ASTRA_HOME=/private/real-home", encoding="utf-8")
+        (self.root / ".env.example").write_text(
+            "ASTRA_HOST=127.0.0.1\nASTRA_PORT=8000\n", encoding="utf-8"
+        )
+        stale_env = app_bundle / "Contents" / "Resources" / ".env"
+        stale_env.write_text("DEEPSEEK_API_KEY=stale-secret", encoding="utf-8")
+
+        def fake_run(command, **kwargs):
+            return SimpleNamespace(returncode=0)
+
+        with mock.patch.object(build_desktop.sys, "platform", "darwin"), mock.patch.object(
+            build_desktop, "ROOT", self.root
+        ), mock.patch.object(build_desktop, "APP_PATH", app_bundle), mock.patch.object(
+            build_desktop, "ensure_icon", return_value=self.root / "assets" / "icon.icns"
+        ), mock.patch.object(build_desktop.subprocess, "run", side_effect=fake_run):
+            result = build_desktop.build()
+
+        self.assertEqual(result, app_bundle)
+        self.assertFalse(stale_env.exists())
+        self.assertFalse(any(path.name == ".env" for path in app_bundle.rglob("*")))
+        self.assertEqual(
+            (app_bundle / ".env.example").read_text(encoding="utf-8"),
+            (self.root / ".env.example").read_text(encoding="utf-8"),
+        )
+        self.assertEqual(
+            hashlib.sha256((packed_static / "app.js").read_bytes()).hexdigest(),
+            hashlib.sha256((self.static / "app.js").read_bytes()).hexdigest(),
+        )
+
     def test_macos_installer_build_returns_arm64_dmg_and_uses_hdiutil(self):
         dmg_path = self.dist / "Astra-macOS-arm64.dmg"
         dmg_path.write_bytes(b"fake-dmg")
@@ -303,6 +337,66 @@ class NativePackagingContractTests(unittest.TestCase):
             any(str(self.root / "Astra.spec") in command for command in command_calls)
         )
 
+    def test_windows_desktop_build_cleans_source_and_nested_historical_real_env(self):
+        exe_path = self.dist / "Astra" / "Astra.exe"
+        packed_static = exe_path.parent / "_internal" / "static"
+        packed_static.mkdir(parents=True)
+        (exe_path).write_bytes(b"fake-exe")
+        (packed_static / "app.js").write_bytes((self.static / "app.js").read_bytes())
+        (self.root / ".env").write_text("DEEPSEEK_API_KEY=source-secret", encoding="utf-8")
+        (self.root / ".env.example").write_text("ASTRA_PORT=8000\n", encoding="utf-8")
+        stale_env = exe_path.parent / "_internal" / "legacy" / ".env"
+        stale_env.parent.mkdir()
+        stale_env.write_text("DEEPSEEK_API_KEY=stale-secret", encoding="utf-8")
+
+        def fake_run(command, **kwargs):
+            return SimpleNamespace(returncode=0)
+
+        with mock.patch.object(build_desktop.sys, "platform", "win32"), mock.patch.object(
+            build_desktop, "ROOT", self.root
+        ), mock.patch.object(build_desktop, "DIST_DIR", exe_path.parent), mock.patch.object(
+            build_desktop, "EXE_PATH", exe_path
+        ), mock.patch.object(
+            build_desktop, "ensure_icon", return_value=self.root / "assets" / "icon.ico"
+        ), mock.patch.object(build_desktop.subprocess, "run", side_effect=fake_run):
+            result = build_desktop.build()
+
+        self.assertEqual(result, exe_path)
+        self.assertFalse(stale_env.exists())
+        self.assertFalse(any(path.name == ".env" for path in exe_path.parent.rglob("*")))
+        self.assertEqual(
+            (exe_path.parent / ".env.example").read_text(encoding="utf-8"),
+            (self.root / ".env.example").read_text(encoding="utf-8"),
+        )
+
+    def test_astra_validation_checks_legacy_myagent_residue_without_skipping(self):
+        app_bundle = self.dist / "Astra.app"
+        packed_static = app_bundle / "Contents" / "Resources" / "static"
+        packed_static.mkdir(parents=True)
+        source_content = (self.static / "app.js").read_bytes()
+        (packed_static / "app.js").write_bytes(source_content)
+        (app_bundle / ".env.example").write_text("ASTRA_HOST=127.0.0.1\n", encoding="utf-8")
+        legacy_dist = self.root / "dist" / "MyAgent"
+        legacy_env = legacy_dist / ".env"
+        legacy_env.parent.mkdir(parents=True)
+        legacy_env.write_text("DEEPSEEK_API_KEY=legacy-secret", encoding="utf-8")
+
+        with mock.patch.object(build_desktop, "ROOT", self.root):
+            build_desktop.validate_macos_artifact_content(app_bundle)
+            build_desktop._validate_macos_static_assets(app_bundle)
+        self.assertTrue(legacy_env.is_file())
+        self.assertEqual(
+            hashlib.sha256((packed_static / "app.js").read_bytes()).hexdigest(),
+            hashlib.sha256(source_content).hexdigest(),
+        )
+
+        legacy_residue = app_bundle / "Contents" / "Resources" / "MyAgent" / ".env"
+        legacy_residue.parent.mkdir()
+        legacy_residue.write_text("DEEPSEEK_API_KEY=legacy-secret", encoding="utf-8")
+        with self.assertRaises(SystemExit):
+            build_desktop.validate_macos_artifact_content(app_bundle)
+        self.assertTrue(legacy_residue.is_file())
+
     def test_windows_installer_build_still_returns_setup_exe(self):
         setup_path = self.dist / "Astra-Setup.exe"
         setup_path.write_bytes(b"fake-setup")
@@ -398,6 +492,36 @@ class NativePackagingContractTests(unittest.TestCase):
             )
             for name in payload_names:
                 self.assertNotIn("must-not-ship", archive.read(name).decode("utf-8"))
+
+    def test_astra_payload_uses_public_env_example_and_rejects_legacy_residue(self):
+        source_root = Path(__file__).resolve().parents[1]
+        green = self.dist / "Astra"
+        (green / "_internal" / "static").mkdir(parents=True)
+        (green / "Astra.exe").write_bytes(b"exe")
+        shutil.copy2(source_root / ".env.example", green / ".env.example")
+        shutil.copy2(source_root / ".env.example", green / "_internal" / ".env.example")
+        (green / "_internal" / "static" / "app.js").write_text("current", encoding="utf-8")
+        legacy_residue = green / "MyAgent" / ".env"
+        legacy_residue.parent.mkdir()
+        legacy_residue.write_text("DEEPSEEK_API_KEY=legacy-secret", encoding="utf-8")
+        output_zip = self.root / "legacy_residue_payload.zip"
+
+        build_installer.create_payload_zip(green, output_zip)
+
+        with zipfile.ZipFile(output_zip) as archive:
+            self.assertEqual(
+                {name.lower() for name in archive.namelist()},
+                {
+                    "astra.exe",
+                    ".env.example",
+                    "_internal/.env.example",
+                    "_internal/static/app.js",
+                },
+            )
+            self.assertEqual(
+                archive.read(".env.example"),
+                (source_root / ".env.example").read_bytes(),
+            )
 
     def test_pywebview_runtime_package_is_not_misclassified_as_user_data(self):
         app_bundle = self.dist / "Astra.app"
