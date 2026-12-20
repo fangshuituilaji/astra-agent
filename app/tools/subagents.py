@@ -336,7 +336,7 @@ RUN_SUBAGENT_SPEC = ToolSpec(
     name="run_subagent",
     description=(
         "自主派发一个独立的子 Agent 完成指定子任务。你可以为其自由定义使用的模型（model）与思考强度（reasoning_effort）；"
-        "子 Agent 拥有与主 Agent 相同的本地文件与命令工具能力，执行过程实时展示在「任务」视图中（对用户只读、不可修改，且不使用思考摘要模型）。"
+        "子 Agent 拥有与主 Agent 相同的本地文件与命令工具能力，执行过程实时展示在「任务」视图中（对用户只读、不可修改，且不调用压缩或标题辅助模型）。"
         "可同步等待结果，或设 background=true 后台运行（完成后会自动通知唤醒主 Agent，也可随时用 subagent_status 查询或 stop_subagent 停止）。"
     ),
     args_model=RunSubAgentArgs,

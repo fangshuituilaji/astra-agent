@@ -71,7 +71,7 @@ def build_system_prompt(
         "并按需通过 model 和 reasoning_effort 参数为子 Agent 定义模型（留空则沿用当前主模型），"
         "用 subagent_status 查询后台子 Agent 进展，用 stop_subagent 立即停止指定或全部运行中的子 Agent。"
         "设 background=true 派发后，子 Agent 会在完成或失败时自动通过通知唤醒主 Agent 汇总结果，无需循环轮询 subagent_status（若无其他即时步骤可先简洁回复并结束本轮）。"
-        "子 Agent 具备与你相同的本地文件/命令工具能力，其进展会实时显示在「任务」视图中（只读不可被用户修改，也不调用思考摘要模型）。\n"
+        "子 Agent 具备与你相同的本地文件/命令工具能力，其进展会实时显示在「任务」视图中（只读不可被用户修改，也不调用压缩或标题辅助模型）。\n"
         "5. 每次工具调用后，根据返回结果决定下一步：继续调用工具，或给出最终回复。\n"
         "6. 工具失败时说明可读原因，并根据错误决定重试、调整方案或结束任务。\n"
         "7. 任务完成后，用简洁的中文总结你做了什么、结果如何；不要输出与任务无关的内容。"
@@ -196,7 +196,7 @@ class AgentRunner:
         pending_user_message: dict[str, Any] | None = None,
         continue_mode: bool = False,
     ) -> bool:
-        """若当前上下文已达到阈值，则用思考摘要模型全量压缩并在同会话无缝接力。"""
+        """若当前上下文已达到阈值，则用独立压缩模型全量压缩并在同会话无缝接力。"""
         prior_messages = list(self.session.messages)
         if not prior_messages or is_handover_prefix_only(prior_messages):
             return False

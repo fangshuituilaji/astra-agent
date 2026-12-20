@@ -4682,7 +4682,7 @@
       const stLabel = JOB_STATUS_TEXT[item.status] || item.status || "";
       const turnsPart = typeof item.turns === "number" ? ` · ${item.turns} 轮` : "";
       const toolsPart = typeof item.tool_count === "number" ? ` · ${item.tool_count} 次工具` : "";
-      metaSpan.textContent = `${stLabel}${turnsPart}${toolsPart} · ${item.elapsed_seconds ?? 0}s · 无摘要模型`;
+      metaSpan.textContent = `${stLabel}${turnsPart}${toolsPart} · ${item.elapsed_seconds ?? 0}s · 仅原始思考`;
 
       const footRight = document.createElement("div");
       footRight.className = "subagent-card-foot-right";
@@ -4843,7 +4843,7 @@
         timeEl.textContent = timeLabel(entry.timestamp);
 
         if (entry.kind === "thinking") {
-          title.textContent = `思考原文 · 第 ${entry.turn || 1} 轮（未调用摘要模型）`;
+          title.textContent = `思考原文 · 第 ${entry.turn || 1} 轮（未调用辅助模型）`;
           head.append(title, timeEl);
           const pre = document.createElement("pre");
           pre.className = "subagent-tl-pre";

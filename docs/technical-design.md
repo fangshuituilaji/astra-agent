@@ -8,13 +8,13 @@
 
 | 层次 | 选型 | 用途 |
 |---|---|---|
-| 后端语言 | Python 3.11+ | Agent 主循环、思考摘要、会话持久化、工具边界与桌面启动 |
+| 后端语言 | Python 3.11+ | Agent 主循环、原始 Thinking、会话持久化、工具边界与桌面启动 |
 | Web / ASGI | FastAPI + Uvicorn | 本地 REST API、静态页面、内容哈希注入与 SSE 推送 |
 | 数据校验 | Pydantic v2 | API 请求体与工具参数校验 |
 | 模型 SDK | OpenAI Python SDK（`AsyncOpenAI`）+ `httpx` | 对接本地 Magpie 网关与 DeepSeek 直连配置 |
 | 前端 | 原生 HTML + CSS + JavaScript | 零构建链单页工作台，Web 与桌面端共用 |
 | 排版与公式 | `static/markdown.js` + 内置 KaTeX 0.19.1 | 离线防 XSS Markdown 与 LaTeX 数学公式渲染 |
-| 实时通信 | Server-Sent Events（SSE） | 推送任务状态、思考摘要、流式正文、工具与子 Agent 进展 |
+| 实时通信 | Server-Sent Events（SSE） | 推送任务状态、原始 Thinking、流式正文、工具与子 Agent 进展 |
 | 存储 | 本地 JSON（`~/.myagent/`）+ 进程内存 | 原子持久化会话、配置、附件元数据与后台任务日志 |
 | 桌面壳与打包 | **`pywebview`（Windows WebView2 / macOS WKWebView）+ PyInstaller + `tkinter` + `hdiutil`** | **Windows `MyAgent.exe` / `MyAgent-Setup.exe`；macOS arm64 `MyAgent.app` / DMG** |
 | 协议扩展 | 原生 JSON-RPC 2.0（`asyncio` + `httpx`）+ `PyYAML` | 标准 MCP 客户端（`stdio` / `Streamable HTTP` / `Legacy SSE`）与 `SKILL.md` Frontmatter 解析 |
@@ -95,7 +95,7 @@ myagent/
 | **`GET` / `PUT`** | **`/api/compaction/config`** | **读取与持久化上下文自动压缩开关及阈值（按比例或固定 Token，校验基础占用下限）** |
 | **`POST`** | **`/api/sessions/{session_id}/compact`** | **同会话手动执行 `/compact` 全量上下文压缩（运行中 `409`，空/失败 `422`）** |
 | `GET` | `/api/models` | 可用模型目录（`?refresh=1` 强刷）与目标会话模型选择 |
-| `PATCH` | `/api/models/selection` | 按 `session_id` 切换主模型、effort 与摘要模型（运行中 `409`，非法 `422`） |
+| `PATCH` | `/api/models/selection` | 按 `session_id` 切换主模型、effort、**独立压缩模型与标题模型**（运行中 `409`，非法 `422`） |
 | `POST` / `GET` | `/api/attachments`、`/api/attachments/{attachment_id}` | 上传（魔数校验、10 MB）与读取持久化图片附件 |
 | `GET` | `/api/workspace/file` | 工作目录沙界内位图直读（`no-store`、无 `ETag`、`nosniff`，拒 `.env`/`.svg`） |
 | `GET` / `POST` | `/api/jobs`、`/api/jobs/{job_id}/log`、`/api/jobs/{job_id}/stop` | 后台长耗时命令列表、日志读取与终止进程树 |
@@ -113,7 +113,7 @@ myagent/
 统一包含 `type`、`task_id`、`timestamp`、`data` 与递增 `id`：
 - 任务生命周期：`task.state`、`task.steered`、`task.completed`、`task.failed`、`task.stopped`
 - 会话与上下文：`session.title_updated`、`context.usage`、**`context.compacted`**
-- 思考流：`model.thinking.started`、`model.thinking.delta`、`model.thinking.summary`、`model.thinking.finished`
+- 思考流：`model.thinking.started`、`model.thinking.delta`、`model.thinking.finished`（**仅原文，无摘要事件**）
 - 正文流：`model.message.started`、`model.message.delta`、`model.message`
 - 工具与子 Agent：`tool.started`、`tool.finished`、`subagent.started`、`subagent.updated`、`subagent.finished`
 
@@ -131,7 +131,7 @@ myagent/
 |---|---|---|
 | `MAGPIE_ENABLED` / `MAGPIE_BASE_URL` / `MAGPIE_API_KEY` / `MAGPIE_GATEWAY_FILE` | 本地 Magpie 网关发现与覆盖 | `true` / 可选 / 可选 / `~/.config/magpie/gateway.json` |
 | `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` / `DEEPSEEK_REASONING_EFFORT` | 直连回退配置（如 `deepseek-flash`） | 可选 / 可选 / 可选 / `high` |
-| `THINKING_SUMMARY_MODEL` / `ENABLED` / `THRESHOLD` / `CHUNK_CHARS` / `MAX_CHARS` / `TIMEOUT_SECONDS` / `CONCURRENCY` | 思考摘要默认参数 | 空 / `true` / `100` / `600` / `40` / `30` / `3` |
+| **`COMPACTION_MODEL` / `TITLE_MODEL`** | **独立压缩与标题默认模型；旧 `THINKING_SUMMARY_MODEL` 仅兼容回退到压缩模型** | **空（均跟随主模型）** |
 | `MYAGENT_HOST` / `MYAGENT_PORT` / `MYAGENT_HOME` / `MYAGENT_SKILLS_DIR` | 监听地址、首选端口、用户目录隔离、全局 Skills 覆盖目录 | `127.0.0.1` / `8000` / `~/.myagent` / `~/.agents/skills` |
 
 三层路径模型：`resource_root()`（只读静态资源）、`data_root()`（程序目录与兼容回退 `.env`）、`user_home_dir()`（`~/.myagent/` 存放 `.env`、`config.json`、`mcp.json`、`sessions/`、`attachments/`、`jobs/`、`logs/`、`webview/`），全局 Skills 目录位于 `~/.agents/skills/`。

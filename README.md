@@ -5,16 +5,16 @@
 ## 功能
 
 - 本地 Magpie 多模型网关自动对接（读取 `~/.config/magpie/gateway.json` 拉取已注册模型，同时兼容 DeepSeek 官方 `.env` 直连配置如 `deepseek-flash` 作为回退）。
-- 独立主对话模型、按模型思考强度（Thinking effort）与思考摘要模型切换：输入区提供级联 Model / Thinking effort 弹出菜单，右侧面板同步提供思考强度与摘要模型设置（支持 `none` / `low` / `medium` / `high` / `xhigh` / `max` 按模型动态展示），选择与按模型 effort 偏好持久化至 `%USERPROFILE%\.myagent\config.json` 重启自动恢复。
+- 独立主对话模型、按模型思考强度（Thinking effort）、压缩模型与标题模型切换：两个辅助模型均可分别选择跟随主模型或自定义，选择按会话持久化至 `~/.myagent/config.json`，重启自动恢复。
 - AI 正文流式实时输出与离线安全 Markdown 渲染：逐块推送正文增量并按帧渲染排版，中途停止自动保留已输出内容。
 - Agent 主循环：模型回复 → 工具调用 → 本地执行 → 结果回传模型 → 流式最终回复。
 - 六个内置工具：`read_file`（支持文本与图片）、`write_file`、`list_files`、`run_command`（支持前台执行与 `background=true` 后台长时间命令）、`command_status`、`stop_command`。
 - 会话框发图与多模态预览：支持上传、粘贴截图（`Ctrl+V`）与拖拽图片，待发队列、用户气泡与 `read_file` 图片卡片均支持缩略图及全屏灯箱预览。
 - 后台长时间任务管理：模型训练等长命令可跨对话后台运行，日志落盘至 `%USERPROFILE%\.myagent\jobs\`，右侧面板支持实时查日志与一键停止。
-- 思考过程展示：流式接收 `reasoning_content`，按 600 字分段调用所选摘要模型生成 40 字内摘要并逐段拼接展示；不足 100 字的短思考直接展示原文，长思考点开可查看完整原文。
+- 思考过程展示：流式接收并保存 `reasoning_content` 原文，不生成思考摘要；Thinking 与工具调用一样默认折叠，点击可展开或收起完整原文。
 - 本地 Web 工作台：工作目录、按工作目录分类的持久化历史会话、自动/手动会话标题、模型配置与刷新、流式 Markdown 渲染、思考行、工具卡片、状态、耗时、停止与新建任务。
-- 会话持久化与自动标题：所有会话独立保存至 `%USERPROFILE%\.myagent\sessions\`，重启后完整恢复记忆；新会话首条输入并行调用所选摘要模型自动生成简短标题，用户可随时修改标题。
-- SSE 实时推送任务状态、思考摘要、正文流式增量、会话标题更新、模型消息和工具执行事件。
+- 会话持久化与自动标题：所有会话独立保存至 `~/.myagent/sessions/`，重启后完整恢复记忆；新会话首条输入并行调用独立标题模型自动生成简短标题，用户可随时修改标题。
+- SSE 实时推送任务状态、原始思考增量、正文流式增量、会话标题更新、模型消息和工具执行事件。
 - 执行控制：命令超时、输出截断、工作目录边界、手动停止。
 - 页面刷新后恢复当前会话与正在运行的任务状态。
 - 跨平台桌面启动器与安装包：Windows 提供 `MyAgent.exe` 与单文件安装包 `MyAgent-Setup.exe`；macOS arm64 提供 `MyAgent.app` 与 `MyAgent-macOS-arm64.dmg`。配置文件与会话统一存放在 `~/.myagent`，关闭窗口即退出。
@@ -51,13 +51,9 @@ python -m venv .venv
 | `DEEPSEEK_BASE_URL` | OpenAI 兼容直连接口地址，例如 `https://api.deepseek.com/v1` | 否 |
 | `DEEPSEEK_MODEL` | 直连主模型名称，默认推荐 `deepseek-flash` | 否 |
 | `DEEPSEEK_REASONING_EFFORT` | 思考强度，可选 `low` / `high` / `max`，默认 `high` | 否 |
-| `THINKING_SUMMARY_MODEL` | 默认思考摘要模型 ID（留空则跟随主模型，工作台切换优先） | 否 |
-| `THINKING_SUMMARY_ENABLED` | 是否启用思考摘要，默认 `true` | 否 |
-| `THINKING_SUMMARY_THRESHOLD` | 触发摘要的单段最小字符数，默认 `100` | 否 |
-| `THINKING_SUMMARY_CHUNK_CHARS` | 思考分段上限，默认 `600`；向前回看 100 字寻找句号或换行分界 | 否 |
-| `THINKING_SUMMARY_MAX_CHARS` | 每段摘要目标长度，默认 `40` | 否 |
-| `THINKING_SUMMARY_TIMEOUT_SECONDS` | 单段摘要超时秒数，默认 `30` | 否 |
-| `THINKING_SUMMARY_CONCURRENCY` | 摘要并发上限，默认 `3` | 否 |
+| `COMPACTION_MODEL` | 默认上下文压缩模型 ID（留空则跟随主模型，工作台独立选择优先） | 否 |
+| `TITLE_MODEL` | 默认自动标题模型 ID（留空则跟随主模型，工作台独立选择优先） | 否 |
+| `THINKING_SUMMARY_MODEL` | 已废弃；仅作为 `COMPACTION_MODEL` 的旧配置兼容回退，不再生成思考摘要 | 否 |
 | `MYAGENT_HOST` | 监听地址，默认 `127.0.0.1` | 否 |
 | `MYAGENT_PORT` | 监听端口，默认 `8000` | 否 |
 
@@ -196,7 +192,7 @@ MYAGENT_PORT=8123 \
 - 包含“写入”：写入 `generated/hello.txt`，用于验证写文件与结果展示。
 - 包含“Markdown”或“排版”：返回包含标题、加粗、表格、引用、嵌套列表、代码块、安全链接与 XSS 探针文本的回复，用于验证 Markdown 渲染与安全转义。
 
-假模型同时响应摘要请求（system prompt 含“思考摘要器”），因此可以完整验证摘要逐段出现、点击思考行展开原文、刷新后思考与摘要恢复。
+假模型会返回原始思考内容，可验证 Thinking 默认折叠、点击展开原文、刷新后原文恢复，以及独立标题模型生成标题；不会再发起思考摘要请求。
 
 ## 项目结构
 
@@ -208,7 +204,7 @@ app/
   attachments.py     图片附件魔数校验、持久化与多模态 Data URI 展开
   background_jobs.py 后台长时间命令进程与日志管理
   magpie.py          本地 Magpie 网关自动发现与 /v1/models 目录拉取
-  model_manager.py   多模型目录管理、主/摘要模型选择与持久化
+  model_manager.py   多模型目录管理、主模型/压缩模型/标题模型选择与持久化
   desktop.py         桌面启动器、后台服务与原生窗口
   schemas.py         API 与工具数据结构
   agent.py           Agent 主循环与正文流式推送

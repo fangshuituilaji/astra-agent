@@ -405,7 +405,7 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
         finally:
             gateway.stop()
 
-    def test_sessions_keep_independent_models_efforts_and_summary_across_switches_and_restart(self):
+    def test_sessions_keep_independent_models_efforts_and_auxiliary_models_across_switches_and_restart(self):
         gateway = _RecordedGatewayServer()
         addr, _ = gateway.start()
         try:
@@ -426,14 +426,15 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
                 config_file=self.config_file,
             )
             with TestClient(app) as client:
-                # 1) 会话 A 选用 deepseek/deepseek-flash（effort=none，summary=follow）
+                # 1) 会话 A 选用 deepseek/deepseek-flash（effort=none，压缩/标题均跟随）
                 p_a = client.patch(
                     "/api/models/selection",
                     json={
                         "main_source": "magpie",
                         "main_model": "deepseek/deepseek-flash",
                         "reasoning_effort": "none",
-                        "summary_mode": "follow",
+                        "compaction_mode": "follow",
+                        "title_mode": "follow",
                     },
                 )
                 self.assertEqual(p_a.status_code, 200)
@@ -445,7 +446,7 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
                 sess_a = t_a1.json()["session"]["id"]
                 self.wait_session_idle(client, sess_a)
 
-                # 2) 新建会话 B，改为 kimi/k3.1-pro（effort=high，summary=auto/step-5）
+                # 2) 新建会话 B，主模型改为 kimi，压缩与标题独立选择
                 client.post("/api/session/new")
                 p_b = client.patch(
                     "/api/models/selection",
@@ -453,9 +454,12 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
                         "main_source": "magpie",
                         "main_model": "kimi/k3.1-pro",
                         "reasoning_effort": "high",
-                        "summary_mode": "custom",
-                        "summary_source": "magpie",
-                        "summary_model": "auto/step-5",
+                        "compaction_mode": "custom",
+                        "compaction_source": "magpie",
+                        "compaction_model": "auto/step-5",
+                        "title_mode": "custom",
+                        "title_source": "magpie",
+                        "title_model": "deepseek/deepseek-flash",
                     },
                 )
                 self.assertEqual(p_b.status_code, 200)
@@ -472,7 +476,8 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
                 self.assertEqual(sel_a.status_code, 200)
                 self.assertEqual(sel_a.json()["model"], "deepseek/deepseek-flash")
                 self.assertEqual(sel_a.json()["reasoning_effort"], "none")
-                self.assertTrue(sel_a.json()["summary_follows_main"])
+                self.assertTrue(sel_a.json()["compaction_follows_main"])
+                self.assertTrue(sel_a.json()["title_follows_main"])
 
                 req_count_before = len(gateway.requests)
                 t_a2 = client.post(
@@ -534,7 +539,7 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
                 self.assertEqual(b_stream_reqs[-1]["model"], "auto/step-5")
                 self.assertEqual(b_stream_reqs[-1]["reasoning_effort"], "xhigh")
 
-            # 5) 模拟重启软件，确认 A 与 B 各自的独立模型配置与摘要模型完整恢复
+            # 5) 模拟重启软件，确认 A 与 B 各自的主模型与双辅助模型完整恢复
             app_restarted = create_app(
                 settings=magpie_settings,
                 sessions_dir=self.sessions_dir,
@@ -544,13 +549,16 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
                 state_a = client.post(f"/api/sessions/{sess_a}/select").json()
                 self.assertEqual(state_a["model"], "deepseek/deepseek-flash")
                 self.assertEqual(state_a["reasoning_effort"], "none")
-                self.assertTrue(state_a["summary_follows_main"])
+                self.assertTrue(state_a["compaction_follows_main"])
+                self.assertTrue(state_a["title_follows_main"])
 
                 state_b = client.post(f"/api/sessions/{sess_b}/select").json()
                 self.assertEqual(state_b["model"], "auto/step-5")
                 self.assertEqual(state_b["reasoning_effort"], "xhigh")
-                self.assertFalse(state_b["summary_follows_main"])
-                self.assertEqual(state_b["summary_model"], "auto/step-5")
+                self.assertFalse(state_b["compaction_follows_main"])
+                self.assertEqual(state_b["compaction_model"], "auto/step-5")
+                self.assertFalse(state_b["title_follows_main"])
+                self.assertEqual(state_b["title_model"], "deepseek/deepseek-flash")
         finally:
             gateway.stop()
 

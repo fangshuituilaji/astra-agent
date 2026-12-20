@@ -177,7 +177,7 @@ def serialize_history_for_compaction(
     *,
     extra_instructions: str | None = None,
 ) -> str:
-    """将对话轨迹序列化为纯净文本供思考摘要模型总结（不含 system_prompt/tools/Base64）。"""
+    """将对话轨迹序列化为纯净文本供独立压缩模型总结（不含 system_prompt/tools/Base64）。"""
     blocks: list[str] = []
     turn_index = 0
 
