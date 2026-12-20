@@ -167,6 +167,7 @@ class NativePackagingContractTests(unittest.TestCase):
     def test_macos_installer_build_returns_arm64_dmg_and_uses_hdiutil(self):
         dmg_path = self.dist / "Astra-macOS-arm64.dmg"
         dmg_path.write_bytes(b"fake-dmg")
+        (self.dist / "Astra.app").mkdir()
         command_calls: list[list[str]] = []
 
         def fake_run(command, **kwargs):
@@ -198,18 +199,25 @@ class NativePackagingContractTests(unittest.TestCase):
         self.assertTrue(any(command[0].endswith("hdiutil") for command in command_calls))
         self.assertFalse(any("Astra-Setup.spec" in command for command in command_calls))
 
-    @unittest.skipUnless(sys.platform == "darwin", "仅在 macOS 上验证真实符号链接")
-    def test_macos_dmg_source_pairs_app_with_applications_alias(self):
+    @unittest.skipUnless(sys.platform == "darwin", "仅在 macOS 上验证真实文件复制与符号链接")
+    def test_macos_dmg_source_copies_app_and_pairs_it_with_applications_alias(self):
         app_bundle = self.dist / "Astra.app"
-        app_bundle.mkdir()
+        (app_bundle / "Contents").mkdir(parents=True)
+        marker = app_bundle / "Contents" / "marker.txt"
+        marker.write_text("independent-app-copy", encoding="utf-8")
         with tempfile.TemporaryDirectory() as temp_dir:
             source = build_installer._prepare_macos_dmg_source(app_bundle, Path(temp_dir))
             self.assertEqual(
                 {path.name for path in source.iterdir()},
                 {"Astra.app", "Applications"},
             )
-            self.assertTrue((source / "Astra.app").is_symlink())
-            self.assertEqual((source / "Astra.app").resolve(), app_bundle)
+            self.assertFalse((source / "Astra.app").is_symlink())
+            self.assertEqual(
+                (source / "Astra.app" / "Contents" / "marker.txt").read_text(encoding="utf-8"),
+                "independent-app-copy",
+            )
+            marker.unlink()
+            self.assertTrue((source / "Astra.app" / "Contents" / "marker.txt").is_file())
             self.assertTrue((source / "Applications").is_symlink())
             self.assertEqual((source / "Applications").readlink(), Path("/Applications"))
 
@@ -293,7 +301,7 @@ class NativePackagingContractTests(unittest.TestCase):
                 source = Path(command[command.index("-srcfolder") + 1])
                 source_snapshots.append(
                     (
-                        (source / "Astra.app").is_symlink(),
+                        (source / "Astra.app").is_dir() and not (source / "Astra.app").is_symlink(),
                         (source / "Applications").is_symlink(),
                     )
                 )

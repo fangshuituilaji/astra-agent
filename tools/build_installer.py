@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import shutil
 import tempfile
 import zipfile
 from pathlib import Path
@@ -76,7 +77,7 @@ def _build_macos_dmg(rebuild_desktop: bool = True) -> Path:
 def _prepare_macos_dmg_source(app_bundle: Path, temp_root: Path) -> Path:
     source = temp_root / "dmg-root"
     source.mkdir()
-    (source / app_bundle.name).symlink_to(app_bundle, target_is_directory=True)
+    shutil.copytree(app_bundle, source / app_bundle.name, symlinks=True)
     (source / "Applications").symlink_to("/Applications", target_is_directory=True)
     return source
 
