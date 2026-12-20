@@ -3,7 +3,7 @@
 
 import os
 
-from PyInstaller.utils.hooks import collect_all
+from PyInstaller.utils.hooks import collect_all, get_package_paths
 
 
 project_root = SPECPATH  # noqa: F821 - PyInstaller 注入
@@ -22,6 +22,15 @@ for package in ("webview", "pythonnet", "clr_loader"):
     datas += package_datas
     binaries += package_binaries
     hiddenimports += package_hiddenimports
+
+webview_lib = os.path.join(get_package_paths("webview")[1], "lib")
+for dll_name in (
+    "Microsoft.Web.WebView2.Core.dll",
+    "Microsoft.Web.WebView2.WinForms.dll",
+    "WebBrowserInterop.x64.dll",
+    "WebBrowserInterop.x86.dll",
+):
+    binaries.append((os.path.join(webview_lib, dll_name), "."))
 
 a = Analysis(
     [os.path.join(project_root, "app", "desktop.py")],

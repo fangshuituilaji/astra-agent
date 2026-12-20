@@ -45,6 +45,28 @@ def create_payload_zip(dist_dir: Path = build_desktop.DIST_DIR, output_zip: Path
     return output_zip
 
 
+def validate_windows_payload_zip(output_zip: Path = PAYLOAD_ZIP) -> None:
+    """确认安装载荷保留了绿色版所需的 WebView2 与 pywebview 运行时文件。"""
+    with zipfile.ZipFile(output_zip) as archive:
+        names = set(archive.namelist())
+    required = {
+        *(
+            f"_internal/{name}"
+            for name in build_desktop.WINDOWS_WEBVIEW_ROOT_FILES
+        ),
+        *(
+            f"_internal/{relative}"
+            for relative in build_desktop.WINDOWS_WEBVIEW_NATIVE_FILES
+        ),
+    }
+    missing = sorted(required - names)
+    if missing:
+        listed_paths = "\n".join(f"  - {name}" for name in missing)
+        raise SystemExit(
+            f"Windows 安装载荷缺少 WebView2 运行时文件：{output_zip}\n{listed_paths}"
+        )
+
+
 def _build_macos_dmg(rebuild_desktop: bool = True) -> Path:
     if rebuild_desktop:
         build_desktop.build()
@@ -89,6 +111,7 @@ def build(rebuild_desktop: bool = True) -> Path:
         build_desktop.build()
     build_desktop.ensure_icon()
     create_payload_zip()
+    validate_windows_payload_zip()
     subprocess.run(
         [
             sys.executable,
