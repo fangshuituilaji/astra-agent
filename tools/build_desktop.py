@@ -14,6 +14,32 @@ EXE_PATH = DIST_DIR / "MyAgent.exe"
 APP_PATH = ROOT / "dist" / "MyAgent.app"
 ENV_FILES = (".env.example",)
 FORBIDDEN_ENV_FILES = (".env",)
+SENSITIVE_FILE_NAMES = frozenset({".env", "config.json", "mcp.json"})
+SENSITIVE_DIRECTORY_NAMES = frozenset({"sessions", "attachments", "logs", "webview"})
+
+
+def is_sensitive_artifact_path(relative_path: Path) -> bool:
+    sensitive_names = SENSITIVE_FILE_NAMES | SENSITIVE_DIRECTORY_NAMES
+    return any(part.lower() in sensitive_names for part in relative_path.parts)
+
+
+def find_sensitive_artifact_paths(root: Path) -> list[Path]:
+    return [
+        item.relative_to(root)
+        for item in sorted(root.rglob("*"))
+        if is_sensitive_artifact_path(item.relative_to(root))
+    ]
+
+
+def validate_macos_artifact_content(app_path: Path) -> None:
+    if not app_path.is_dir():
+        raise SystemExit(f"未找到构建产物：{app_path}")
+    sensitive_paths = find_sensitive_artifact_paths(app_path)
+    if sensitive_paths:
+        listed_paths = "\n".join(f"  - {path.as_posix()}" for path in sensitive_paths)
+        raise SystemExit(
+            f"macOS 产物包含敏感文件或用户数据，拒绝打包：{app_path}\n{listed_paths}"
+        )
 
 
 def ensure_icon() -> Path:
@@ -68,9 +94,9 @@ def build() -> Path:
     if sys.platform == "darwin":
         if not APP_PATH.is_dir():
             raise SystemExit(f"未找到构建产物：{APP_PATH}")
+        validate_macos_artifact_content(APP_PATH)
         sync_dist_env_files(root=ROOT, dist_dir=APP_PATH)
         _validate_static_assets(ROOT / "static", APP_PATH / "Contents" / "Resources" / "static")
-        _remove_forbidden_env_files(APP_PATH)
         return APP_PATH
     if not EXE_PATH.is_file():
         raise SystemExit(f"未找到构建产物：{EXE_PATH}")
@@ -111,6 +137,7 @@ def _remove_forbidden_env_files(root: Path) -> None:
 
 
 def _validate_macos_static_assets(app_path: Path) -> None:
+    validate_macos_artifact_content(app_path)
     if not app_path.is_dir():
         raise SystemExit(f"未找到构建产物：{app_path}")
     _validate_static_assets(
