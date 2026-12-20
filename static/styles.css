@@ -90,22 +90,25 @@ button { cursor: pointer; }
 .brand {
   display: flex;
   align-items: center;
+  height: 28px;
   gap: 9px;
   font-weight: 600;
-  font-size: 16.5px;
+  font-size: 18px;
+  line-height: 1;
   letter-spacing: -0.02em;
   color: var(--ink);
   white-space: nowrap;
 }
 
 .logo {
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   display: grid;
   place-items: center;
+  line-height: 1;
   flex: none;
 }
-.logo svg { width: 22px; height: 22px; }
+.logo svg { width: 26px; height: 26px; }
 
 .circle-icon-btn {
   width: 34px;
@@ -144,7 +147,7 @@ button { cursor: pointer; }
   transition: background .15s ease;
 }
 .new-task:hover { background: var(--gray-pill); }
-.new-task svg { color: var(--ink-2); flex: none; }
+.new-task svg { width: 18px; height: 18px; color: var(--ink-2); flex: none; }
 
 .nav-label {
   font-size: 11px;
@@ -201,14 +204,14 @@ button { cursor: pointer; }
 .ws-group.collapsed .ws-group-caret { transform: rotate(-90deg); }
 
 .ws-group-icon {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   color: #747775;
   flex: none;
   display: grid;
   place-items: center;
 }
-.ws-group-icon svg { width: 14px; height: 14px; }
+.ws-group-icon svg { width: 16px; height: 16px; }
 
 .ws-group-name {
   flex: 1;
@@ -269,15 +272,15 @@ button { cursor: pointer; }
 }
 
 .session-item-icon {
-  width: 14px;
-  height: 14px;
+  width: 18px;
+  height: 18px;
   flex: none;
   color: #80868b;
   display: grid;
   place-items: center;
 }
 .session-item.active .session-item-icon { color: var(--sky-active-ink); }
-.session-item-icon svg { width: 14px; height: 14px; }
+.session-item-icon svg { width: 18px; height: 18px; }
 .session-running-spin {
   width: 12px;
   height: 12px;
@@ -329,8 +332,8 @@ button { cursor: pointer; }
 .session-item:focus-within .session-actions { opacity: 1; }
 
 .session-action {
-  width: 22px;
-  height: 22px;
+  width: 30px;
+  height: 30px;
   border: 0;
   background: transparent;
   color: #747775;
@@ -341,7 +344,7 @@ button { cursor: pointer; }
 }
 .session-action:hover { background: rgba(11, 87, 208, 0.1); color: var(--ink); }
 .session-action.delete:hover { background: var(--red-soft); color: var(--red); }
-.session-action svg { width: 13px; height: 13px; }
+.session-action svg { width: 17px; height: 17px; }
 
 /* 侧栏底部操作区 */
 .sidebar-foot {
@@ -485,8 +488,8 @@ button { cursor: pointer; }
 .crumb.editing .crumb-edit-hint { display: inline; animation: fadeIn .25s ease both; }
 
 .crumb-edit {
-  width: 26px;
-  height: 26px;
+  width: 30px;
+  height: 30px;
   border: 0;
   background: transparent;
   color: #80868b;
@@ -497,7 +500,7 @@ button { cursor: pointer; }
   flex: none;
 }
 .crumb-edit:hover { background: var(--gray-pill); color: var(--ink); }
-.crumb-edit svg { width: 13px; height: 13px; }
+.crumb-edit svg { width: 17px; height: 17px; }
 
 .topbar-right { min-width: 1px; }
 
@@ -571,6 +574,7 @@ button { cursor: pointer; }
 }
 
 .workspace {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -751,14 +755,14 @@ button { cursor: pointer; }
   place-items: center;
   font-size: 12px;
   font-weight: 700;
-  margin-top: 2px;
+  margin-top: 0;
 }
 .avatar.agent { background: transparent; }
 .avatar.notice { background: var(--tonal); color: var(--ink-2); }
 .avatar svg { width: 22px; height: 22px; }
 
 .content { min-width: 0; flex: 1; }
-.meta { display: flex; gap: 8px; align-items: center; margin: 2px 0 8px; font-size: 13.5px; color: var(--muted); }
+.meta { display: flex; gap: 8px; align-items: center; min-height: 26px; margin: 0 0 8px; font-size: 16px; line-height: 1.4; color: var(--muted); }
 .meta strong { font-weight: 600; color: var(--ink); }
 .meta time { color: #8b9199; font-size: 12.5px; }
 .text { color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; font-size: 16px; }
@@ -2242,7 +2246,7 @@ kbd {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 6px 28px 28px;
+  padding: 6px 28px 76px;
   contain: layout style;
 }
 
@@ -2260,6 +2264,64 @@ kbd {
   margin-bottom: 4px;
 }
 .tasks-view-switch-wrap .view-switch { margin-top: 0; }
+
+.task-return-wrap {
+  position: absolute;
+  left: 50%;
+  bottom: 28px;
+  z-index: 20;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.task-return-btn {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(214, 226, 244, 0.95);
+  background: rgba(255, 255, 255, 0.9);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: var(--ink-2);
+  box-shadow: 0 6px 20px rgba(32, 74, 135, 0.14), 0 2px 6px rgba(0, 0, 0, 0.05);
+  display: grid;
+  place-items: center;
+  user-select: none;
+  -webkit-user-select: none;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate(-50%, 6px) scale(.92);
+  transition: opacity .2s var(--ease), transform .22s var(--ease), visibility .2s ease, background .16s ease, color .16s ease, border-color .16s ease, box-shadow .18s ease;
+}
+
+.task-return-btn svg { width: 17px; height: 17px; display: block; }
+.task-return-wrap.visible .task-return-btn {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translate(-50%, 0) scale(1);
+}
+.task-return-wrap.visible .task-return-btn:hover {
+  background: #fff;
+  color: var(--accent);
+  border-color: #bfd7fb;
+  box-shadow: 0 10px 26px rgba(26, 115, 232, 0.18), 0 2px 8px rgba(0, 0, 0, 0.06);
+  transform: translate(-50%, -2px) scale(1.03);
+}
+.task-return-wrap.visible .task-return-btn:active {
+  transform: translate(-50%, 0) scale(.94);
+}
+.task-return-btn:focus-visible {
+  outline: none;
+  border-color: #90c8ff;
+  box-shadow: 0 0 0 3px rgba(26, 115, 232, 0.16), 0 8px 22px rgba(26, 115, 232, 0.16);
+}
 
 .gem-surface-card {
   background: rgba(255, 255, 255, 0.96);

@@ -1,0 +1,236 @@
+"""设置入口、图标细节、品牌排版与任务返回按钮的防回归测试。"""
+
+from __future__ import annotations
+
+import json
+import re
+import unittest
+
+from tests.test_scroll_bottom import (
+    INDEX_HTML,
+    STYLES_CSS,
+    _find_by_id,
+    _find_first_by_class,
+    _node_classes,
+    _parse_html_tree,
+    _walk_elements,
+    run_app_js_scenario,
+)
+
+
+STYLES = STYLES_CSS.read_text(encoding="utf-8")
+
+
+class UiPolishStaticTests(unittest.TestCase):
+    def test_settings_label_replaces_legacy_tools_entry_everywhere(self):
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        tree = _parse_html_tree(html)
+        entry = _find_by_id(tree, "openToolsBtn")
+        modal = _find_by_id(tree, "toolsModal")
+        self.assertIsNotNone(entry)
+        self.assertIsNotNone(modal)
+        self.assertIn("设置", json_text(entry))
+        self.assertEqual(entry["attrs"].get("aria-controls"), "toolsModal")
+        self.assertEqual(modal["attrs"].get("aria-label"), "设置")
+        self.assertEqual(_find_by_id(modal, "toolsModalTabs")["attrs"].get("aria-label"), "设置分类")
+        modal_title = _find_first_by_class(modal, "tools-modal-title")
+        self.assertEqual(modal_title["children"], [{"text": "设置"}])
+        close_button = _find_by_id(modal, "toolsModalClose")
+        self.assertEqual(close_button["attrs"].get("aria-label"), "关闭设置")
+        self.assertIn("关闭设置", json_text(modal))
+        self.assertNotIn("内置工具与环境", html)
+
+    def test_highlighted_action_icons_have_refined_geometry(self):
+        tree = _parse_html_tree(INDEX_HTML.read_text(encoding="utf-8"))
+        expected_paths = {
+            "edit": "M13.75 6.75 17.25 10.25M4 20l4.25-1 10.5-10.5a2.12 2.12 0 0 0-3-3L5.25 16 4 20Z",
+            "trash": "M4 7h16M9 7V4.5h6V7M6.5 7l.8 12.1h9.4L17.5 7M10 10.5v5.5M14 10.5v5.5",
+            "spark": "M11.2 2.8c.55 3.85 2.15 5.45 6 6-3.85.55-5.45 2.15-6 6-.55-3.85-2.15-5.45-6-6 3.85-.55 5.45-2.15 6-6Z",
+            "chat": "M5 5h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9l-5 3v-3H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z",
+        }
+        for symbol_id, expected in expected_paths.items():
+            symbol = _find_by_id(tree, symbol_id)
+            self.assertIsNotNone(symbol)
+            paths = [node for node in _walk_elements(symbol) if node["tag"] == "path"]
+            path_data = [node["attrs"].get("d", "") for node in paths]
+            self.assertEqual(path_data, [expected])
+            for node in paths:
+                self.assertEqual(node["attrs"].get("stroke-width"), "1.8")
+                self.assertEqual(node["attrs"].get("stroke-linejoin"), "round")
+
+        crumb_icon = _find_by_id(tree, "crumbWrap")
+        self.assertEqual(svg_use_hrefs(crumb_icon), ["#edit"])
+
+        entry_icon = _find_by_id(tree, "newTask")
+        self.assertIsNotNone(entry_icon)
+        self.assertEqual(svg_use_hrefs(entry_icon), ["#spark"])
+        crumb_edit = _find_by_id(tree, "editCrumbTitle")
+        self.assertEqual(svg_use_hrefs(crumb_edit), ["#edit"])
+
+    def test_action_icons_and_touch_targets_are_large_enough(self):
+        rules = css_rules()
+        self.assertEqual(rules[".session-item-icon"]["width"], "18px")
+        self.assertEqual(rules[".session-item-icon svg"]["width"], "18px")
+        self.assertEqual(rules[".session-action"]["width"], "30px")
+        self.assertEqual(rules[".session-action"]["height"], "30px")
+        self.assertEqual(rules[".session-action svg"]["width"], "17px")
+        self.assertEqual(rules[".session-action svg"]["height"], "17px")
+        self.assertEqual(rules[".ws-group-icon"]["width"], "16px")
+        self.assertEqual(rules[".ws-group-icon svg"]["width"], "16px")
+        self.assertEqual(rules[".crumb-edit"]["width"], "30px")
+        self.assertEqual(rules[".crumb-edit"]["height"], "30px")
+        self.assertEqual(rules[".crumb-edit svg"]["width"], "17px")
+        self.assertEqual(rules[".crumb-edit svg"]["height"], "17px")
+        self.assertEqual(rules[".new-task svg"]["width"], "18px")
+        self.assertEqual(rules[".new-task svg"]["height"], "18px")
+
+    def test_agent_brand_is_centered_and_larger_than_tool_label(self):
+        rules = css_rules()
+        brand = rules[".brand"]
+        self.assertIn("height", brand)
+        self.assertIn("28px", brand.values())
+        self.assertEqual(brand.get("align-items"), "center")
+        self.assertIn("18px", brand.values())
+        logo = rules[".logo"]
+        self.assertIn("28px", logo.values())
+        self.assertEqual(logo.get("line-height"), "1")
+        self.assertIn("26px", rules[".logo svg"].values())
+        agent_font = parse_px(rules[".meta"]["font-size"])
+        tool_font = parse_px(rules[".tool-name"]["font-size"])
+        self.assertGreater(agent_font, tool_font)
+        self.assertEqual(rules[".meta"].get("align-items"), "center")
+        self.assertEqual(rules[".avatar"].get("place-items"), "center")
+
+    def test_task_return_button_is_anchored_below_scrollable_task_view(self):
+        tree = _parse_html_tree(INDEX_HTML.read_text(encoding="utf-8"))
+        tasks = _find_by_id(tree, "tasksView")
+        self.assertIsNotNone(tasks)
+        button = _find_by_id(tree, "backToChatBtn")
+        self.assertIsNotNone(button)
+        self.assertIsNone(_find_by_id(tasks, "backToChatBtn"), "返回按钮必须位于任务滚动区之外")
+        self.assertEqual(button["tag"], "button")
+        self.assertIn("task-return-btn", _node_classes(button))
+        self.assertEqual(svg_use_hrefs(button), ["#arrowLeft"])
+        self.assertEqual(button["attrs"].get("aria-label"), "返回会话")
+        self.assertEqual(button["attrs"].get("title"), "返回会话")
+        self.assertEqual(button["attrs"].get("type"), "button")
+        self.assertIn("tabindex", button["attrs"])
+        self.assertEqual(_find_by_id(tree, "arrowLeft")["tag"], "symbol")
+        wrapper = _find_by_id(tree, "taskReturnWrap")
+        self.assertEqual(wrapper["attrs"].get("id"), "taskReturnWrap")
+        rules = css_rules()
+        self.assertEqual(rules[".task-return-wrap"]["position"], "absolute")
+        self.assertEqual(rules[".tasks-view"]["padding"], "6px 28px 76px")
+        self.assertEqual(rules[".task-return-btn"]["position"], "absolute")
+        self.assertEqual(rules[".task-return-btn"]["border-radius"], "50%")
+        self.assertIn("36px", rules[".task-return-btn"].values())
+        self.assertIn("pointer-events", rules[".task-return-wrap"])
+
+
+class UiPolishStateMachineTests(unittest.TestCase):
+    def test_return_button_only_appears_in_tasks_and_restores_chat(self):
+        run_app_js_scenario(
+            """
+            const button = h.doc.getElementById("backToChatBtn");
+            const wrap = h.doc.getElementById("taskReturnWrap");
+            const focusedBefore = h.doc.activeElement;
+            h.assert.ok(button, "必须存在任务返回按钮");
+            h.assert.ok(wrap, "必须存在任务返回按钮定位容器");
+            h.assert.strictEqual(button.getAttribute("aria-hidden"), "true");
+            h.assert.strictEqual(button.tabIndex, -1);
+            h.assert.ok(!wrap.classList.contains("visible"));
+            h.doc.getElementById("viewTabTasks").click();
+            h.assert.strictEqual(h.doc.getElementById("conversationView").hidden, true);
+            h.assert.strictEqual(h.doc.getElementById("tasksView").hidden, false);
+            h.assert.strictEqual(button.getAttribute("aria-hidden"), "false");
+            h.assert.strictEqual(button.tabIndex, 0);
+            h.assert.ok(wrap.classList.contains("visible"));
+            h.assert.ok(h.doc.activeElement === focusedBefore, "切入任务视图不得抢走输入焦点");
+            h.doc.getElementById("viewTabChat").click();
+            h.assert.strictEqual(button.getAttribute("aria-hidden"), "true");
+            h.assert.strictEqual(button.tabIndex, -1);
+            h.assert.ok(h.doc.activeElement === focusedBefore, "返回会话不得抢走输入焦点");
+            h.assert.ok(!wrap.classList.contains("visible"));
+            h.doc.getElementById("viewTabTasks").click();
+            h.clickElement(button);
+            h.assert.strictEqual(h.doc.getElementById("tasksView").hidden, true);
+            h.assert.strictEqual(h.doc.getElementById("conversationView").hidden, false);
+            h.assert.strictEqual(button.getAttribute("aria-hidden"), "true");
+            h.assert.strictEqual(button.tabIndex, -1);
+            """,
+            initial_state={
+                "session": {
+                    "id": "sess_ui_return",
+                    "title": "返回按钮回归",
+                    "has_content": True,
+                    "workspace": "/tmp/astra-ui",
+                    "transcript": [
+                        {"kind": "user", "content": "保留草稿", "timestamp": "2026-01-01T00:00:00Z"},
+                        {"kind": "assistant", "content": "保留会话", "timestamp": "2026-01-01T00:00:01Z"},
+                    ],
+                },
+            },
+        )
+
+    def test_return_button_click_does_not_discard_transcript_or_focus(self):
+        run_app_js_scenario(
+            """
+            const focusedBefore = h.doc.activeElement;
+            h.doc.getElementById("viewTabTasks").click();
+            const button = h.doc.getElementById("backToChatBtn");
+            h.clickElement(button);
+            h.assert.strictEqual(h.doc.getElementById("conversationView").hidden, false);
+            h.assert.ok(h.messagesEl.textContent.includes("保留会话"));
+            h.assert.ok(h.messagesEl.textContent.includes("保留草稿"));
+            h.assert.ok(h.doc.activeElement === focusedBefore);
+            """,
+            initial_state={
+                "session": {
+                    "id": "sess_ui_return_state",
+                    "title": "返回后状态保留",
+                    "has_content": True,
+                    "workspace": "/tmp/astra-ui",
+                    "transcript": [
+                        {"kind": "user", "content": "保留草稿", "timestamp": "2026-01-01T00:00:00Z"},
+                        {"kind": "assistant", "content": "保留会话", "timestamp": "2026-01-01T00:00:01Z"},
+                    ],
+                },
+            },
+        )
+
+
+def json_text(node) -> str:
+    return json.dumps(node, ensure_ascii=False)
+
+
+def svg_use_hrefs(node) -> list[str]:
+    return [
+        child["attrs"].get("href")
+        for child in _walk_elements(node)
+        if child["tag"] == "use"
+    ]
+
+
+def parse_px(value: str) -> float:
+    match = re.fullmatch(r"([0-9.]+)px", value or "")
+    if not match:
+        raise AssertionError(f"无法解析像素字号：{value!r}")
+    return float(match.group(1))
+
+
+def css_rules() -> dict[str, dict[str, str]]:
+    cleaned = re.sub(r"/\*[\s\S]*?\*/", "", STYLES)
+    rules = {}
+    for match in re.finditer(r"([^{}]+)\{([^{}]+)\}", cleaned):
+        selector = " ".join(match.group(1).split())
+        declarations = {}
+        for declaration in match.group(2).split(";"):
+            if ":" in declaration:
+                key, value = declaration.split(":", 1)
+                declarations[key.strip()] = " ".join(value.split())
+        rules.setdefault(selector, {}).update(declarations)
+    return rules
+
+
+if __name__ == "__main__":
+    unittest.main()

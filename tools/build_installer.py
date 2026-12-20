@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -49,25 +50,35 @@ def _build_macos_dmg(rebuild_desktop: bool = True) -> Path:
     build_desktop.validate_macos_artifact_content(APP_PATH)
     build_desktop._validate_macos_static_assets(APP_PATH)
     DMG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
-        [
-            "hdiutil",
-            "create",
-            "-volname",
-            "Astra",
-            "-srcfolder",
-            str(APP_PATH),
-            "-ov",
-            "-format",
-            "UDZO",
-            str(DMG_PATH),
-        ],
-        cwd=ROOT,
-        check=True,
-    )
+    with tempfile.TemporaryDirectory(prefix="astra-dmg-") as temp_dir:
+        source = _prepare_macos_dmg_source(APP_PATH, Path(temp_dir))
+        subprocess.run(
+            [
+                "hdiutil",
+                "create",
+                "-volname",
+                "Astra",
+                "-srcfolder",
+                str(source),
+                "-ov",
+                "-format",
+                "UDZO",
+                str(DMG_PATH),
+            ],
+            cwd=ROOT,
+            check=True,
+        )
     if not DMG_PATH.is_file():
         raise SystemExit(f"未找到安装包产物：{DMG_PATH}")
     return DMG_PATH
+
+
+def _prepare_macos_dmg_source(app_bundle: Path, temp_root: Path) -> Path:
+    source = temp_root / "dmg-root"
+    source.mkdir()
+    (source / app_bundle.name).symlink_to(app_bundle, target_is_directory=True)
+    (source / "Applications").symlink_to("/Applications", target_is_directory=True)
+    return source
 
 
 def build(rebuild_desktop: bool = True) -> Path:
