@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shlex
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -13,6 +16,29 @@ from app.tools.base import ToolContext
 from app.tools.commands import MAX_COMMAND_OUTPUT_BYTES, _read_stream
 from app.tools.files import MAX_READ_BYTES, MAX_WRITE_BYTES
 from app.tools.registry import build_default_registry
+
+
+def _posix_process_running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    try:
+        state = subprocess.check_output(
+            ["ps", "-o", "stat=", "-p", str(pid)], text=True
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return False
+    return not state.startswith("Z")
+
+
+def _kill_posix_process(pid: int | None) -> None:
+    if pid is None:
+        return
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
 
 
 class ToolTestCase(unittest.TestCase):
@@ -175,6 +201,86 @@ class CommandToolTests(ToolTestCase):
         self.assertEqual(result.error.code, "command_timeout")
         self.assertTrue(result.data["timed_out"])
         self.assertLess(result.duration_ms, 8000)
+
+    @unittest.skipIf(os.name == "nt", "POSIX 独立进程组行为")
+    def test_posix_timeout_terminates_entire_process_group(self):
+        shell_pid_file = self.root / "shell.pid"
+        shell_pgid_file = self.root / "shell.pgid"
+        child_pid_file = self.root / "child.pid"
+        command = (
+            f"echo $$ > {shlex.quote(str(shell_pid_file))}; "
+            f"ps -o pgid= -p $$ | tr -d ' ' > {shlex.quote(str(shell_pgid_file))}; "
+            f"sleep 30 >/dev/null 2>&1 & echo $! > {shlex.quote(str(child_pid_file))}; "
+            "wait"
+        )
+        shell_pid = None
+        child_pid = None
+        try:
+            result = self.execute(
+                "run_command", {"command": command, "timeout_seconds": 0.2}
+            )
+            self.assertFalse(result.ok)
+            self.assertEqual(result.error.code, "command_timeout")
+            shell_pid = int(shell_pid_file.read_text(encoding="utf-8").strip())
+            shell_pgid = int(shell_pgid_file.read_text(encoding="utf-8").strip())
+            child_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
+            self.assertEqual(shell_pgid, shell_pid)
+            self.assertNotEqual(shell_pgid, os.getpgrp())
+            self.assertFalse(_posix_process_running(child_pid))
+        finally:
+            _kill_posix_process(child_pid)
+            _kill_posix_process(shell_pid)
+
+    @unittest.skipIf(os.name == "nt", "POSIX 子进程继承输出管道行为")
+    def test_posix_timeout_does_not_wait_for_inherited_pipes(self):
+        child_pid_file = self.root / "pipe-child.pid"
+        command = (
+            f"sleep 2 & echo $! > {shlex.quote(str(child_pid_file))}; wait"
+        )
+        child_pid = None
+        try:
+            started = time.monotonic()
+            result = self.execute(
+                "run_command", {"command": command, "timeout_seconds": 0.2}
+            )
+            elapsed = time.monotonic() - started
+            child_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
+            self.assertFalse(result.ok)
+            self.assertEqual(result.error.code, "command_timeout")
+            self.assertLess(elapsed, 1.5)
+            self.assertFalse(_posix_process_running(child_pid))
+        finally:
+            _kill_posix_process(child_pid)
+
+    @unittest.skipIf(os.name == "nt", "POSIX 独立进程组取消行为")
+    def test_posix_cancellation_terminates_entire_process_group(self):
+        child_pid_file = self.root / "cancelled-child.pid"
+        command = (
+            f"sleep 30 >/dev/null 2>&1 & echo $! > {shlex.quote(str(child_pid_file))}; "
+            "wait"
+        )
+        child_pid = None
+        try:
+            asyncio.run(self._cancel_command(command, child_pid_file))
+            child_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
+            self.assertFalse(_posix_process_running(child_pid))
+        finally:
+            _kill_posix_process(child_pid)
+
+    async def _cancel_command(self, command, child_pid_file):
+        task = asyncio.create_task(
+            self.registry.execute(
+                "run_command", {"command": command, "timeout_seconds": 60}, self.ctx
+            )
+        )
+        for _ in range(100):
+            if child_pid_file.exists():
+                break
+            await asyncio.sleep(0.01)
+        self.assertTrue(child_pid_file.exists())
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
 
     def test_command_output_limit_is_enforced(self):
         command = (

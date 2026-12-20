@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import signal
 import subprocess
 from typing import Any
 
@@ -121,10 +122,10 @@ def _decode_output(data: bytes) -> tuple[str, str]:
 
 
 async def terminate_process(process: asyncio.subprocess.Process) -> None:
-    """终止进程；Windows 上同时终止子进程树。"""
-    if process.returncode is not None:
-        return
+    """终止完整进程树；Windows 使用 taskkill，POSIX 向独立进程组发信号。"""
     if os.name == "nt":
+        if process.returncode is not None:
+            return
         try:
             killer = await asyncio.create_subprocess_exec(
                 "taskkill",
@@ -148,7 +149,17 @@ async def terminate_process(process: asyncio.subprocess.Process) -> None:
             pass
     else:
         with contextlib.suppress(ProcessLookupError):
-            process.terminate()
+            os.killpg(process.pid, signal.SIGTERM)
+
+        try:
+            await asyncio.wait_for(process.wait(), timeout=0.5)
+        except (asyncio.TimeoutError, ProcessLookupError):
+            pass
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        with contextlib.suppress(asyncio.TimeoutError, ProcessLookupError):
+            await asyncio.wait_for(process.wait(), timeout=2)
+        return
 
     try:
         await asyncio.wait_for(process.wait(), timeout=5)
@@ -217,7 +228,11 @@ async def run_command(params: RunCommandArgs, ctx: ToolContext) -> dict:
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            **_windows_no_window_kwargs(),
+            **(
+                {"start_new_session": True}
+                if os.name != "nt"
+                else _windows_no_window_kwargs()
+            ),
         )
     except OSError as exc:
         raise ToolError(
@@ -248,8 +263,28 @@ async def run_command(params: RunCommandArgs, ctx: ToolContext) -> dict:
         except asyncio.CancelledError:
             await terminate_process(process)
             raise
-        stdout_bytes, stdout_truncated = await stdout_task
-        stderr_bytes, stderr_truncated = await stderr_task
+        if not timed_out:
+            _, pending = await asyncio.wait(
+                {stdout_task, stderr_task}, timeout=0.5
+            )
+            if pending:
+                await terminate_process(process)
+                for reader in pending:
+                    reader.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+        stdout_result, stderr_result = await asyncio.gather(
+            stdout_task, stderr_task, return_exceptions=True
+        )
+        stdout_bytes, stdout_truncated = (
+            stdout_result
+            if not isinstance(stdout_result, BaseException)
+            else (b"", False)
+        )
+        stderr_bytes, stderr_truncated = (
+            stderr_result
+            if not isinstance(stderr_result, BaseException)
+            else (b"", False)
+        )
     finally:
         if process.returncode is None:
             await terminate_process(process)
