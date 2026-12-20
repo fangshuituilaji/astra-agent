@@ -471,6 +471,10 @@ class Node extends EventTargetBase {
     return false;
   }
   appendChild(child) {
+    if (child.nodeType === 11) {
+      for (const node of [...child.childNodes]) this.appendChild(node);
+      return child;
+    }
     if (child.parentNode) child.parentNode.removeChild(child);
     child.parentNode = this;
     this.childNodes.push(child);
@@ -478,6 +482,12 @@ class Node extends EventTargetBase {
   }
   insertBefore(newNode, refNode) {
     if (!refNode) return this.appendChild(newNode);
+    if (newNode.nodeType === 11) {
+      const idx = this.childNodes.indexOf(refNode);
+      if (idx === -1) return this.appendChild(newNode);
+      for (const node of [...newNode.childNodes]) this.insertBefore(node, refNode);
+      return newNode;
+    }
     if (newNode.parentNode) newNode.parentNode.removeChild(newNode);
     const idx = this.childNodes.indexOf(refNode);
     if (idx === -1) return this.appendChild(newNode);
@@ -798,6 +808,39 @@ class Element extends Node {
     return this.children.length;
   }
 
+  getBoundingClientRect() {
+    let top = 0;
+    let current = this;
+    const withinMessages = Boolean(messagesEl && this !== messagesEl && messagesEl.contains(this));
+    while (current.parentNode && (!withinMessages || current !== messagesEl)) {
+      const siblings = current.parentNode.childNodes.filter((node) => node instanceof Element || node.nodeType === 11);
+      const index = siblings.indexOf(current);
+      for (let i = 0; i < index; i += 1) {
+        const sibling = siblings[i];
+        if (sibling instanceof Element) top += computeChildHeight(sibling);
+        else if (sibling.nodeType === 11) {
+          for (const child of sibling.childNodes) {
+            if (child instanceof Element) top += computeChildHeight(child);
+          }
+        }
+      }
+      current = current.parentNode;
+    }
+    if (withinMessages) {
+      top += 40 - messagesEl.scrollTop;
+    }
+    return {
+      x: 0,
+      y: top,
+      top,
+      left: 0,
+      right: 760,
+      bottom: top + computeChildHeight(this),
+      width: 760,
+      height: computeChildHeight(this),
+    };
+  }
+
   getAttribute(name) {
     const key = String(name).toLowerCase();
     return this._attrs.has(key) ? this._attrs.get(key) : null;
@@ -907,6 +950,9 @@ class DocumentNode extends Node {
   createTextNode(text) {
     return new TextNode(text, this);
   }
+  createDocumentFragment() {
+    return new Node(11, this);
+  }
   getElementById(id) {
     const walk = (node) => {
       for (const child of node.childNodes) {
@@ -994,6 +1040,7 @@ messagesEl.__scrollToCalls = [];
 
 function computeChildHeight(child) {
   if (typeof child._layoutHeight === "number") return child._layoutHeight;
+  if (child.classList.contains("history-top-sentinel")) return 0;
   if (child.classList.contains("intro")) return 360;
   if (child.classList.contains("tool")) {
     const bodyH = child.classList.contains("open")

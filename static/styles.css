@@ -598,6 +598,7 @@ button { cursor: pointer; }
 .messages {
   padding: 16px 28px 20px;
   overflow-y: auto;
+  overflow-anchor: none;
   flex: 1;
   min-height: 0;
   contain: layout style;
@@ -623,6 +624,16 @@ button { cursor: pointer; }
 .messages > .compaction-divider-row {
   content-visibility: auto;
   contain-intrinsic-size: auto 96px;
+}
+
+.history-top-sentinel {
+  height: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  pointer-events: none;
 }
 
 /* ---------- Gemini 2026 空状态欢迎区 ---------- */

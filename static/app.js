@@ -303,6 +303,13 @@
   let notificationPermissionAsked = false;
   let audioCtx = null;
   const MAX_ATTACHMENTS = 6;
+  const HISTORY_INITIAL_ITEMS = 30;
+  const HISTORY_BATCH_ITEMS = 20;
+  const HISTORY_PREPEND_THRESHOLD = 120;
+  let historyTranscript = [];
+  let historyStart = 0;
+  let historyLoading = false;
+  let historyRenderTarget = null;
 
   const EFFORT_LABELS = {
     none: "None",
@@ -629,6 +636,7 @@
       return;
     }
     const currentTop = messagesEl.scrollTop;
+    const previousTop = lastKnownScrollTop;
     const distance = distanceFromBottom();
     if (currentTop < lastKnownScrollTop - 0.5 && distance > 1) {
       // 用户主动上翻（含滚轮/触控/按键/拖动滚动条），任意距离立即解除自动跟底
@@ -638,7 +646,81 @@
       autoFollowBottom = true;
     }
     lastKnownScrollTop = currentTop;
+    maybePrependHistory(currentTop, previousTop);
     syncScrollBottomBtn();
+  }
+
+  function appendTimelineNode(node) {
+    if (historyRenderTarget) historyRenderTarget.appendChild(node);
+    else messagesEl.appendChild(node);
+  }
+
+  function resetHistoryWindow() {
+    historyTranscript = [];
+    historyStart = 0;
+    historyLoading = false;
+    historyRenderTarget = null;
+    const sentinel = $("historyTopSentinel");
+    if (sentinel) sentinel.remove();
+  }
+
+  function ensureHistorySentinel() {
+    let sentinel = $("historyTopSentinel");
+    if (!sentinel) {
+      sentinel = document.createElement("div");
+      sentinel.id = "historyTopSentinel";
+      sentinel.className = "history-top-sentinel";
+      sentinel.setAttribute("aria-hidden", "true");
+      messagesEl.insertBefore(sentinel, messagesEl.firstChild);
+    }
+    return sentinel;
+  }
+
+  function setHistoryTranscript(items) {
+    historyTranscript = Array.isArray(items) ? items : [];
+    historyStart = Math.max(0, historyTranscript.length - HISTORY_INITIAL_ITEMS);
+  }
+
+  function buildTranscriptFragment(items) {
+    const fragment = document.createDocumentFragment();
+    const previousTarget = historyRenderTarget;
+    historyRenderTarget = fragment;
+    try {
+      items.forEach(renderTranscriptItem);
+    } finally {
+      historyRenderTarget = previousTarget;
+    }
+    return fragment;
+  }
+
+  function renderInitialHistoryWindow() {
+    const sentinel = ensureHistorySentinel();
+    const fragment = buildTranscriptFragment(historyTranscript.slice(historyStart));
+    messagesEl.insertBefore(fragment, sentinel.nextSibling);
+  }
+
+  function maybePrependHistory(currentTop = messagesEl.scrollTop, previousTop = lastKnownScrollTop) {
+    if (historyLoading || historyStart <= 0 || !historyTranscript.length || !isChatScrollActive()) return;
+    if (currentTop >= previousTop - 0.5) return;
+    if (currentTop > HISTORY_PREPEND_THRESHOLD) return;
+    const sentinel = $("historyTopSentinel");
+    if (!sentinel) return;
+    const anchorTop = sentinel.getBoundingClientRect().top;
+    const previousScrollTop = messagesEl.scrollTop;
+    const previousStart = historyStart;
+    const nextStart = Math.max(0, previousStart - HISTORY_BATCH_ITEMS);
+    historyLoading = true;
+    try {
+      const fragment = buildTranscriptFragment(historyTranscript.slice(nextStart, previousStart));
+      messagesEl.insertBefore(fragment, sentinel);
+      historyStart = nextStart;
+      const nextAnchorTop = sentinel.getBoundingClientRect().top;
+      messagesEl.scrollTop = previousScrollTop + nextAnchorTop - anchorTop;
+      lastKnownScrollTop = messagesEl.scrollTop;
+      syncScrollBottomBtn();
+    } finally {
+      historyLoading = false;
+    }
   }
 
   function clearDocumentSelection() {
@@ -654,6 +736,7 @@
   }
 
   function scrollBottom(follow = true) {
+    if (historyRenderTarget) return;
     if (follow && messagesEl) {
       if (isChatScrollActive()) {
         messagesEl.scrollTop = messagesEl.scrollHeight;
@@ -1522,6 +1605,7 @@
       thinkingCards.clear();
       renderedSteerIds.clear();
       renderedCompactionKeys.clear();
+      resetHistoryWindow();
       messagesEl.innerHTML = "";
       if (state.session && state.session.workspace) {
         applyWorkspaceValue(state.session.workspace);
@@ -1564,6 +1648,7 @@
         thinkingCards.clear();
         renderedSteerIds.clear();
         renderedCompactionKeys.clear();
+        resetHistoryWindow();
         messagesEl.innerHTML = "";
         if (Array.isArray(state.models)) {
           applyModelState(state);
@@ -2270,7 +2355,7 @@
     content.append(meta);
     bodyBuilder(content);
     wrapper.append(avatar, content);
-    messagesEl.appendChild(wrapper);
+    appendTimelineNode(wrapper);
     if (role === "agent") requestAnimationFrame(syncAgentBrandAlignment);
     scrollBottom(wasNearBottom);
     return wrapper;
@@ -2379,12 +2464,12 @@
 
     const beforeTaskId = record.before_task_id;
     const targetUserEl = beforeTaskId
-      ? messagesEl.querySelector(`.message.user[data-task-id="${beforeTaskId}"]`)
+      ? (historyRenderTarget || messagesEl).querySelector(`.message.user[data-task-id="${beforeTaskId}"]`)
       : null;
     if (targetUserEl) {
-      messagesEl.insertBefore(card, targetUserEl);
+      (historyRenderTarget || messagesEl).insertBefore(card, targetUserEl);
     } else {
-      messagesEl.appendChild(card);
+      appendTimelineNode(card);
     }
     scrollBottom(wasNearBottom);
   }
@@ -2914,7 +2999,7 @@
       wrapper.classList.toggle("open", willOpen);
       syncScrollBottomBtn();
     });
-    messagesEl.appendChild(wrapper);
+    appendTimelineNode(wrapper);
     toolCards.set(key, wrapper);
     scrollBottom(wasNearBottom);
     if (call.status && call.status !== "running") {
@@ -3037,7 +3122,7 @@
       head.setAttribute("aria-expanded", "false");
       wrapper.classList.remove("open");
     };
-    messagesEl.appendChild(wrapper);
+    appendTimelineNode(wrapper);
     thinkingCards.set(id, wrapper);
     scrollBottom(wasNearBottom);
     return wrapper;
@@ -4229,6 +4314,7 @@
   function renderFromState(state) {
     autoFollowBottom = true;
     lastKnownScrollTop = 0;
+    resetHistoryWindow();
     if (state.context_usage) {
       applyContextUsage(state.context_usage);
     }
@@ -4247,14 +4333,18 @@
       renderSessionGroups();
     }
 
+    const historyToolCount = typeof session.tool_count === "number" ? session.tool_count : NaN;
+    const transcriptToolCount = transcript.filter((item) => item.kind === "tool").length;
+    updateToolCount(Number.isFinite(historyToolCount) && historyToolCount >= 0 ? historyToolCount : transcriptToolCount);
+
     if (!task) {
       if (transcript.length) {
-        transcript.forEach(renderTranscriptItem);
+        setHistoryTranscript(transcript);
+        renderInitialHistoryWindow();
         syncHeroMode();
       } else {
         showIntro();
       }
-      updateToolCount(messagesEl.querySelectorAll(".tool").length);
       setStatus("idle");
       setRunning(false);
       syncRunningSessionsPolling();
@@ -4272,20 +4362,19 @@
     const terminal = ["completed", "failed", "stopped"].includes(task.status);
     if (!terminal) {
       const isInternalTask = Boolean(task.internal);
+      const historicalItems = transcript.filter((item) => item.task_id !== task.task_id);
+      setHistoryTranscript(historicalItems);
+      if (historicalItems.length) renderInitialHistoryWindow();
+      const currentTaskItems = transcript.filter((item) => item.task_id === task.task_id);
       let userRendered = false;
-      transcript.forEach((item) => {
-        if (item.task_id === task.task_id) {
-          if (item.kind === "user" && !userRendered) {
-            addUserMessage(item.content, item.timestamp, item.attachments);
-            userRendered = true;
-          }
-          return;
+      currentTaskItems.forEach((item) => {
+        if (item.kind === "user" && !userRendered) {
+          addUserMessage(item.content, item.timestamp, item.attachments);
+          userRendered = true;
         }
-        renderTranscriptItem(item);
       });
       if (!userRendered && !isInternalTask) addUserMessage(task.prompt, task.created_at, task.attachments);
       syncHeroMode();
-      updateToolCount(messagesEl.querySelectorAll(".tool").length);
       taskId = task.task_id;
       setStatus(task.status);
       setRunning(true);
@@ -4296,9 +4385,9 @@
       return;
     }
 
-    transcript.forEach(renderTranscriptItem);
+    setHistoryTranscript(transcript);
+    renderInitialHistoryWindow();
     syncHeroMode();
-    updateToolCount(messagesEl.querySelectorAll(".tool").length);
     taskId = task.task_id;
     setStatus(task.status);
     setRunning(false);
@@ -4827,6 +4916,7 @@
       thinkingCards.clear();
       renderedSteerIds.clear();
       renderedCompactionKeys.clear();
+      resetHistoryWindow();
       messagesEl.innerHTML = "";
       if (state.session && state.session.workspace) {
         applyWorkspaceValue(state.session.workspace);
@@ -5362,6 +5452,7 @@
       thinkingCards.clear();
       renderedSteerIds.clear();
       renderedCompactionKeys.clear();
+      resetHistoryWindow();
       updateToolCount(0);
       setStatus("idle");
       setRunning(false);
