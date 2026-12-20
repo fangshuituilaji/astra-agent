@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -260,6 +261,8 @@ class DesktopBridge:
         body: str,
         status: str = "completed",
     ) -> dict[str, Any]:
+        if str(status).strip().lower() == "stopped":
+            return {"notified": False}
         clean_title = (str(title or "MyAgent").strip() or "MyAgent")[:60]
         clean_body = (str(body or "").strip() or "会话任务已结束")[:240]
         clean_status = "failed" if str(status).strip().lower() == "failed" else "completed"
@@ -271,15 +274,54 @@ class DesktopBridge:
                 notified = False
             return {"notified": notified}
 
-        if os.name != "nt":
+        if os.name == "nt":
+            notifier = send_windows_task_notification
+        elif sys.platform == "darwin":
+            notifier = send_macos_task_notification
+        else:
             return {"notified": False}
-        threading.Thread(
-            target=send_windows_task_notification,
-            args=(clean_title, clean_body, clean_status),
-            name="myagent-notify",
-            daemon=True,
-        ).start()
+        try:
+            threading.Thread(
+                target=notifier,
+                args=(clean_title, clean_body, clean_status),
+                name="myagent-notify",
+                daemon=True,
+            ).start()
+        except Exception:  # noqa: BLE001 - 通知线程启动失败不影响桌面运行
+            logger.debug("启动桌面通知线程失败。", exc_info=True)
+            return {"notified": False}
         return {"notified": True}
+
+
+def send_macos_task_notification(
+    title: str,
+    body: str,
+    status: str = "completed",
+) -> bool:
+    """macOS 下通过系统 osascript 发送通知，异常时静默降级。"""
+    if sys.platform != "darwin":
+        return False
+    state = "❌ 任务失败" if str(status).strip().lower() == "failed" else "✅ 任务已完成"
+    script = (
+        "on run argv\n"
+        "display notification (item 1 of argv) "
+        "with title (item 2 of argv) subtitle (item 3 of argv)\n"
+        "end run"
+    )
+    try:
+        result = subprocess.run(
+            ["/usr/bin/osascript", "-e", script, str(body), str(title), state],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if result.returncode != 0:
+            logger.debug("macOS 系统通知失败：%s", result.stderr.strip())
+        return result.returncode == 0
+    except Exception:  # noqa: BLE001 - 权限拒绝或系统 API 不可用时安全降级
+        logger.debug("发送 macOS 系统通知失败。", exc_info=True)
+        return False
 
 
 def send_windows_task_notification(
