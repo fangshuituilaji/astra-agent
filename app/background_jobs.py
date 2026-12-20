@@ -104,7 +104,11 @@ class BackgroundJobManager:
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
-            **_windows_no_window_kwargs(),
+            **(
+                {"start_new_session": True}
+                if os.name != "nt"
+                else _windows_no_window_kwargs()
+            ),
         )
         job = BackgroundJob(
             job_id=job_id,
@@ -144,8 +148,7 @@ class BackgroundJobManager:
                         handle.flush()
             code = await process.wait()
         except asyncio.CancelledError:
-            if process.returncode is None:
-                await terminate_process(process)
+            await terminate_process(process)
             code = process.returncode
             job._stop_requested = True
             raise
@@ -243,8 +246,13 @@ class BackgroundJobManager:
         if len(lines) > clamped_lines:
             lines = lines[-clamped_lines:]
             truncated = True
+        output = "\n".join(lines)
+        if text.endswith("\r\n"):
+            output += "\r\n"
+        elif text.endswith(("\n", "\r")):
+            output += text[-1]
         return {
-            "output": "\n".join(lines),
+            "output": output,
             "next_offset": total_bytes,
             "total_bytes": total_bytes,
             "truncated": truncated,
@@ -258,7 +266,7 @@ class BackgroundJobManager:
         if job.status != "running":
             return job
         job._stop_requested = True
-        if job._process is not None and job._process.returncode is None:
+        if job._process is not None:
             await terminate_process(job._process)
         if job._monitor_task is not None and not job._monitor_task.done():
             try:
