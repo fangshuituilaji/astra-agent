@@ -294,8 +294,7 @@ class Session:
                 "thinking_id": thinking_id,
                 "content": "",
                 "length": 0,
-                "summaries": [],
-                "summary_status": "streaming",
+                "status": "streaming",
                 "timestamp": utc_now_iso(),
             }
         )
@@ -316,46 +315,21 @@ class Session:
         item["content"] = content
         item["length"] = length
 
-    def update_thinking_summary(
-        self,
-        thinking_id: str,
-        index: int,
-        summary: str,
-        status: str,
-        *,
-        persist: bool = True,
-    ) -> None:
-        item = self._find_thinking(thinking_id)
-        if item is None:
-            return
-        summaries = item.setdefault("summaries", [])
-        for record in summaries:
-            if record.get("index") == index:
-                record["summary"] = summary
-                record["status"] = status
-                if persist:
-                    self.save()
-                return
-        summaries.append({"index": index, "summary": summary, "status": status})
-        summaries.sort(key=lambda record: record.get("index", 0))
-        if persist:
-            self.save()
-
     def finish_thinking(
         self,
         thinking_id: str,
         content: str,
         length: int,
-        summaries: list[dict[str, Any]],
-        summary_status: str,
+        status: str = "completed",
     ) -> None:
         item = self._find_thinking(thinking_id)
         if item is None:
             return
         item["content"] = content
         item["length"] = length
-        item["summaries"] = list(summaries)
-        item["summary_status"] = summary_status
+        item.pop("summaries", None)
+        item.pop("summary_status", None)
+        item["status"] = status
         self.save()
 
     def record_notice(self, task_id: str, status: str, message: str) -> None:

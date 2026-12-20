@@ -111,7 +111,12 @@ class SessionStoreUnitTests(unittest.TestCase):
                     {
                         "kind": "thinking",
                         "thinking_id": "t1",
-                        "summary_status": "streaming",
+                        "content": "历史会话必须保留的完整思考原文。",
+                        "length": len("历史会话必须保留的完整思考原文。"),
+                        "summaries": [
+                            {"index": 0, "summary": "旧摘要不得重放。", "status": "ready"}
+                        ],
+                        "summary_status": "completed",
                     },
                 ],
             }
@@ -125,7 +130,12 @@ class SessionStoreUnitTests(unittest.TestCase):
             assert loaded is not None
             self.assertEqual(loaded["title"], "测试持久化")
             self.assertEqual(loaded["transcript"][0]["status"], "stopped")
-            self.assertEqual(loaded["transcript"][1]["summary_status"], "stopped")
+            loaded_thinking = loaded["transcript"][1]
+            self.assertEqual(
+                loaded_thinking["content"], "历史会话必须保留的完整思考原文。"
+            )
+            self.assertNotIn("summaries", loaded_thinking)
+            self.assertNotIn("summary_status", loaded_thinking)
             # 未闭合的 c_unclosed 与 c_tail 应分别补齐，且 c_done 保持原位置
             roles_and_ids = [
                 (m.get("role"), m.get("tool_call_id")) for m in loaded["messages"]

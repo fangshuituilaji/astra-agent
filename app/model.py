@@ -32,12 +32,6 @@ COMPACTION_TIMEOUT_SECONDS = 120.0
 COMPACTION_MAX_OUTPUT_TOKENS = 4096
 TITLE_MAX_CHARS = 20
 
-SUMMARY_SYSTEM_PROMPT = (
-    "你是思考摘要器。把用户提供的 Agent 思考片段压缩成一句不超过 "
-    "{max_chars} 个汉字的中文摘要，保留关键判断、关键发现和下一步动作，"
-    "不添加原文没有的信息，不要任何前缀、引号或解释。"
-)
-
 TITLE_SYSTEM_PROMPT = (
     "你是会话标题生成器。根据用户的第一条输入生成一个简短准确的中文会话标题，"
     "长度控制在 4 到 16 个汉字（不超过 20 字），直接输出标题本身，"
@@ -166,8 +160,6 @@ class ModelClient(Protocol):
         cache_key: str | None = None,
     ) -> ModelReply: ...
 
-    async def summarize(self, text: str, max_chars: int) -> str: ...
-
     async def compact_history(
         self,
         text: str,
@@ -249,7 +241,7 @@ def _build_auxiliary_kwargs(
 
 
 class OpenAICompatClient:
-    """支持独立主对话端点与思考摘要/标题端点的 OpenAI 兼容客户端。"""
+    """支持独立主对话端点与压缩/标题端点的 OpenAI 兼容客户端。"""
 
     def __init__(
         self,
@@ -476,29 +468,6 @@ class OpenAICompatClient:
             if timeout is not None:
                 fallback_kwargs["timeout"] = timeout
             return await self._summary_client.chat.completions.create(**fallback_kwargs)
-
-    async def summarize(self, text: str, max_chars: int) -> str:
-        messages = [
-            {
-                "role": "system",
-                "content": SUMMARY_SYSTEM_PROMPT.format(max_chars=max_chars),
-            },
-            {"role": "user", "content": text},
-        ]
-        try:
-            response = await self._create_auxiliary_completion(
-                messages,
-                compact_max_tokens=max(60, max_chars * 3),
-            )
-        except Exception as exc:  # noqa: BLE001 - 摘要失败由调用方降级
-            raise self._translate_error(exc, self._summary_endpoint.source) from exc
-
-        if not response.choices:
-            raise ModelError("摘要模型没有返回结果。")
-        content = (response.choices[0].message.content or "").strip()
-        if not content:
-            raise ModelError("摘要模型返回了空内容。")
-        return content
 
     async def generate_title(
         self,
