@@ -8,6 +8,7 @@ import unittest
 
 from tests.test_scroll_bottom import (
     INDEX_HTML,
+    ROOT,
     STYLES_CSS,
     _find_by_id,
     _find_first_by_class,
@@ -45,7 +46,6 @@ class UiPolishStaticTests(unittest.TestCase):
         expected_paths = {
             "edit": "M13.75 6.75 17.25 10.25M4 20l4.25-1 10.5-10.5a2.12 2.12 0 0 0-3-3L5.25 16 4 20Z",
             "trash": "M4 7h16M9 7V4.5h6V7M6.5 7l.8 12.1h9.4L17.5 7M10 10.5v5.5M14 10.5v5.5",
-            "spark": "M11.2 2.8c.55 3.85 2.15 5.45 6 6-3.85.55-5.45 2.15-6 6-.55-3.85-2.15-5.45-6-6 3.85-.55 5.45-2.15 6-6Z",
             "chat": "M5 5h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9l-5 3v-3H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z",
         }
         for symbol_id, expected in expected_paths.items():
@@ -66,6 +66,15 @@ class UiPolishStaticTests(unittest.TestCase):
         self.assertEqual(svg_use_hrefs(entry_icon), ["#spark"])
         crumb_edit = _find_by_id(tree, "editCrumbTitle")
         self.assertEqual(svg_use_hrefs(crumb_edit), ["#edit"])
+
+        spark = _find_by_id(tree, "spark")
+        spark_path = next(node for node in _walk_elements(spark) if node["tag"] == "path")
+        self.assertEqual(
+            spark_path["attrs"].get("d"),
+            "M12 2C12.8 7.5 16.5 11.2 22 12C16.5 12.8 12.8 16.5 12 22C11.2 16.5 7.5 12.8 2 12C7.5 11.2 11.2 7.5 12 2Z",
+        )
+        self.assertEqual(spark_path["attrs"].get("fill"), "url(#gemSparkGrad)")
+        self.assertNotIn("stroke", spark_path["attrs"])
 
     def test_action_icons_and_touch_targets_are_large_enough(self):
         rules = css_rules()
@@ -100,6 +109,20 @@ class UiPolishStaticTests(unittest.TestCase):
         self.assertGreater(agent_font, tool_font)
         self.assertEqual(rules[".meta"].get("align-items"), "center")
         self.assertEqual(rules[".avatar"].get("place-items"), "center")
+
+    def test_agent_brand_alignment_uses_visible_text_bounds(self):
+        app_js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("function syncAgentBrandAlignment()", app_js)
+        self.assertIn("range.selectNodeContents(name)", app_js)
+        self.assertIn("range.getBoundingClientRect()", app_js)
+        self.assertIn('canvas.getContext("2d")', app_js)
+        self.assertIn("metrics.actualBoundingBoxAscent", app_js)
+        self.assertIn("metrics.actualBoundingBoxDescent", app_js)
+        self.assertIn("metrics.fontBoundingBoxAscent", app_js)
+        self.assertIn("fontAscent - (ascent - descent) / 2", app_js)
+        self.assertIn("textRect.top + textCenterOffset", app_js)
+        self.assertIn("avatar.style.transform = `translateY", app_js)
+        self.assertIn("document.fonts.ready.then(syncAgentBrandAlignment)", app_js)
 
     def test_task_return_button_is_anchored_below_scrollable_task_view(self):
         tree = _parse_html_tree(INDEX_HTML.read_text(encoding="utf-8"))

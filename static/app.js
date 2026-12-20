@@ -2271,6 +2271,7 @@
     bodyBuilder(content);
     wrapper.append(avatar, content);
     messagesEl.appendChild(wrapper);
+    if (role === "agent") requestAnimationFrame(syncAgentBrandAlignment);
     scrollBottom(wasNearBottom);
     return wrapper;
   }
@@ -2386,6 +2387,38 @@
       messagesEl.appendChild(card);
     }
     scrollBottom(wasNearBottom);
+  }
+
+  function syncAgentBrandAlignment() {
+    if (!messagesEl || typeof document.createRange !== "function" || typeof document.createElement !== "function") return;
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext && canvas.getContext("2d");
+    if (!context || typeof window.getComputedStyle !== "function") return;
+    messagesEl.querySelectorAll(".message.agent").forEach((message) => {
+      const avatar = message.querySelector(".avatar.agent");
+      const name = message.querySelector(".meta strong");
+      if (!avatar || !name) return;
+      avatar.style.removeProperty("transform");
+      const range = document.createRange();
+      range.selectNodeContents(name);
+      const textRect = range.getBoundingClientRect();
+      const avatarRect = avatar.getBoundingClientRect();
+      if (!textRect.height || !avatarRect.height) return;
+      const style = window.getComputedStyle(name);
+      context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      const metrics = context.measureText(name.textContent || "");
+      const ascent = Number(metrics.actualBoundingBoxAscent);
+      const descent = Number(metrics.actualBoundingBoxDescent);
+      const fontAscent = Number(metrics.fontBoundingBoxAscent);
+      const hasInkBounds = Number.isFinite(ascent) && Number.isFinite(descent)
+        && Number.isFinite(fontAscent) && fontAscent > 0 && ascent + descent > 0;
+      const textCenterOffset = hasInkBounds
+        ? fontAscent - (ascent - descent) / 2
+        : textRect.height / 2;
+      const textCenter = textRect.top + textCenterOffset;
+      const delta = textCenter - (avatarRect.top + avatarRect.height / 2);
+      if (Math.abs(delta) >= 0.1) avatar.style.transform = `translateY(${delta.toFixed(2)}px)`;
+    });
   }
 
   function hydrateRenderedImages(container) {
@@ -4318,6 +4351,9 @@
     elapsedEl.textContent = "0s";
     bindEvents();
     syncScrollBottomBtn();
+    if (typeof document.fonts !== "undefined" && document.fonts && typeof document.fonts.ready !== "undefined") {
+      document.fonts.ready.then(syncAgentBrandAlignment).catch(() => {});
+    }
     requestAnimationFrame(syncAllViewSwitchInks);
     try {
       const response = await fetch("/api/state");
@@ -4328,6 +4364,7 @@
       applyConfig(state);
       applyWorkspace(state);
       renderFromState(state);
+      requestAnimationFrame(syncAgentBrandAlignment);
     } catch (err) {
       showIntro();
       applyWorkspace({});
@@ -5727,6 +5764,7 @@
     if (chooseWorkspaceBtn) chooseWorkspaceBtn.addEventListener("click", chooseWorkspace);
     window.addEventListener("pywebviewready", setupDesktopShell);
     window.addEventListener("resize", syncAllViewSwitchInks);
+    window.addEventListener("resize", syncAgentBrandAlignment);
     window.addEventListener("resize", () => scrollBottom(autoFollowBottom));
     window.addEventListener("focus", clearUnreadTitleAlert);
     document.addEventListener("visibilitychange", () => {
