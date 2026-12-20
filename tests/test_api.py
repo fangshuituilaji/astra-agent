@@ -106,6 +106,17 @@ class ApiTestCase(unittest.TestCase):
             self.assertNotIn("DEEPSEEK_API_KEY", state.text)
             self.assertNotIn("127.0.0.1:9", state.text)
 
+    def test_page_exposes_two_independent_auxiliary_model_choices(self):
+        with self.make_client(ScriptedModel()) as client:
+            page = client.get("/")
+            self.assertEqual(page.status_code, 200)
+            self.assertIn("压缩模型", page.text)
+            self.assertIn("标题模型", page.text)
+            self.assertNotIn("思考摘要模型", page.text)
+            self.assertNotIn("summaryModelList", page.text)
+            self.assertIn("compactionModelList", page.text)
+            self.assertIn("titleModelList", page.text)
+
     def test_static_assets_are_served(self):
         with self.make_client(ScriptedModel()) as client:
             css = client.get("/static/styles.css")
@@ -283,7 +294,6 @@ class ApiTestCase(unittest.TestCase):
             for thinking_event in (
                 "model.thinking.started",
                 "model.thinking.delta",
-                "model.thinking.summary",
                 "model.thinking.finished",
             ):
                 self.assertIn(thinking_event, types)
@@ -296,8 +306,8 @@ class ApiTestCase(unittest.TestCase):
             ]
             self.assertEqual(len(thinkings), 1)
             self.assertEqual(thinkings[0]["content"], reasoning)
-            self.assertEqual(thinkings[0]["summary_status"], "completed")
-            self.assertGreaterEqual(len(thinkings[0]["summaries"]), 2)
+            self.assertNotIn("model.thinking.summary", types)
+            self.assertFalse(thinkings[0].get("summaries"))
 
     def test_conflict_stop_and_reset(self):
         model = BlockingModel()

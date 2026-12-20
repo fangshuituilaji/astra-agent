@@ -1,4 +1,4 @@
-"""多模型目录管理、Magpie 网关发现与主模型/思考强度/摘要模型选择持久化。"""
+"""多模型目录管理、Magpie 网关发现与主模型/双辅助模型选择持久化。"""
 
 from __future__ import annotations
 
@@ -35,18 +35,24 @@ class ModelSelection:
     main_source: str | None = None
     main_model: str | None = None
     reasoning_effort: str | None = None
-    summary_mode: str = "follow"
-    summary_source: str | None = None
-    summary_model: str | None = None
+    compaction_mode: str = "follow"
+    compaction_source: str | None = None
+    compaction_model: str | None = None
+    title_mode: str = "follow"
+    title_source: str | None = None
+    title_model: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "main_source": self.main_source,
             "main_model": self.main_model,
             "reasoning_effort": self.reasoning_effort,
-            "summary_mode": self.summary_mode,
-            "summary_source": self.summary_source,
-            "summary_model": self.summary_model,
+            "compaction_mode": self.compaction_mode,
+            "compaction_source": self.compaction_source,
+            "compaction_model": self.compaction_model,
+            "title_mode": self.title_mode,
+            "title_source": self.title_source,
+            "title_model": self.title_model,
         }
 
     @classmethod
@@ -56,29 +62,30 @@ class ModelSelection:
         main_source = str(payload.get("main_source") or "").strip() or None
         main_model = str(payload.get("main_model") or "").strip() or None
         reasoning_effort = str(payload.get("reasoning_effort") or "").strip().lower() or None
-        summary_mode = str(payload.get("summary_mode") or "follow").strip().lower()
-        if summary_mode not in ("follow", "custom"):
-            summary_mode = "follow"
-        summary_source = str(payload.get("summary_source") or "").strip() or None
-        summary_model = str(payload.get("summary_model") or "").strip() or None
-        if summary_mode != "custom" or not summary_model:
-            summary_mode = "follow"
-            summary_source = None
-            summary_model = None
-        if not main_model and summary_mode == "follow":
+        auxiliary: dict[str, str | None] = {}
+        for group in ("compaction", "title"):
+            legacy_prefix = "summary" if group == "compaction" else group
+            prefix = group if any(key.startswith(f"{group}_") for key in payload) else legacy_prefix
+            mode = str(payload.get(f"{prefix}_mode") or "follow").strip().lower()
+            source = str(payload.get(f"{prefix}_source") or "").strip() or None
+            model = str(payload.get(f"{prefix}_model") or "").strip() or None
+            if mode not in ("follow", "custom") or not model:
+                mode, source, model = "follow", None, None
+            auxiliary[f"{group}_mode"] = mode
+            auxiliary[f"{group}_source"] = source
+            auxiliary[f"{group}_model"] = model
+        if not main_model and auxiliary["compaction_mode"] == "follow" and auxiliary["title_mode"] == "follow":
             return None
         return cls(
             main_source=main_source,
             main_model=main_model,
             reasoning_effort=reasoning_effort,
-            summary_mode=summary_mode,
-            summary_source=summary_source,
-            summary_model=summary_model,
+            **auxiliary,
         )
 
 
 class ModelManager:
-    """统一管理 Magpie 模型目录、.env 直连回退及主模型/思考强度/摘要模型热切换。"""
+    """统一管理 Magpie 模型目录、.env 直连回退及主模型/双辅助模型热切换。"""
 
     def __init__(
         self,
@@ -91,7 +98,7 @@ class ModelManager:
         self._refreshed = False
         self._model_efforts: dict[str, str] = {}
         self._client_cache: dict[
-            tuple[EndpointConfig, EndpointConfig, str | None, int | None],
+            tuple[EndpointConfig, EndpointConfig, EndpointConfig, str | None, int | None],
             OpenAICompatClient,
         ] = {}
         self._saved_selection = self._load_saved_selection()
@@ -109,31 +116,20 @@ class ModelManager:
                 if cleaned_key and cleaned_val:
                     self._model_efforts[cleaned_key] = cleaned_val
 
-        main_source = str(payload.get("main_source") or "").strip() or None
-        main_model = str(payload.get("main_model") or "").strip() or None
-        reasoning_effort = str(payload.get("reasoning_effort") or "").strip().lower() or None
+        selection = ModelSelection.from_dict(payload)
+        if selection is None:
+            return ModelSelection()
+        main_source, main_model, reasoning_effort = (
+            selection.main_source,
+            selection.main_model,
+            selection.reasoning_effort,
+        )
         if main_source and main_model and reasoning_effort:
             self._model_efforts.setdefault(
                 _model_key(main_source, main_model), reasoning_effort
             )
 
-        summary_mode = str(payload.get("summary_mode") or "follow").strip().lower()
-        if summary_mode not in ("follow", "custom"):
-            summary_mode = "follow"
-        summary_source = str(payload.get("summary_source") or "").strip() or None
-        summary_model = str(payload.get("summary_model") or "").strip() or None
-        if summary_mode != "custom" or not summary_model:
-            summary_mode = "follow"
-            summary_source = None
-            summary_model = None
-        return ModelSelection(
-            main_source=main_source,
-            main_model=main_model,
-            reasoning_effort=reasoning_effort,
-            summary_mode=summary_mode,
-            summary_source=summary_source,
-            summary_model=summary_model,
-        )
+        return selection
 
     def _direct_model_info(self) -> ModelInfo | None:
         if not self.settings.model_ready or not self.settings.model:
@@ -248,30 +244,49 @@ class ModelManager:
             else None
         )
 
-        summary_mode = "follow"
-        summary_info: ModelInfo | None = None
-        if preferred.summary_mode == "custom" and preferred.summary_model:
-            summary_info = self._find_model(
-                preferred.summary_model, preferred.summary_source
-            )
-            if summary_info is not None:
-                summary_mode = "custom"
-        elif self.settings.summary_model and preferred.summary_mode == "follow":
-            env_summary = self._find_model(
-                self.settings.summary_model,
-                main_info.source if main_info else None,
-            ) or self._find_model(self.settings.summary_model, None)
-            if env_summary is not None:
-                summary_info = env_summary
-                summary_mode = "custom"
+        def resolve_auxiliary(
+            mode: str,
+            source: str | None,
+            model: str | None,
+            configured_model: str | None,
+        ) -> tuple[str, ModelInfo | None]:
+            if mode == "custom" and model:
+                info = self._find_model(model, source)
+                if info is not None:
+                    return "custom", info
+                return "follow", None
+            if configured_model:
+                info = self._find_model(
+                    configured_model,
+                    main_info.source if main_info else None,
+                ) or self._find_model(configured_model, None)
+                if info is not None:
+                    return "custom", info
+            return "follow", None
+
+        compaction_mode, compaction_info = resolve_auxiliary(
+            preferred.compaction_mode,
+            preferred.compaction_source,
+            preferred.compaction_model,
+            self.settings.compaction_model,
+        )
+        title_mode, title_info = resolve_auxiliary(
+            preferred.title_mode,
+            preferred.title_source,
+            preferred.title_model,
+            self.settings.title_model,
+        )
 
         return ModelSelection(
             main_source=main_info.source if main_info else None,
             main_model=main_info.id if main_info else None,
             reasoning_effort=reasoning_effort,
-            summary_mode=summary_mode,
-            summary_source=summary_info.source if summary_info else None,
-            summary_model=summary_info.id if summary_info else None,
+            compaction_mode=compaction_mode,
+            compaction_source=compaction_info.source if compaction_info else None,
+            compaction_model=compaction_info.id if compaction_info else None,
+            title_mode=title_mode,
+            title_source=title_info.source if title_info else None,
+            title_model=title_info.id if title_info else None,
         )
 
     @property
@@ -305,9 +320,12 @@ class ModelManager:
         main_model: str | None = None,
         main_source: str | None = None,
         reasoning_effort: str | None = None,
-        summary_mode: str | None = None,
-        summary_model: str | None = None,
-        summary_source: str | None = None,
+        compaction_mode: str | None = None,
+        compaction_model: str | None = None,
+        compaction_source: str | None = None,
+        title_mode: str | None = None,
+        title_model: str | None = None,
+        title_source: str | None = None,
         persist_default: bool = True,
     ) -> ModelSelection:
         """基于给定配置校验并计算新的模型选择，可选同步更新全局默认偏好。"""
@@ -354,38 +372,54 @@ class ModelManager:
         else:
             next_effort = self.effective_effort_for(next_main_info)
 
-        next_summary_mode = base.summary_mode
-        next_summary_info = (
-            self._find_model(base.summary_model, base.summary_source)
-            if base.summary_mode == "custom"
-            else None
-        )
-
-        if summary_mode is not None or summary_model is not None:
-            resolved_mode = summary_mode
+        def resolve_updated_auxiliary(
+            group: str,
+            label: str,
+            mode: str | None,
+            model: str | None,
+            source: str | None,
+        ) -> tuple[str, ModelInfo | None]:
+            base_mode = getattr(base, f"{group}_mode")
+            base_model = getattr(base, f"{group}_model")
+            base_source = getattr(base, f"{group}_source")
+            next_mode = base_mode
+            next_info = self._find_model(base_model, base_source) if base_mode == "custom" else None
+            if mode is None and model is None:
+                if base_mode == "custom" and next_info is None:
+                    raise ValueError(f"{label}不可用或未注册：{base_model}")
+                return next_mode, next_info
+            resolved_mode = mode
             if resolved_mode is None:
-                resolved_mode = "custom" if (summary_model or "").strip() else "follow"
+                resolved_mode = "custom" if (model or "").strip() else "follow"
             if resolved_mode == "follow":
-                next_summary_mode = "follow"
-                next_summary_info = None
-            elif resolved_mode == "custom":
-                cleaned_summary = (summary_model or "").strip()
-                if not cleaned_summary:
-                    raise ValueError("选择自定义摘要模型时，summary_model 不能为空。")
-                next_summary_info = self._find_model(cleaned_summary, summary_source)
-                if next_summary_info is None:
-                    raise ValueError(f"摘要模型不可用或未注册：{cleaned_summary}")
-                next_summary_mode = "custom"
-            else:
-                raise ValueError("summary_mode 仅支持 follow 或 custom。")
+                return "follow", None
+            if resolved_mode != "custom":
+                raise ValueError(f"{group}_mode 仅支持 follow 或 custom。")
+            cleaned_model = (model or "").strip()
+            if not cleaned_model:
+                raise ValueError(f"选择自定义{label}时，{group}_model 不能为空。")
+            next_info = self._find_model(cleaned_model, source)
+            if next_info is None:
+                raise ValueError(f"{label}不可用或未注册：{cleaned_model}")
+            return "custom", next_info
+
+        compaction_mode, compaction_info = resolve_updated_auxiliary(
+            "compaction", "压缩模型", compaction_mode, compaction_model, compaction_source
+        )
+        title_mode, title_info = resolve_updated_auxiliary(
+            "title", "标题模型", title_mode, title_model, title_source
+        )
 
         updated = ModelSelection(
             main_source=next_main_info.source,
             main_model=next_main_info.id,
             reasoning_effort=next_effort,
-            summary_mode=next_summary_mode,
-            summary_source=next_summary_info.source if next_summary_info else None,
-            summary_model=next_summary_info.id if next_summary_info else None,
+            compaction_mode=compaction_mode,
+            compaction_source=compaction_info.source if compaction_info else None,
+            compaction_model=compaction_info.id if compaction_info else None,
+            title_mode=title_mode,
+            title_source=title_info.source if title_info else None,
+            title_model=title_info.id if title_info else None,
         )
         if persist_default:
             self.selection = updated
@@ -401,19 +435,25 @@ class ModelManager:
         main_model: str | None = None,
         main_source: str | None = None,
         reasoning_effort: str | None = None,
-        summary_mode: str | None = None,
-        summary_model: str | None = None,
-        summary_source: str | None = None,
+        compaction_mode: str | None = None,
+        compaction_model: str | None = None,
+        compaction_source: str | None = None,
+        title_mode: str | None = None,
+        title_model: str | None = None,
+        title_source: str | None = None,
     ) -> ModelSelection:
-        """校验并更新主对话模型、思考强度（effort）与思考摘要模型，并持久化到 config.json。"""
+        """校验并更新主对话模型、思考强度、压缩模型与标题模型。"""
         return self.compute_updated_selection(
             self.selection,
             main_model=main_model,
             main_source=main_source,
             reasoning_effort=reasoning_effort,
-            summary_mode=summary_mode,
-            summary_model=summary_model,
-            summary_source=summary_source,
+            compaction_mode=compaction_mode,
+            compaction_model=compaction_model,
+            compaction_source=compaction_source,
+            title_mode=title_mode,
+            title_model=title_model,
+            title_source=title_source,
             persist_default=True,
         )
 
@@ -545,7 +585,7 @@ class ModelManager:
         model: str | None = None,
         reasoning_effort: str | None = None,
     ) -> tuple[OpenAICompatClient, dict[str, Any]]:
-        """按主模型指定的模型与思考强度构造子 Agent 客户端（子 Agent 不使用摘要模型）。"""
+        """按主模型指定的模型与思考强度构造子 Agent 客户端。"""
         requested = (model or "").strip() or None
         info = self.resolve_model_info(requested)
         if info is None:
@@ -588,7 +628,8 @@ class ModelManager:
 
         client = OpenAICompatClient(
             main_endpoint=endpoint,
-            summary_endpoint=endpoint,
+            compaction_endpoint=endpoint,
+            title_endpoint=endpoint,
             reasoning_effort=effort,
         )
         meta = {
@@ -600,19 +641,24 @@ class ModelManager:
         return client, meta
 
     def build_client(self, selection: ModelSelection | None = None) -> OpenAICompatClient:
-        """按指定（或当前激活）的主模型、思考强度与摘要模型构造并复用客户端连接池。"""
+        """按指定（或当前激活）的主模型与双辅助模型构造并复用客户端连接池。"""
         sel = selection or self.selection
         main_endpoint = self._endpoint_for(sel.main_source, sel.main_model)
         if main_endpoint is None:
             raise ModelError(self.config_error or "模型未配置，无法执行任务。")
 
-        summary_endpoint = main_endpoint
-        if sel.summary_mode == "custom" and sel.summary_model:
-            resolved_summary = self._endpoint_for(
-                sel.summary_source, sel.summary_model
+        compaction_endpoint = main_endpoint
+        title_endpoint = main_endpoint
+        if sel.compaction_mode == "custom" and sel.compaction_model:
+            resolved_compaction = self._endpoint_for(
+                sel.compaction_source, sel.compaction_model
             )
-            if resolved_summary is not None:
-                summary_endpoint = resolved_summary
+            if resolved_compaction is not None:
+                compaction_endpoint = resolved_compaction
+        if sel.title_mode == "custom" and sel.title_model:
+            resolved_title = self._endpoint_for(sel.title_source, sel.title_model)
+            if resolved_title is not None:
+                title_endpoint = resolved_title
 
         try:
             loop_id: int | None = id(asyncio.get_running_loop())
@@ -620,7 +666,8 @@ class ModelManager:
             loop_id = None
         cache_key = (
             main_endpoint,
-            summary_endpoint,
+            compaction_endpoint,
+            title_endpoint,
             sel.reasoning_effort,
             loop_id,
         )
@@ -634,7 +681,8 @@ class ModelManager:
 
         client = OpenAICompatClient(
             main_endpoint=main_endpoint,
-            summary_endpoint=summary_endpoint,
+            compaction_endpoint=compaction_endpoint,
+            title_endpoint=title_endpoint,
             reasoning_effort=sel.reasoning_effort,
         )
         self._client_cache[cache_key] = client
@@ -658,19 +706,40 @@ class ModelManager:
             return info.label
         return self.active_model_label(sel)
 
-    def active_summary_model_id(
+    def active_auxiliary_model_id(
+        self, selection: ModelSelection | None = None
+    ) -> str | None:
+        return self.active_compaction_model_id(selection) or self.active_title_model_id(selection)
+
+    def active_compaction_model_id(
         self, selection: ModelSelection | None = None
     ) -> str | None:
         sel = selection or self.selection
-        if sel.summary_mode == "custom" and sel.summary_model:
-            return sel.summary_model
+        if sel.compaction_mode == "custom" and sel.compaction_model:
+            return sel.compaction_model
         return sel.main_model
 
-    def active_summary_display(self, selection: ModelSelection | None = None) -> str:
+    def active_title_model_id(self, selection: ModelSelection | None = None) -> str | None:
         sel = selection or self.selection
-        if sel.summary_mode == "custom" and sel.summary_model:
-            info = self._find_model(sel.summary_model, sel.summary_source)
-            return info.label if info is not None else sel.summary_model
+        if sel.title_mode == "custom" and sel.title_model:
+            return sel.title_model
+        return sel.main_model
+
+    def active_compaction_display(self, selection: ModelSelection | None = None) -> str:
+        return self._active_auxiliary_display("compaction", selection)
+
+    def active_title_display(self, selection: ModelSelection | None = None) -> str:
+        return self._active_auxiliary_display("title", selection)
+
+    def _active_auxiliary_display(
+        self, group: str, selection: ModelSelection | None = None
+    ) -> str:
+        sel = selection or self.selection
+        if getattr(sel, f"{group}_mode") == "custom" and getattr(sel, f"{group}_model"):
+            info = self._find_model(
+                getattr(sel, f"{group}_model"), getattr(sel, f"{group}_source")
+            )
+            return info.label if info is not None else getattr(sel, f"{group}_model")
         if sel.main_model:
             return f"跟随主模型（{self.active_model_display(sel)}）"
         return "跟随主模型"
@@ -719,9 +788,12 @@ class ModelManager:
                 list(active_info.reasoning_levels) if active_info is not None else []
             ),
             "model_efforts": model_efforts,
-            "summary_model": self.active_summary_model_id(sel) or "未配置",
-            "summary_model_display": self.active_summary_display(sel),
-            "summary_follows_main": sel.summary_mode != "custom",
+            "compaction_model": self.active_compaction_model_id(sel) or "未配置",
+            "compaction_model_display": self.active_compaction_display(sel),
+            "compaction_follows_main": sel.compaction_mode != "custom",
+            "title_model": self.active_title_model_id(sel) or "未配置",
+            "title_model_display": self.active_title_display(sel),
+            "title_follows_main": sel.title_mode != "custom",
             "config_error": self.config_error,
             "magpie": {
                 "enabled": self.settings.magpie_enabled,

@@ -1,4 +1,4 @@
-"""OpenAI 兼容模型流式调用、多模型路由、思考解析与摘要/标题调用。"""
+"""OpenAI 兼容模型流式调用、多模型路由、思考解析与压缩/标题调用。"""
 
 from __future__ import annotations
 
@@ -26,7 +26,6 @@ from app.schemas import ToolCallRequest
 logger = logging.getLogger("myagent.model")
 
 MODEL_TIMEOUT_SECONDS = 120.0
-SUMMARY_TIMEOUT_SECONDS = 60.0
 TITLE_TIMEOUT_SECONDS = 15.0
 COMPACTION_TIMEOUT_SECONDS = 120.0
 COMPACTION_MAX_OUTPUT_TOKENS = 4096
@@ -209,7 +208,7 @@ def _build_auxiliary_kwargs(
     compact_max_tokens: int,
     timeout: float | None = None,
 ) -> dict[str, Any]:
-    """构造摘要/标题请求参数：能关闭思考则关闭，否则使用低强度并预留充足输出上限。"""
+    """构造压缩/标题请求参数：能关闭思考则关闭，否则使用低强度并预留充足输出上限。"""
     kwargs: dict[str, Any] = {
         "model": endpoint.model,
         "messages": messages,
@@ -246,13 +245,20 @@ class OpenAICompatClient:
     def __init__(
         self,
         main_endpoint: EndpointConfig,
-        summary_endpoint: EndpointConfig | None = None,
+        compaction_endpoint: EndpointConfig | None = None,
+        title_endpoint: EndpointConfig | None = None,
         reasoning_effort: str | None = "high",
+        *,
+        summary_endpoint: EndpointConfig | None = None,
     ) -> None:
         self._main_endpoint = main_endpoint
-        self._summary_endpoint = summary_endpoint or main_endpoint
+        self._compaction_endpoint = (
+            compaction_endpoint or summary_endpoint or main_endpoint
+        )
+        self._title_endpoint = title_endpoint or main_endpoint
         self._model = main_endpoint.model
-        self._summary_model = self._summary_endpoint.model
+        self._compaction_model = self._compaction_endpoint.model
+        self._title_model = self._title_endpoint.model
         self._reasoning_effort = reasoning_effort
         self._client = AsyncOpenAI(
             api_key=main_endpoint.api_key,
@@ -260,28 +266,31 @@ class OpenAICompatClient:
             timeout=MODEL_TIMEOUT_SECONDS,
             max_retries=1,
         )
-        if (
-            self._summary_endpoint.base_url == main_endpoint.base_url
-            and self._summary_endpoint.api_key == main_endpoint.api_key
+        self._auxiliary_clients: dict[tuple[str, str, str], AsyncOpenAI] = {}
+        for endpoint, timeout in (
+            (self._compaction_endpoint, COMPACTION_TIMEOUT_SECONDS),
+            (self._title_endpoint, TITLE_TIMEOUT_SECONDS),
         ):
-            self._dedicated_summary_client: AsyncOpenAI | None = None
-        else:
-            self._dedicated_summary_client = AsyncOpenAI(
-                api_key=self._summary_endpoint.api_key,
-                base_url=self._summary_endpoint.base_url,
-                timeout=SUMMARY_TIMEOUT_SECONDS,
-                max_retries=1,
-            )
+            if endpoint is main_endpoint:
+                continue
+            key = (endpoint.base_url, endpoint.api_key, str(timeout))
+            if key not in self._auxiliary_clients:
+                self._auxiliary_clients[key] = AsyncOpenAI(
+                    api_key=endpoint.api_key,
+                    base_url=endpoint.base_url,
+                    timeout=timeout,
+                    max_retries=1,
+                )
 
-    @property
-    def _summary_client(self) -> AsyncOpenAI:
-        return self._dedicated_summary_client or self._client
+    def _auxiliary_client(self, endpoint: EndpointConfig, timeout: float) -> AsyncOpenAI:
+        if endpoint == self._main_endpoint:
+            return self._client
+        return self._auxiliary_clients[(endpoint.base_url, endpoint.api_key, str(timeout))]
 
     async def aclose(self) -> None:
         """关闭底层 AsyncOpenAI HTTP 连接池。"""
-        for client in (self._client, self._dedicated_summary_client):
-            if client is None:
-                continue
+        clients = [self._client, *self._auxiliary_clients.values()]
+        for client in clients:
             try:
                 await client.close()
             except Exception:  # noqa: BLE001 - 清理阶段忽略关闭异常
@@ -441,11 +450,12 @@ class OpenAICompatClient:
 
     async def _create_auxiliary_completion(
         self,
+        endpoint: EndpointConfig,
+        client: AsyncOpenAI,
         messages: list[dict[str, Any]],
         compact_max_tokens: int,
         timeout: float | None = None,
     ) -> Any:
-        endpoint = self._summary_endpoint
         kwargs = _build_auxiliary_kwargs(
             endpoint,
             messages,
@@ -453,7 +463,7 @@ class OpenAICompatClient:
             timeout=timeout,
         )
         try:
-            return await self._summary_client.chat.completions.create(**kwargs)
+            return await client.chat.completions.create(**kwargs)
         except BadRequestError:
             if endpoint.source != "magpie" or (
                 "reasoning_effort" not in kwargs and "extra_body" not in kwargs
@@ -467,14 +477,14 @@ class OpenAICompatClient:
             }
             if timeout is not None:
                 fallback_kwargs["timeout"] = timeout
-            return await self._summary_client.chat.completions.create(**fallback_kwargs)
+            return await client.chat.completions.create(**fallback_kwargs)
 
     async def generate_title(
         self,
         first_prompt: str,
         max_chars: int = TITLE_MAX_CHARS,
     ) -> str:
-        """使用摘要模型（默认关闭或低思考模式）根据首条输入生成简短标题。"""
+        """使用独立标题模型根据首条输入生成简短标题。"""
         snippet = (first_prompt or "").strip()[:1000]
         if not snippet:
             raise ModelError("无法为空输入生成标题。")
@@ -484,12 +494,14 @@ class OpenAICompatClient:
         ]
         try:
             response = await self._create_auxiliary_completion(
+                self._title_endpoint,
+                self._auxiliary_client(self._title_endpoint, TITLE_TIMEOUT_SECONDS),
                 messages,
                 compact_max_tokens=48,
                 timeout=TITLE_TIMEOUT_SECONDS,
             )
         except Exception as exc:  # noqa: BLE001 - 标题生成失败由调用方降级
-            raise self._translate_error(exc, self._summary_endpoint.source) from exc
+            raise self._translate_error(exc, self._title_endpoint.source) from exc
 
         if not response.choices:
             raise ModelError("标题模型没有返回结果。")
@@ -502,7 +514,7 @@ class OpenAICompatClient:
         *,
         extra_instructions: str | None = None,
     ) -> str:
-        """直调当前会话的思考摘要模型生成全量上下文接力提示词；失败或超上限直接报错。"""
+        """直调独立压缩模型生成全量上下文接力提示词；失败或超上限直接报错。"""
         user_content = (text or "").strip()
         if not user_content:
             raise ModelError("上下文压缩失败：没有可压缩的对话内容。")
@@ -515,6 +527,10 @@ class OpenAICompatClient:
         ]
         try:
             response = await self._create_auxiliary_completion(
+                self._compaction_endpoint,
+                self._auxiliary_client(
+                    self._compaction_endpoint, COMPACTION_TIMEOUT_SECONDS
+                ),
                 messages,
                 compact_max_tokens=COMPACTION_MAX_OUTPUT_TOKENS,
                 timeout=COMPACTION_TIMEOUT_SECONDS,
@@ -525,18 +541,20 @@ class OpenAICompatClient:
                 kw in raw_msg
                 for kw in ("context", "maximum", "too long", "token", "length")
             ):
-                hint = "摘要模型超出上下文上限"
+                hint = "压缩模型超出上下文上限"
             else:
-                hint = self._translate_error(exc, self._summary_endpoint.source).message
+                hint = self._translate_error(
+                    exc, self._compaction_endpoint.source
+                ).message
             raise ModelError(
-                f"上下文压缩失败（摘要模型 {self._summary_endpoint.model}：{hint}）。"
+                f"上下文压缩失败（压缩模型 {self._compaction_endpoint.model}：{hint}）。"
             ) from exc
 
         if not response.choices:
-            raise ModelError("上下文压缩失败：摘要模型未返回有效结果。")
+            raise ModelError("上下文压缩失败：压缩模型未返回有效结果。")
         content = (response.choices[0].message.content or "").strip()
         if not content:
-            raise ModelError("上下文压缩失败：摘要模型返回了空接力内容。")
+            raise ModelError("上下文压缩失败：压缩模型返回了空接力内容。")
         return content
 
     def _translate_error(self, exc: Exception, source: str = "direct") -> ModelError:
@@ -587,21 +605,35 @@ class DeepSeekClient(OpenAICompatClient):
             reasoning=True,
             reasoning_levels=("low", "high", "max"),
         )
-        summary_endpoint = (
+        compaction_endpoint = (
             EndpointConfig(
                 base_url=settings.base_url,
                 api_key=settings.api_key,
-                model=settings.summary_model,
+                model=settings.compaction_model,
                 source="direct",
                 owned_by="deepseek",
                 reasoning=True,
                 reasoning_levels=("low", "high", "max"),
             )
-            if settings.summary_model
+            if settings.compaction_model
+            else main_endpoint
+        )
+        title_endpoint = (
+            EndpointConfig(
+                base_url=settings.base_url,
+                api_key=settings.api_key,
+                model=settings.title_model,
+                source="direct",
+                owned_by="deepseek",
+                reasoning=True,
+                reasoning_levels=("low", "high", "max"),
+            )
+            if settings.title_model
             else main_endpoint
         )
         super().__init__(
             main_endpoint=main_endpoint,
-            summary_endpoint=summary_endpoint,
+            compaction_endpoint=compaction_endpoint,
+            title_endpoint=title_endpoint,
             reasoning_effort=settings.reasoning_effort,
         )

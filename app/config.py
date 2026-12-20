@@ -161,7 +161,12 @@ class Settings:
     thinking_summary_max_chars: int = 40
     thinking_summary_timeout_seconds: float = 30.0
     thinking_summary_concurrency: int = 3
-    summary_model: str | None = None
+    compaction_model: str | None = None
+    title_model: str | None = None
+
+    @property
+    def summary_model(self) -> None:
+        return None
     magpie_enabled: bool = False
     magpie_base_url: str | None = None
     magpie_api_key: str | None = None
@@ -353,7 +358,12 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
             3,
             "THINKING_SUMMARY_CONCURRENCY",
         ),
-        summary_model=(values.get("THINKING_SUMMARY_MODEL") or "").strip() or None,
+        compaction_model=(
+            (values.get("COMPACTION_MODEL") or "").strip()
+            or (values.get("THINKING_SUMMARY_MODEL") or "").strip()
+            or None
+        ),
+        title_model=(values.get("TITLE_MODEL") or "").strip() or None,
         magpie_enabled=magpie_enabled,
         magpie_base_url=(values.get("MAGPIE_BASE_URL") or "").strip() or None,
         magpie_api_key=(values.get("MAGPIE_API_KEY") or "").strip() or None,

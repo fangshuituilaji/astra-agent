@@ -470,9 +470,12 @@ def create_app(
                 main_model=payload.main_model,
                 main_source=payload.main_source,
                 reasoning_effort=payload.reasoning_effort,
-                summary_mode=payload.summary_mode,
-                summary_model=payload.summary_model,
-                summary_source=payload.summary_source,
+                compaction_mode=payload.compaction_mode,
+                compaction_model=payload.compaction_model,
+                compaction_source=payload.compaction_source,
+                title_mode=payload.title_mode,
+                title_model=payload.title_model,
+                title_source=payload.title_source,
                 persist_default=True,
             )
             task_manager.set_session_model_selection(
@@ -976,7 +979,7 @@ def create_app(
         session_obj.compaction_epoch = (
             int(getattr(session_obj, "compaction_epoch", 0) or 0) + 1
         )
-        summary_display = resolved_model_manager.active_summary_display(selection=sel)
+        summary_display = resolved_model_manager.active_compaction_display(selection=sel)
         comp_record = session_obj.record_compaction(
             before_tokens=meta["before_tokens"],
             after_tokens=meta["after_tokens"],
@@ -1153,7 +1156,7 @@ def create_app(
             model_label=resolved_model_manager.active_model_label(selection=task_selection),
             model_display=resolved_model_manager.active_model_display(selection=task_selection),
             compaction_config=load_compaction_config(config_file=resolved_config_file),
-            summary_model_display=resolved_model_manager.active_summary_display(selection=task_selection),
+            summary_model_display=resolved_model_manager.active_compaction_display(selection=task_selection),
         )
         task_manager.start_runner(task, runner.run())
         return {
