@@ -6,7 +6,9 @@ import copy
 import errno
 import json
 import logging
+import ntpath
 import os
+import posixpath
 import re
 import time
 from pathlib import Path
@@ -107,11 +109,30 @@ def is_valid_session_id(session_id: str) -> bool:
 
 
 def normalize_workspace_key(workspace: str) -> str:
-    """将工作目录归一化为跨大小写/斜杠一致的分组键。"""
+    """按路径自身语义归一化分组键，Windows 忽略大小写，POSIX 保留大小写。"""
     cleaned = (workspace or "").strip()
     if not cleaned:
         return ""
-    return os.path.normcase(os.path.normpath(cleaned))
+    if _is_windows_workspace(cleaned):
+        return ntpath.normpath(cleaned).replace("/", "\\").lower()
+    return posixpath.normpath(cleaned)
+
+
+def _is_windows_workspace(workspace: str) -> bool:
+    return bool(
+        re.match(r"^[A-Za-z]:(?:[\\/]|$)", workspace)
+        or workspace.startswith(("\\\\", "//"))
+    )
+
+
+def _workspace_path_parts(workspace: str) -> tuple[str, str]:
+    """返回末级与父目录名，避免用宿主 Path 误解异系统路径。"""
+    cleaned = (workspace or "").strip()
+    if _is_windows_workspace(cleaned):
+        path = ntpath.normpath(cleaned)
+        return ntpath.basename(path) or path, ntpath.basename(ntpath.dirname(path))
+    path = posixpath.normpath(cleaned)
+    return posixpath.basename(path) or path, posixpath.basename(posixpath.dirname(path))
 
 
 def workspace_display_name(workspace: str) -> str:
@@ -119,8 +140,7 @@ def workspace_display_name(workspace: str) -> str:
     cleaned = (workspace or "").strip()
     if not cleaned:
         return "未指定工作目录"
-    path = Path(cleaned)
-    return path.name or cleaned
+    return _workspace_path_parts(cleaned)[0]
 
 
 def fallback_session_title(prompt: str, max_chars: int = 18) -> str:
@@ -378,7 +398,7 @@ def group_sessions_by_workspace(
         label_counts[label] = label_counts.get(label, 0) + 1
     for group in groups:
         if label_counts.get(group["label"], 0) > 1 and group["workspace"]:
-            parent_name = Path(group["workspace"]).parent.name
+            parent_name = _workspace_path_parts(group["workspace"])[1]
             if parent_name:
                 group["label"] = f"{parent_name}/{group['label']}"
 

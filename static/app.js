@@ -924,10 +924,44 @@
   }
 
   function normalizeWorkspaceKey(value) {
-    const cleaned = String(value || "").trim().replace(/\//g, "\\");
+    const cleaned = String(value || "").trim();
     if (!cleaned) return "";
-    if (/^[a-zA-Z]:\\?$/.test(cleaned)) return cleaned.slice(0, 2).toLowerCase() + "\\";
-    return cleaned.replace(/\\+$/, "").toLowerCase();
+    const isWindows = /^[a-zA-Z]:(?:[\\/]|$)/.test(cleaned) || /^[\\/]{2}/.test(cleaned);
+    const separator = isWindows ? "\\" : "/";
+    const source = isWindows ? cleaned.replace(/\//g, "\\") : cleaned;
+    const drive = isWindows ? source.match(/^[a-zA-Z]:/) : null;
+    const prefix = drive ? drive[0] : "";
+    const body = prefix ? source.slice(prefix.length) : source;
+    let root = "";
+    let rest = body;
+    if (prefix) {
+      if (body.startsWith("\\")) {
+        root = `${prefix}\\`;
+        rest = body.slice(1);
+      } else {
+        root = prefix;
+        rest = body.slice(prefix.length);
+      }
+    } else if (isWindows) {
+      const match = body.match(/^\\+/);
+      root = match ? (match[0].length > 1 ? "\\\\" : "\\") : "";
+      rest = body.slice(root.length);
+    } else {
+      root = source.startsWith("//") ? "//" : (source.startsWith("/") ? "/" : "");
+      rest = source.slice(root.length);
+    }
+    const parts = [];
+    rest.split(separator).forEach((part) => {
+      if (!part || part === ".") return;
+      if (part === "..") {
+        if (parts.length && parts[parts.length - 1] !== "..") parts.pop();
+        else if (!root) parts.push(part);
+        return;
+      }
+      parts.push(part);
+    });
+    const normalized = root + parts.join(separator);
+    return isWindows ? normalized.toLowerCase() : normalized;
   }
 
   function workspaceBasename(value) {

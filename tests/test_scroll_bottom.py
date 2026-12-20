@@ -1,4 +1,4 @@
-"""一键回到底部（v0.7.1）静态挂载、防缓存与前端状态机防退化测试。"""
+"""一键回到底部、工作目录路径语义与前端状态机防退化测试。"""
 
 from __future__ import annotations
 
@@ -1454,6 +1454,7 @@ const helpers = {
   assertBtnHidden,
   assertBtnVisible,
   selectionState,
+  localStorageStub,
   sandbox,
 };
 
@@ -1633,6 +1634,163 @@ class ScrollBottomStaticIntegrationTests(unittest.TestCase):
 
 @unittest.skipUnless(NODE_BIN, "未检测到 node，跳过前端状态机测试")
 class ScrollBottomStateMachineTests(unittest.TestCase):
+    def test_select_session_restores_original_workspace_spelling(self):
+        run_app_js_scenario(
+            r"""
+            const workspace = "C:\\Work\\teamA\\app\\";
+            h.setRoute("GET /api/sessions", {
+              sessions: [{ id: "sess_original", title: "原目录写法", workspace }],
+              workspace_groups: [{
+                workspace_key: "c:\\work\\teama\\app",
+                workspace,
+                label: "app",
+                sessions: [{ id: "sess_original", title: "原目录写法", workspace }],
+              }],
+              running_sessions: [],
+            });
+            h.setRoute("POST /api/sessions/sess_original/select", {
+              session: { id: "sess_original", title: "原目录写法", has_content: true, workspace, transcript: [] },
+              workspace_groups: [],
+              running_sessions: [],
+            });
+            h.clickElement(h.doc.getElementById("viewTabTasks"));
+            await h.flushMicrotasks();
+            h.clickElement(h.doc.querySelector('.session-item[data-session-id="sess_original"]'));
+            await h.flushMicrotasks();
+            h.assert.strictEqual(h.doc.getElementById("workspace").value, workspace, "切换会话必须恢复原始目录字符串，不能使用归一化分组键");
+            """,
+            initial_state={"workspace": "/tmp/project", "default_workspace": "/tmp/project"},
+        )
+
+    def test_workspace_paths_match_backend_grouping_and_recent_picker(self):
+        run_app_js_scenario(
+            r"""
+            const groups = [
+              {
+                workspace_key: "c:\\work\\teama\\app",
+                workspace: "C:/Work/teamA/app",
+                label: "teamA/app",
+                sessions: [{ id: "sess_win", title: "Windows 会话", workspace: "C:/Work/teamA/app" }],
+              },
+              {
+                workspace_key: "c:\\work\\teamb\\app",
+                workspace: "C:/Work/teamB/app",
+                label: "teamB/app",
+                sessions: [{ id: "sess_other_win", title: "另一个 Windows 会话", workspace: "C:/Work/teamB/app" }],
+              },
+              {
+                workspace_key: "/tmp/Project/app",
+                workspace: "/tmp/Project/app",
+                label: "Project/app",
+                sessions: [{ id: "sess_upper", title: "大写 POSIX 会话", workspace: "/tmp/Project/app" }],
+              },
+              {
+                workspace_key: "/tmp/project/app",
+                workspace: "/tmp/project/app",
+                label: "project/app",
+                sessions: [{ id: "sess_lower", title: "小写 POSIX 会话", workspace: "/tmp/project/app" }],
+              },
+            ];
+            h.localStorageStub.setItem("myagent.workspace", "c:/work/teama/app/");
+            h.localStorageStub.setItem("myagent.recent_workspaces", JSON.stringify([
+              "C:\\Work\\teamA\\app",
+              "/tmp/Project/app/",
+              "/tmp/project/app",
+            ]));
+            let sessionRefreshes = 0;
+            h.setRoute("GET /api/sessions", () => {
+              sessionRefreshes += 1;
+              return {
+                sessions: groups.flatMap((group) => group.sessions),
+                workspace_groups: groups,
+                running_sessions: [],
+              };
+            });
+            h.clickElement(h.doc.getElementById("viewTabTasks"));
+            await h.flushMicrotasks();
+            h.assert.ok(sessionRefreshes > 0, `任务视图应刷新会话分组，实际刷新=${sessionRefreshes}；data-view=${h.doc.getElementById("viewTabTasks").dataset.view}`);
+            h.clickElement(h.doc.getElementById("viewTabChat"));
+            await h.flushMicrotasks();
+            const workspaceInput = h.doc.getElementById("workspace");
+            workspaceInput.value = "c:/work/teama/app/";
+            workspaceInput.dispatchEvent(new h.DomEvent("input", { bubbles: true }));
+
+            const sessionRows = () => Array.from(h.doc.querySelectorAll(".session-item[data-session-id]"));
+            h.assert.deepStrictEqual(
+              sessionRows().map((row) => row.dataset.sessionId),
+              ["sess_win", "sess_other_win", "sess_upper", "sess_lower"],
+              "前端必须保留后端区分的大小写与盘符分组",
+            );
+            const heads = Array.from(h.doc.querySelectorAll(".ws-group-head"));
+            h.assert.strictEqual(heads.length, 4, "四个不同工作目录应保持四组");
+            h.assert.deepStrictEqual(
+              heads.map((head) => head.classList.contains("current") ? "1" : "0").join(""),
+              "1000",
+              `只有当前 Windows 目录组应高亮；input=${workspaceInput.value}`,
+            );
+
+            h.clickElement(h.doc.getElementById("workspaceChip"));
+            const recentItems = Array.from(h.doc.querySelectorAll("#workspaceRecentList .ws-item"));
+            h.assert.deepStrictEqual(
+              recentItems.map((item) => item.title),
+              ["c:/work/teama/app/", "/tmp/Project/app/", "/tmp/project/app", "C:/Work/teamB/app"],
+              "最近目录应合并同一 Windows 路径并保留当前写法，同时保留两个 POSIX 大小写目录与另一 Windows 目录",
+            );
+            h.assert.strictEqual(recentItems[0].classList.contains("current"), true);
+            h.assert.strictEqual(recentItems[2].classList.contains("current"), false);
+            h.assert.strictEqual(recentItems[3].classList.contains("current"), false);
+
+            const recentTitles = () => Array.from(h.doc.querySelectorAll("#workspaceRecentList .ws-item")).map((item) => item.title);
+            h.clickElement(h.doc.getElementById("workspaceChip"));
+            h.localStorageStub.setItem("myagent.recent_workspaces", JSON.stringify([
+              "\\\\Server\\Share\\Project\\App",
+              "//server/share/project/app/",
+            ]));
+            workspaceInput.value = "c:/work/teama/app/";
+            h.clickElement(h.doc.getElementById("workspaceChip"));
+            h.assert.strictEqual(recentTitles().filter((title) => /server\/share\/project\/app/i.test(title.replace(/\\/g, "/"))).length, 1, "UNC 正反斜杠与大小写别名应去重");
+
+            workspaceInput.value = "/tmp/Project/team/../app/";
+            h.localStorageStub.setItem("myagent.recent_workspaces", JSON.stringify([
+              "/tmp/Project/app",
+              "/tmp/project/app",
+            ]));
+            h.clickElement(h.doc.getElementById("workspaceChip"));
+            h.assert.strictEqual(recentTitles().filter((title) => /^\/tmp\/Project\/app\/?$/.test(title)).length, 1, "POSIX 的 .、.. 与末尾斜杠应归一并保留当前写法");
+            h.assert.strictEqual(recentTitles().includes("/tmp/project/app"), true, "POSIX 大小写目录必须同时保留");
+            """,
+            initial_state={
+                "workspace": "c:/work/teama/app/",
+                "default_workspace": "c:/work/teama/app/",
+                "workspace_groups": [
+                    {
+                        "workspace_key": "c:\\work\\teama\\app",
+                        "workspace": "C:/Work/teamA/app",
+                        "label": "teamA/app",
+                        "sessions": [{"id": "sess_win", "title": "Windows 会话", "workspace": "C:/Work/teamA/app"}],
+                    },
+                    {
+                        "workspace_key": "c:\\work\\teamb\\app",
+                        "workspace": "C:/Work/teamB/app",
+                        "label": "teamB/app",
+                        "sessions": [{"id": "sess_other_win", "title": "另一个 Windows 会话", "workspace": "C:/Work/teamB/app"}],
+                    },
+                    {
+                        "workspace_key": "/tmp/Project/app",
+                        "workspace": "/tmp/Project/app",
+                        "label": "Project/app",
+                        "sessions": [{"id": "sess_upper", "title": "大写 POSIX 会话", "workspace": "/tmp/Project/app"}],
+                    },
+                    {
+                        "workspace_key": "/tmp/project/app",
+                        "workspace": "/tmp/project/app",
+                        "label": "project/app",
+                        "sessions": [{"id": "sess_lower", "title": "小写 POSIX 会话", "workspace": "/tmp/project/app"}],
+                    },
+                ],
+            },
+        )
+
     def test_hidden_on_empty_welcome_and_tasks_view(self):
         run_app_js_scenario(
             """
