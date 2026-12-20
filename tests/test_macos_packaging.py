@@ -31,6 +31,20 @@ class NativePackagingContractTests(unittest.TestCase):
     def tearDown(self):
         self._temp.cleanup()
 
+    def test_astra_build_artifact_constants_and_spec_files(self):
+        source_root = Path(__file__).resolve().parents[1]
+        self.assertEqual(build_desktop.DIST_DIR, source_root / "dist" / "Astra")
+        self.assertEqual(build_desktop.EXE_PATH, source_root / "dist" / "Astra" / "Astra.exe")
+        self.assertEqual(build_desktop.APP_PATH, source_root / "dist" / "Astra.app")
+        self.assertEqual(build_installer.PAYLOAD_ZIP.name, "Astra-payload.zip")
+        self.assertEqual(build_installer.INSTALLER_EXE, source_root / "dist" / "Astra-Setup.exe")
+        self.assertEqual(build_installer.APP_PATH, source_root / "dist" / "Astra.app")
+        self.assertEqual(build_installer.DMG_PATH, source_root / "dist" / "Astra-macOS-arm64.dmg")
+        for spec_name in ("Astra.spec", "Astra-Setup.spec", "Astra-macOS.spec"):
+            self.assertTrue((source_root / spec_name).is_file(), spec_name)
+        for old_spec in ("MyAgent.spec", "MyAgent-Setup.spec", "MyAgent-macOS.spec"):
+            self.assertFalse((source_root / old_spec).exists(), old_spec)
+
     @unittest.skipUnless(sys.platform == "darwin", "仅在 macOS 上验证真实 ICNS")
     def test_macos_icon_is_standard_icns_and_round_trips_with_iconutil(self):
         iconutil = shutil.which("iconutil")
@@ -85,7 +99,7 @@ class NativePackagingContractTests(unittest.TestCase):
                     self.assertEqual(image.size, (pixel_size, pixel_size))
 
     def test_macos_desktop_build_returns_app_bundle_and_uses_macos_spec(self):
-        app_bundle = self.dist / "MyAgent.app"
+        app_bundle = self.dist / "Astra.app"
         app_bundle.mkdir()
         (app_bundle / "Contents").mkdir()
         (app_bundle / "Contents" / "Resources" / "static").mkdir(parents=True)
@@ -114,10 +128,10 @@ class NativePackagingContractTests(unittest.TestCase):
         pyinstaller_command = next(
             command for command in command_calls if "PyInstaller" in command
         )
-        self.assertEqual(pyinstaller_command[-1], str(self.root / "MyAgent-macOS.spec"))
+        self.assertEqual(pyinstaller_command[-1], str(self.root / "Astra-macOS.spec"))
 
     def test_macos_installer_build_returns_arm64_dmg_and_uses_hdiutil(self):
-        dmg_path = self.dist / "MyAgent-macOS-arm64.dmg"
+        dmg_path = self.dist / "Astra-macOS-arm64.dmg"
         dmg_path.write_bytes(b"fake-dmg")
         command_calls: list[list[str]] = []
 
@@ -133,7 +147,7 @@ class NativePackagingContractTests(unittest.TestCase):
         ), mock.patch.object(
             build_installer, "DMG_PATH", dmg_path, create=True
         ), mock.patch.object(
-            build_installer, "APP_PATH", self.dist / "MyAgent.app", create=True
+            build_installer, "APP_PATH", self.dist / "Astra.app", create=True
         ), mock.patch.object(
             build_installer, "build_desktop"
         ) as desktop_builder, mock.patch.object(
@@ -148,7 +162,7 @@ class NativePackagingContractTests(unittest.TestCase):
         self.assertEqual(result, dmg_path)
         desktop_builder.assert_not_called()
         self.assertTrue(any(command[0].endswith("hdiutil") for command in command_calls))
-        self.assertFalse(any("MyAgent-Setup.spec" in command for command in command_calls))
+        self.assertFalse(any("Astra-Setup.spec" in command for command in command_calls))
 
     def test_macos_installer_refuses_sensitive_bundle_content_before_hdiutil(self):
         sensitive_relative_paths = (
@@ -211,7 +225,7 @@ class NativePackagingContractTests(unittest.TestCase):
                     self.assertFalse(dmg_path.exists())
 
     def test_macos_installer_accepts_clean_bundle_with_env_example_and_static_hashes(self):
-        app_bundle = self.dist / "MyAgent.app"
+        app_bundle = self.dist / "Astra.app"
         packed_static = app_bundle / "Contents" / "Resources" / "static"
         packed_static.mkdir(parents=True)
         (packed_static / "app.js").write_bytes((self.static / "app.js").read_bytes())
@@ -219,7 +233,7 @@ class NativePackagingContractTests(unittest.TestCase):
         (app_bundle / "Contents" / "Info.plist").write_text(
             "<plist></plist>", encoding="utf-8"
         )
-        dmg_path = self.dist / "MyAgent-macOS-arm64.dmg"
+        dmg_path = self.dist / "Astra-macOS-arm64.dmg"
         command_calls: list[list[str]] = []
 
         def fake_run(command, **kwargs):
@@ -258,9 +272,10 @@ class NativePackagingContractTests(unittest.TestCase):
         self.assertIn(str(app_bundle), hdiutil_commands[0])
 
     def test_windows_desktop_build_still_returns_green_exe(self):
-        exe_path = self.dist / "MyAgent.exe"
+        exe_path = self.dist / "Astra" / "Astra.exe"
+        exe_path.parent.mkdir()
         exe_path.write_bytes(b"fake-exe")
-        packed_static = self.dist / "_internal" / "static"
+        packed_static = exe_path.parent / "_internal" / "static"
         packed_static.mkdir(parents=True)
         (packed_static / "app.js").write_bytes((self.static / "app.js").read_bytes())
         command_calls: list[list[str]] = []
@@ -271,7 +286,7 @@ class NativePackagingContractTests(unittest.TestCase):
 
         with mock.patch.object(build_desktop.sys, "platform", "win32"), mock.patch.object(
             build_desktop, "ROOT", self.root
-        ), mock.patch.object(build_desktop, "DIST_DIR", self.dist), mock.patch.object(
+        ), mock.patch.object(build_desktop, "DIST_DIR", exe_path.parent), mock.patch.object(
             build_desktop, "EXE_PATH", exe_path
         ), mock.patch.object(
             build_desktop, "ensure_icon", return_value=self.root / "assets" / "icon.ico"
@@ -285,13 +300,13 @@ class NativePackagingContractTests(unittest.TestCase):
         self.assertEqual(result, exe_path)
         sync_env.assert_called_once_with()
         self.assertTrue(
-            any(str(self.root / "MyAgent.spec") in command for command in command_calls)
+            any(str(self.root / "Astra.spec") in command for command in command_calls)
         )
 
     def test_windows_installer_build_still_returns_setup_exe(self):
-        setup_path = self.dist / "MyAgent-Setup.exe"
+        setup_path = self.dist / "Astra-Setup.exe"
         setup_path.write_bytes(b"fake-setup")
-        desktop_exe = self.dist / "MyAgent" / "MyAgent.exe"
+        desktop_exe = self.dist / "Astra" / "Astra.exe"
         desktop_exe.parent.mkdir()
         desktop_exe.write_bytes(b"fake-desktop")
         command_calls: list[list[str]] = []
@@ -323,13 +338,13 @@ class NativePackagingContractTests(unittest.TestCase):
 
         self.assertEqual(result, setup_path)
         self.assertTrue(
-            any(str(self.root / "MyAgent-Setup.spec") in command for command in command_calls)
+            any(str(self.root / "Astra-Setup.spec") in command for command in command_calls)
         )
 
     def test_payload_excludes_real_env_at_every_level_and_keeps_example(self):
-        green = self.dist / "MyAgent"
+        green = self.dist / "Astra"
         (green / "_internal" / "static").mkdir(parents=True)
-        (green / "MyAgent.exe").write_bytes(b"exe")
+        (green / "Astra.exe").write_bytes(b"exe")
         (green / ".env").write_text("REAL_SECRET=must-not-ship", encoding="utf-8")
         (green / ".env.example").write_text("REPLACE_ME=1", encoding="utf-8")
         (green / "_internal" / ".env").write_text("NESTED_SECRET=must-not-ship", encoding="utf-8")
@@ -346,9 +361,9 @@ class NativePackagingContractTests(unittest.TestCase):
         self.assertIn("_internal/static/app.js", names)
 
     def test_payload_excludes_root_and_nested_user_secrets_and_data_directories(self):
-        green = self.dist / "MyAgent"
+        green = self.dist / "Astra"
         green.mkdir()
-        (green / "MyAgent.exe").write_bytes(b"exe")
+        (green / "Astra.exe").write_bytes(b"exe")
         (green / ".env.example").write_text("REPLACE_ME=1", encoding="utf-8")
         (green / "config.json").write_text('{"secret": "must-not-ship"}', encoding="utf-8")
         (green / "mcp.json").write_text('{"token": "must-not-ship"}', encoding="utf-8")
@@ -379,13 +394,13 @@ class NativePackagingContractTests(unittest.TestCase):
             payload_names = archive.namelist()
             self.assertEqual(
                 {name.lower() for name in payload_names},
-                {"myagent.exe", ".env.example", "_internal/static/app.js"},
+                {"astra.exe", ".env.example", "_internal/static/app.js"},
             )
             for name in payload_names:
                 self.assertNotIn("must-not-ship", archive.read(name).decode("utf-8"))
 
     def test_pywebview_runtime_package_is_not_misclassified_as_user_data(self):
-        app_bundle = self.dist / "MyAgent.app"
+        app_bundle = self.dist / "Astra.app"
         for prefix in (
             Path("Contents/Frameworks/webview"),
             Path("Contents/Resources/webview"),
@@ -402,9 +417,9 @@ class NativePackagingContractTests(unittest.TestCase):
             build_desktop.validate_macos_artifact_content(app_bundle)
 
     def test_static_asset_hash_matches_source_for_windows_payload(self):
-        green = self.dist / "MyAgent"
+        green = self.dist / "Astra"
         (green / "_internal" / "static").mkdir(parents=True)
-        (green / "MyAgent.exe").write_bytes(b"exe")
+        (green / "Astra.exe").write_bytes(b"exe")
         source_content = (self.static / "app.js").read_bytes()
         (green / "_internal" / "static" / "app.js").write_bytes(source_content)
         output_zip = self.root / "static_payload.zip"

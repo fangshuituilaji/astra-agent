@@ -17,16 +17,68 @@ from tools.build_installer import PAYLOAD_ZIP, create_payload_zip
 from tools.installer_app import (
     META_FILE_NAME,
     UNINSTALLER_EXE_NAME,
+    default_user_home,
+    delete_install_registry,
     ensure_user_home_initialized,
     install_application,
     read_install_registry,
     run_install_gui,
     run_uninstall_gui,
     uninstall_application,
+    write_install_registry,
 )
 
 
-TEST_REG_SUBKEY = r"Software\MyAgentInstallerUnitTest"
+TEST_REG_SUBKEY = r"Software\AstraInstallerUnitTest"
+LEGACY_TEST_REG_SUBKEY = r"Software\MyAgentInstallerUnitTest"
+
+
+class _FakeWindowsRegistry:
+    HKEY_CURRENT_USER = object()
+    REG_SZ = 1
+    REG_DWORD = 4
+
+    def __init__(self):
+        self.values: dict[str, dict[str, object]] = {}
+        self.deleted: list[str] = []
+        self._open_subkey: str | None = None
+
+    def _key(self, subkey: str | None):
+        if subkey not in (TEST_REG_SUBKEY, LEGACY_TEST_REG_SUBKEY):
+            raise AssertionError(f"测试不得访问非隔离注册表键：{subkey}")
+        return self.values.setdefault(subkey, {})
+
+    def CreateKey(self, root, subkey):
+        self._open_subkey = subkey
+        self._key(subkey)
+        return self
+
+    def OpenKey(self, root, subkey):
+        if subkey not in self.values:
+            raise FileNotFoundError(subkey)
+        self._open_subkey = subkey
+        return self
+
+    def SetValueEx(self, key, name, reserved, value_type, value):
+        self._key(self._open_subkey)[name] = value
+
+    def QueryValueEx(self, key, name):
+        values = self._key(self._open_subkey)
+        if name not in values:
+            raise FileNotFoundError(name)
+        return values[name], self.REG_SZ
+
+    def DeleteKey(self, root, subkey):
+        self._key(subkey)
+        self.values.pop(subkey, None)
+        self.deleted.append(subkey)
+        self._open_subkey = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        return False
 
 
 class InstallerTests(unittest.TestCase):
@@ -35,16 +87,15 @@ class InstallerTests(unittest.TestCase):
         self.root = Path(self._tmp.name).resolve()
 
     def tearDown(self):
-        # 确保测试注册表键被清理
-        from tools.installer_app import delete_install_registry
-
-        delete_install_registry(TEST_REG_SUBKEY)
+        if os.name == "nt":
+            delete_install_registry(TEST_REG_SUBKEY)
+            delete_install_registry(LEGACY_TEST_REG_SUBKEY)
         self._tmp.cleanup()
 
     def _make_fake_dist(self, version_marker: str) -> Path:
         dist_dir = self.root / f"dist_{version_marker}"
         (dist_dir / "_internal" / "static").mkdir(parents=True)
-        (dist_dir / "MyAgent.exe").write_text(f"exe-{version_marker}", encoding="utf-8")
+        (dist_dir / "Astra.exe").write_text(f"exe-{version_marker}", encoding="utf-8")
         (dist_dir / "_internal" / "static" / "app.js").write_text(
             f"console.log('{version_marker}');", encoding="utf-8"
         )
@@ -55,15 +106,21 @@ class InstallerTests(unittest.TestCase):
         )
         return dist_dir
 
-    def _make_valid_install(self, name: str = "installed") -> tuple[Path, dict[str, object]]:
+    def _make_valid_install(
+        self,
+        name: str = "installed",
+        *,
+        app_name: str = "Astra",
+        exe_name: str = "Astra.exe",
+    ) -> tuple[Path, dict[str, object]]:
         install_dir = self.root / name
         install_dir.mkdir()
-        (install_dir / "MyAgent.exe").write_bytes(b"myagent-program")
-        (install_dir / "Uninstall.exe").write_bytes(b"myagent-uninstaller")
+        (install_dir / exe_name).write_bytes(b"program")
+        (install_dir / UNINSTALLER_EXE_NAME).write_bytes(b"uninstaller")
         (install_dir / "_internal").mkdir()
         (install_dir / "_internal" / "runtime.dll").write_bytes(b"runtime")
         meta = {
-            "app": "MyAgent",
+            "app": app_name,
             "version": "0.10.0",
             "install_dir": str(install_dir.resolve()),
             "shortcuts": [],
@@ -74,7 +131,7 @@ class InstallerTests(unittest.TestCase):
         return install_dir, meta
 
     def _isolated_shortcut_paths(self) -> tuple[Path, Path]:
-        return self.root / "test_desktop" / "MyAgent.lnk", self.root / "test_start_menu" / "MyAgent"
+        return self.root / "test_desktop" / "Astra.lnk", self.root / "test_start_menu" / "Astra"
 
     def test_payload_zip_excludes_real_env_secret(self):
         dist_dir = self._make_fake_dist("v1")
@@ -82,10 +139,94 @@ class InstallerTests(unittest.TestCase):
         create_payload_zip(dist_dir, zip_path)
         with zipfile.ZipFile(zip_path, "r") as archive:
             names = set(archive.namelist())
-        self.assertIn("MyAgent.exe", names)
+        self.assertIn("Astra.exe", names)
         self.assertIn(".env.example", names)
         self.assertIn("_internal/static/app.js", names)
         self.assertNotIn(".env", names)
+
+    def test_default_user_home_prefers_astra_and_falls_back_to_legacy_override(self):
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(
+            Path, "home", return_value=self.root / "profile"
+        ):
+            self.assertEqual(default_user_home(), self.root / "profile" / ".astra")
+
+        astra_home = self.root / "astra-override"
+        legacy_home = self.root / "legacy-override"
+        with mock.patch.dict(
+            os.environ,
+            {"ASTRA_HOME": str(astra_home), "MYAGENT_HOME": str(legacy_home)},
+            clear=True,
+        ):
+            self.assertEqual(default_user_home(), astra_home)
+        with mock.patch.dict(os.environ, {"MYAGENT_HOME": str(legacy_home)}, clear=True):
+            self.assertEqual(default_user_home(), legacy_home)
+
+    def test_install_upgrade_from_legacy_metadata_removes_both_owned_exes_and_preserves_data(self):
+        install_dir, _ = self._make_valid_install(
+            "legacy_app",
+            app_name="MyAgent",
+            exe_name="MyAgent.exe",
+        )
+        current_exe = install_dir / "Astra.exe"
+        current_exe.write_bytes(b"old-current-executable")
+        keep_file = install_dir / "keep.txt"
+        keep_file.write_text("用户文件", encoding="utf-8")
+        user_home = self.root / ".astra"
+        user_home.mkdir()
+        env_file = user_home / ".env"
+        env_file.write_text("DEEPSEEK_API_KEY=real-user-key", encoding="utf-8")
+        session = user_home / "sessions" / "keep.json"
+        session.parent.mkdir()
+        session.write_text('{"keep": true}', encoding="utf-8")
+        payload = create_payload_zip(
+            self._make_fake_dist("upgrade"), self.root / "legacy_upgrade.zip"
+        )
+
+        meta = install_application(
+            payload,
+            install_dir,
+            user_home=user_home,
+            registry_subkey=None,
+            create_desktop_shortcut=False,
+            create_start_menu_shortcut=False,
+            installer_exe=self.root / "fake-setup.exe",
+            stop_running=False,
+        )
+
+        self.assertEqual(meta["app"], "Astra")
+        self.assertEqual((install_dir / "Astra.exe").read_text(encoding="utf-8"), "exe-upgrade")
+        self.assertFalse((install_dir / "MyAgent.exe").exists())
+        self.assertEqual(keep_file.read_text(encoding="utf-8"), "用户文件")
+        self.assertEqual(env_file.read_text(encoding="utf-8"), "DEEPSEEK_API_KEY=real-user-key")
+        self.assertEqual(session.read_text(encoding="utf-8"), '{"keep": true}')
+
+    def test_uninstall_accepts_legacy_metadata_and_removes_both_owned_exes(self):
+        install_dir, _ = self._make_valid_install(
+            "legacy_uninstall",
+            app_name="MyAgent",
+            exe_name="MyAgent.exe",
+        )
+        (install_dir / "Astra.exe").write_bytes(b"current-program")
+        keep_file = install_dir / "keep.txt"
+        keep_file.write_text("保留", encoding="utf-8")
+        user_home = self.root / ".myagent"
+        user_home.mkdir()
+        session = user_home / "sessions" / "legacy.json"
+        session.parent.mkdir()
+        session.write_text("旧会话", encoding="utf-8")
+
+        uninstall_application(
+            install_dir,
+            user_home=user_home,
+            registry_subkey=None,
+            desktop_lnk=self._isolated_shortcut_paths()[0],
+            start_menu_folder=self._isolated_shortcut_paths()[1],
+            stop_running=False,
+        )
+
+        self.assertTrue(keep_file.is_file())
+        self.assertEqual({item.name for item in install_dir.iterdir()}, {"keep.txt"})
+        self.assertEqual(session.read_text(encoding="utf-8"), "旧会话")
 
     def test_install_upgrade_preserves_user_home_and_uninstall_cleans_up(self):
         dist_v1 = self._make_fake_dist("v1")
@@ -95,8 +236,8 @@ class InstallerTests(unittest.TestCase):
 
         install_dir = self.root / "installed_app"
         user_home = self.root / "user_dot_myagent"
-        desktop_lnk = self.root / "desktop" / "MyAgent.lnk"
-        start_menu = self.root / "start_menu" / "MyAgent"
+        desktop_lnk = self.root / "desktop" / "Astra.lnk"
+        start_menu = self.root / "start_menu" / "Astra"
         fake_setup_exe = self.root / "FakeSetup.exe"
         fake_setup_exe.write_bytes(b"setup-binary")
 
@@ -116,12 +257,12 @@ class InstallerTests(unittest.TestCase):
             migrate_legacy=False,
         )
         self.assertEqual(meta1["version"], "0.2.0")
-        self.assertEqual((install_dir / "MyAgent.exe").read_text(encoding="utf-8"), "exe-v1")
+        self.assertEqual((install_dir / "Astra.exe").read_text(encoding="utf-8"), "exe-v1")
         self.assertTrue((install_dir / "Uninstall.exe").is_file())
         self.assertTrue((install_dir / META_FILE_NAME).is_file())
         self.assertTrue(desktop_lnk.is_file())
-        self.assertTrue((start_menu / "MyAgent.lnk").is_file())
-        self.assertTrue((start_menu / "卸载 MyAgent.lnk").is_file())
+        self.assertTrue((start_menu / "Astra.lnk").is_file())
+        self.assertTrue((start_menu / "卸载 Astra.lnk").is_file())
         self.assertTrue((user_home / ".env").is_file())
         self.assertTrue((user_home / "sessions").is_dir())
         if os.name == "nt":
@@ -130,13 +271,13 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(reg["DisplayVersion"], "0.2.0")
             self.assertEqual(reg["InstallLocation"], str(install_dir.resolve()))
 
-        # 模拟用户在 ~/.myagent 下配置了真实密钥、工作目录和历史会话
+        # 模拟用户在 ~/.astra 下配置了真实密钥、工作目录和历史会话
         (user_home / ".env").write_text("DEEPSEEK_API_KEY=my-real-key\n", encoding="utf-8")
         (user_home / "config.json").write_text('{"workspace": "C:/Work"}', encoding="utf-8")
         saved_session = user_home / "sessions" / "sess00001111.json"
         saved_session.write_text('{"id": "sess00001111", "title": "保留我"}', encoding="utf-8")
 
-        # 2. 覆盖更新至 v0.3.0：程序文件应更新，~/.myagent 数据必须 100% 完整保留
+        # 2. 覆盖更新至 v0.3.0：程序文件应更新，~/.astra 数据必须 100% 完整保留
         install_application(
             zip_v2,
             install_dir,
@@ -151,7 +292,7 @@ class InstallerTests(unittest.TestCase):
             stop_running=False,
             migrate_legacy=False,
         )
-        self.assertEqual((install_dir / "MyAgent.exe").read_text(encoding="utf-8"), "exe-v2")
+        self.assertEqual((install_dir / "Astra.exe").read_text(encoding="utf-8"), "exe-v2")
         self.assertIn("v2", (install_dir / "_internal" / "static" / "app.js").read_text(encoding="utf-8"))
         self.assertIn("my-real-key", (user_home / ".env").read_text(encoding="utf-8"))
         self.assertIn("C:/Work", (user_home / "config.json").read_text(encoding="utf-8"))
@@ -176,7 +317,7 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse(start_menu.exists())
         if os.name == "nt":
             self.assertIsNone(read_install_registry(TEST_REG_SUBKEY))
-        # ~/.myagent 用户数据仍被保留
+        # ~/.astra 用户数据仍被保留
         self.assertTrue(saved_session.is_file())
         self.assertIn("my-real-key", (user_home / ".env").read_text(encoding="utf-8"))
 
@@ -295,20 +436,20 @@ class InstallerTests(unittest.TestCase):
         install_dir, meta = self._make_valid_install()
         external_file = self.root / "external-important.txt"
         external_file.write_text("外部数据", encoding="utf-8")
-        external_myagent_link = self.root / "outside" / "MyAgent.lnk"
+        external_myagent_link = self.root / "outside" / "Astra.lnk"
         external_myagent_link.parent.mkdir()
         external_myagent_link.write_text("外部同名快捷方式", encoding="utf-8")
         meta["shortcuts"] = [str(external_file), str(external_myagent_link)]
         (install_dir / META_FILE_NAME).write_text(
             json.dumps(meta, ensure_ascii=False), encoding="utf-8"
         )
-        desktop_lnk = self.root / "Desktop" / "MyAgent.lnk"
+        desktop_lnk = self.root / "Desktop" / "Astra.lnk"
         desktop_lnk.parent.mkdir()
         desktop_lnk.write_text("预期桌面快捷方式", encoding="utf-8")
-        menu_dir = self.root / "Start Menu" / "MyAgent"
+        menu_dir = self.root / "Start Menu" / "Astra"
         menu_dir.mkdir(parents=True)
-        app_link = menu_dir / "MyAgent.lnk"
-        uninstall_link = menu_dir / "卸载 MyAgent.lnk"
+        app_link = menu_dir / "Astra.lnk"
+        uninstall_link = menu_dir / "卸载 Astra.lnk"
         app_link.write_text("预期开始菜单快捷方式", encoding="utf-8")
         uninstall_link.write_text("预期卸载快捷方式", encoding="utf-8")
 
@@ -327,13 +468,136 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse(uninstall_link.exists())
         self.assertFalse(install_dir.exists())
 
+    def test_uninstall_cleans_old_and_new_expected_shortcuts_only(self):
+        install_dir, meta = self._make_valid_install()
+        desktop_dir = self.root / "Desktop"
+        desktop_dir.mkdir()
+        desktop_astra = desktop_dir / "Astra.lnk"
+        desktop_legacy = desktop_dir / "MyAgent.lnk"
+        desktop_other = desktop_dir / "Other.lnk"
+        desktop_other.write_text("无关快捷方式", encoding="utf-8")
+        menu_dir = self.root / "Start Menu" / "Astra"
+        menu_dir.mkdir(parents=True)
+        expected_links = [
+            desktop_astra,
+            desktop_legacy,
+            menu_dir / "Astra.lnk",
+            menu_dir / "卸载 Astra.lnk",
+            menu_dir / "MyAgent.lnk",
+            menu_dir / "卸载 MyAgent.lnk",
+        ]
+        for link in expected_links:
+            link.write_text("预期快捷方式", encoding="utf-8")
+        menu_other = menu_dir / "Other.lnk"
+        menu_other.write_text("无关快捷方式", encoding="utf-8")
+        external = self.root / "outside" / "Astra.lnk"
+        external.parent.mkdir()
+        external.write_text("外部快捷方式", encoding="utf-8")
+        arbitrary = self.root / "arbitrary.txt"
+        arbitrary.write_text("不得删除", encoding="utf-8")
+        meta["shortcuts"] = [str(external), str(arbitrary), str(desktop_other)]
+        (install_dir / META_FILE_NAME).write_text(
+            json.dumps(meta, ensure_ascii=False), encoding="utf-8"
+        )
+
+        uninstall_application(
+            install_dir,
+            registry_subkey=None,
+            desktop_lnk=desktop_astra,
+            start_menu_folder=menu_dir,
+            stop_running=False,
+        )
+
+        for link in expected_links:
+            self.assertFalse(link.exists(), str(link))
+        self.assertTrue(desktop_other.is_file())
+        self.assertTrue(menu_other.is_file())
+        self.assertTrue(external.is_file())
+        self.assertTrue(arbitrary.is_file())
+
+    def test_installer_writes_only_isolated_astra_registry_and_reads_legacy_subkey(self):
+        fake_registry = _FakeWindowsRegistry()
+        install_dir, _ = self._make_valid_install()
+        uninstaller = install_dir / UNINSTALLER_EXE_NAME
+
+        with mock.patch("tools.installer_app.winreg", fake_registry):
+            write_install_registry(
+                install_dir,
+                "0.10.0",
+                uninstaller,
+                subkey=TEST_REG_SUBKEY,
+            )
+            current = read_install_registry(TEST_REG_SUBKEY)
+            legacy = read_install_registry(LEGACY_TEST_REG_SUBKEY)
+
+        self.assertEqual(current["DisplayName"], "Astra")
+        self.assertEqual(current["DisplayVersion"], "0.10.0")
+        self.assertEqual(current["InstallLocation"], str(install_dir))
+        self.assertEqual(current["DisplayIcon"], str(install_dir / "Astra.exe"))
+        self.assertIn(str(uninstaller), current["UninstallString"])
+        self.assertIsNone(legacy)
+        self.assertEqual(set(fake_registry.values), {TEST_REG_SUBKEY})
+        self.assertNotIn("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MyAgent", fake_registry.values)
+
+    def test_uninstall_accepts_and_cleans_isolated_legacy_registry_subkey(self):
+        fake_registry = _FakeWindowsRegistry()
+        fake_registry.values[LEGACY_TEST_REG_SUBKEY] = {
+            "DisplayName": "MyAgent",
+            "DisplayVersion": "0.9.0",
+            "InstallLocation": str(self.root / "legacy"),
+            "UninstallString": "legacy-uninstaller",
+        }
+        install_dir, _ = self._make_valid_install()
+
+        with mock.patch("tools.installer_app.winreg", fake_registry):
+            self.assertEqual(
+                read_install_registry(LEGACY_TEST_REG_SUBKEY)["DisplayVersion"], "0.9.0"
+            )
+            uninstall_application(
+                install_dir,
+                registry_subkey=None,
+                legacy_registry_subkey=LEGACY_TEST_REG_SUBKEY,
+                desktop_lnk=self._isolated_shortcut_paths()[0],
+                start_menu_folder=self._isolated_shortcut_paths()[1],
+                stop_running=False,
+            )
+
+        self.assertNotIn(LEGACY_TEST_REG_SUBKEY, fake_registry.values)
+        self.assertEqual(set(fake_registry.deleted), {LEGACY_TEST_REG_SUBKEY})
+
+    def test_install_upgrade_cleans_isolated_legacy_registry_subkey(self):
+        fake_registry = _FakeWindowsRegistry()
+        fake_registry.values[LEGACY_TEST_REG_SUBKEY] = {
+            "DisplayName": "MyAgent",
+            "InstallLocation": str(self.root / "legacy"),
+        }
+        install_dir, _ = self._make_valid_install()
+        payload = create_payload_zip(
+            self._make_fake_dist("registry-upgrade"), self.root / "registry_upgrade.zip"
+        )
+
+        with mock.patch("tools.installer_app.winreg", fake_registry):
+            install_application(
+                payload,
+                install_dir,
+                registry_subkey=TEST_REG_SUBKEY,
+                legacy_registry_subkey=LEGACY_TEST_REG_SUBKEY,
+                create_desktop_shortcut=False,
+                create_start_menu_shortcut=False,
+                stop_running=False,
+            )
+
+        self.assertNotIn(LEGACY_TEST_REG_SUBKEY, fake_registry.values)
+        self.assertIn(TEST_REG_SUBKEY, fake_registry.values)
+        self.assertEqual(fake_registry.values[TEST_REG_SUBKEY]["DisplayName"], "Astra")
+
     def test_remove_user_data_allows_isolated_myagent_but_rejects_dangerous_paths(self):
         for danger in ("root", "home", "install", "ancestor"):
             with self.subTest(danger=danger):
                 install_dir, _ = self._make_valid_install(f"install_{danger}")
                 fake_home = self.root / f"home_{danger}"
                 fake_home.mkdir()
-                legal_home = self.root / f"data_{danger}" / ".myagent"
+                legal_home = self.root / f"data_{danger}" / ".astra"
                 legal_home.mkdir(parents=True)
                 (legal_home / "config.json").write_text("{}", encoding="utf-8")
                 danger_paths = {
@@ -357,7 +621,7 @@ class InstallerTests(unittest.TestCase):
                             stop_running=False,
                         )
                     rmtree.assert_not_called()
-                    self.assertTrue((install_dir / "MyAgent.exe").is_file())
+                    self.assertTrue((install_dir / "Astra.exe").is_file())
                     self.assertTrue(fake_home.is_dir())
 
                 uninstall_application(
@@ -372,9 +636,28 @@ class InstallerTests(unittest.TestCase):
                 self.assertFalse(legal_home.exists())
                 self.assertFalse(install_dir.exists())
 
+    def test_remove_user_data_accepts_safe_legacy_myagent_directory(self):
+        install_dir, _ = self._make_valid_install()
+        legacy_home = self.root / "profile" / ".myagent"
+        legacy_home.mkdir(parents=True)
+        (legacy_home / "config.json").write_text("{}", encoding="utf-8")
+
+        uninstall_application(
+            install_dir,
+            remove_user_data=True,
+            user_home=legacy_home,
+            registry_subkey=None,
+            desktop_lnk=self._isolated_shortcut_paths()[0],
+            start_menu_folder=self._isolated_shortcut_paths()[1],
+            stop_running=False,
+        )
+
+        self.assertFalse(legacy_home.exists())
+        self.assertFalse(install_dir.exists())
+
     def test_default_uninstall_preserves_user_data_even_for_installed_myagent(self):
         install_dir, _ = self._make_valid_install()
-        user_home = self.root / "isolated" / ".myagent"
+        user_home = self.root / "isolated" / ".astra"
         user_home.mkdir(parents=True)
         session = user_home / "sessions" / "keep.json"
         session.parent.mkdir()
@@ -395,9 +678,9 @@ class InstallerTests(unittest.TestCase):
         install_dir = self.root / "unknown_legacy"
         internal = install_dir / "_internal"
         internal.mkdir(parents=True)
-        legacy_exe = internal / "MyAgent.exe"
+        legacy_exe = internal / "Astra.exe"
         legacy_exe.write_bytes(b"unknown-program")
-        old_root_exe = install_dir / "MyAgent.exe"
+        old_root_exe = install_dir / "Astra.exe"
         old_root_exe.write_bytes(b"unknown-root-program")
         payload = create_payload_zip(
             self._make_fake_dist("new"), self.root / "unknown_upgrade.zip"

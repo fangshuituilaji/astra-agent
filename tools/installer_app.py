@@ -1,11 +1,11 @@
-"""MyAgent Windows 图形化安装 / 更新 / 卸载向导（零外部依赖）。
+"""Astra Windows 图形化安装 / 更新 / 卸载向导（零外部依赖）。
 
 支持：
 - 双击运行进入原生 tkinter 图形安装向导，自动检测已有安装目录实现一键覆盖更新；
 - 安装完成后在目标目录写入 Uninstall.exe，并注册 Windows 当前用户卸载入口（无需管理员权限）；
-- 配置文件与历史会话统一存放在 %USERPROFILE%\\.myagent，覆盖更新与默认卸载均完整保留用户数据；
+- 配置文件与历史会话统一存放在 %USERPROFILE%\\.astra，覆盖更新与默认卸载均完整保留用户数据；
 - 命令行静默模式：
-    MyAgent-Setup.exe --silent [--dir <路径>] [--no-shortcuts] [--no-launch]
+    Astra-Setup.exe --silent [--dir <路径>] [--no-shortcuts] [--no-launch]
     Uninstall.exe --silent [--dir <路径>] [--remove-data]
 """
 
@@ -29,20 +29,30 @@ except ImportError:  # pragma: no cover - 仅非 Windows 环境
     winreg = None  # type: ignore[assignment]
 
 
-APP_NAME = "MyAgent"
-PUBLISHER = "MyAgent"
-UNINSTALL_REG_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MyAgent"
-PAYLOAD_ZIP_NAME = "MyAgent-payload.zip"
+APP_NAME = "Astra"
+LEGACY_APP_NAME = "MyAgent"
+SUPPORTED_APP_NAMES = (APP_NAME, LEGACY_APP_NAME)
+PUBLISHER = "Astra"
+UNINSTALL_REG_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Astra"
+LEGACY_UNINSTALL_REG_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MyAgent"
+PAYLOAD_ZIP_NAME = "Astra-payload.zip"
 UNINSTALLER_EXE_NAME = "Uninstall.exe"
 META_FILE_NAME = "install_meta.json"
 OWNED_INSTALL_FILES = (
-    "MyAgent.exe",
+    f"{LEGACY_APP_NAME}.exe",
+    f"{APP_NAME}.exe",
     UNINSTALLER_EXE_NAME,
     ".env.example",
     META_FILE_NAME,
 )
 OWNED_INSTALL_DIRS = ("_internal",)
-SHORTCUT_FILE_NAMES = (f"{APP_NAME}.lnk", f"卸载 {APP_NAME}.lnk")
+OWNED_EXE_NAMES = tuple(f"{name}.exe" for name in SUPPORTED_APP_NAMES)
+SHORTCUT_FILE_NAMES = tuple(
+    shortcut_name
+    for name in SUPPORTED_APP_NAMES
+    for shortcut_name in (f"{name}.lnk", f"卸载 {name}.lnk")
+)
+LEGACY_USER_HOME_NAMES = (".astra", ".myagent")
 
 
 def _load_app_version() -> str:
@@ -65,9 +75,9 @@ def bundle_resource_dir() -> Path:
 
 def default_payload_zip() -> Path:
     base = bundle_resource_dir()
-    candidate = base / PAYLOAD_ZIP_NAME
-    if candidate.is_file():
-        return candidate
+    for candidate in (base / PAYLOAD_ZIP_NAME, base / "MyAgent-payload.zip"):
+        if candidate.is_file():
+            return candidate
     return base / "build" / "installer_payload" / PAYLOAD_ZIP_NAME
 
 
@@ -80,17 +90,19 @@ def default_icon_path() -> Path | None:
 
 
 def default_user_home() -> Path:
-    override = os.environ.get("MYAGENT_HOME", "").strip()
+    override = os.environ.get("ASTRA_HOME", "").strip() or os.environ.get(
+        "MYAGENT_HOME", ""
+    ).strip()
     if override:
         return Path(override).expanduser().resolve()
-    return (Path.home() / ".myagent").resolve()
+    return (Path.home() / ".astra").resolve()
 
 
 def default_install_dir() -> Path:
     local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
     if local_app_data:
         return (Path(local_app_data) / "Programs" / APP_NAME).resolve()
-    return (Path.home() / "MyAgent").resolve()
+    return (Path.home() / APP_NAME).resolve()
 
 
 def desktop_shortcut_path() -> Path:
@@ -110,7 +122,13 @@ def read_install_registry(subkey: str = UNINSTALL_REG_SUBKEY) -> dict[str, str] 
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey) as key:
             result: dict[str, str] = {}
-            for name in ("InstallLocation", "DisplayVersion", "UninstallString"):
+            for name in (
+                "InstallLocation",
+                "DisplayName",
+                "DisplayVersion",
+                "DisplayIcon",
+                "UninstallString",
+            ):
                 try:
                     value, _ = winreg.QueryValueEx(key, name)
                     if isinstance(value, str):
@@ -130,7 +148,7 @@ def write_install_registry(
 ) -> None:
     if winreg is None:
         return
-    exe_path = target_dir / "MyAgent.exe"
+    exe_path = target_dir / f"{APP_NAME}.exe"
     estimated_kb = max(1, _directory_size_bytes(target_dir) // 1024)
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, subkey) as key:
         winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, APP_NAME)
@@ -191,13 +209,15 @@ def _run_hidden(command: list[str], timeout: float = 15.0) -> subprocess.Complet
 
 
 def stop_running_myagent() -> None:
-    """尝试停止正在运行的 MyAgent.exe，避免覆盖安装或卸载时文件被锁。"""
+    """尝试停止 Astra 与旧 MyAgent 进程，避免覆盖安装或卸载时文件被锁。"""
     if os.name != "nt":
         return
     try:
-        _run_hidden(["taskkill", "/IM", "MyAgent.exe", "/T"], timeout=5.0)
-        time.sleep(0.5)
-        _run_hidden(["taskkill", "/F", "/IM", "MyAgent.exe", "/T"], timeout=5.0)
+        for exe_name in OWNED_EXE_NAMES:
+            _run_hidden(["taskkill", "/IM", exe_name, "/T"], timeout=5.0)
+            time.sleep(0.2)
+        for exe_name in OWNED_EXE_NAMES:
+            _run_hidden(["taskkill", "/F", "/IM", exe_name, "/T"], timeout=5.0)
         time.sleep(0.3)
     except Exception:  # noqa: BLE001
         pass
@@ -252,7 +272,7 @@ def ensure_user_home_initialized(
     migrate_legacy: bool = True,
     legacy_dir: Path | None = None,
 ) -> Path:
-    """初始化 ~/.myagent 目录；绝不覆盖已存在的用户配置或会话文件。"""
+    """初始化 ~/.astra 目录；绝不覆盖已存在的用户配置或会话文件。"""
     home = user_home.resolve()
     home.mkdir(parents=True, exist_ok=True)
     (home / "sessions").mkdir(parents=True, exist_ok=True)
@@ -305,21 +325,21 @@ def _read_valid_install_meta(target_dir: Path) -> dict[str, Any]:
     try:
         meta = json.loads(meta_file.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        raise ValueError(f"未找到或无法读取有效的 MyAgent 安装元数据：{meta_file}") from exc
-    if not isinstance(meta, dict) or meta.get("app") != APP_NAME:
-        raise ValueError(f"目标目录不是有效的 MyAgent 安装：{target_dir}")
+        raise ValueError(f"未找到或无法读取有效的 Astra 安装元数据：{meta_file}") from exc
+    if not isinstance(meta, dict) or meta.get("app") not in SUPPORTED_APP_NAMES:
+        raise ValueError(f"目标目录不是有效的 Astra/MyAgent 安装：{target_dir}")
     install_dir = meta.get("install_dir")
     if not isinstance(install_dir, str) or not install_dir.strip():
-        raise ValueError("MyAgent 安装元数据缺少有效安装目录")
+        raise ValueError("Astra/MyAgent 安装元数据缺少有效安装目录")
     try:
         recorded_dir = _resolved_path(Path(install_dir))
     except (OSError, RuntimeError, ValueError) as exc:
-        raise ValueError("MyAgent 安装元数据中的安装目录无效") from exc
+        raise ValueError("Astra/MyAgent 安装元数据中的安装目录无效") from exc
     if recorded_dir != target_dir:
-        raise ValueError("MyAgent 安装元数据与目标目录不一致")
-    if not any((target_dir / name).exists() for name in ("MyAgent.exe", UNINSTALLER_EXE_NAME)):
+        raise ValueError("Astra/MyAgent 安装元数据与目标目录不一致")
+    if not any((target_dir / name).exists() for name in (*OWNED_EXE_NAMES, UNINSTALLER_EXE_NAME)):
         if not (target_dir / "_internal").is_dir():
-            raise ValueError("目标目录缺少 MyAgent 程序文件")
+            raise ValueError("目标目录缺少 Astra/MyAgent 程序文件")
     return meta
 
 
@@ -330,8 +350,8 @@ def _validate_uninstall_target(target_dir: Path) -> dict[str, Any]:
 
 def _validate_user_data_directory(user_home: Path, install_dir: Path) -> None:
     _reject_dangerous_directory(user_home, label="用户数据目录")
-    if user_home.name.lower() != ".myagent":
-        raise ValueError(f"拒绝删除非 MyAgent 用户数据目录：{user_home}")
+    if user_home.name.lower() not in LEGACY_USER_HOME_NAMES:
+        raise ValueError(f"拒绝删除非 Astra/MyAgent 用户数据目录：{user_home}")
     if (
         user_home == install_dir
         or user_home in install_dir.parents
@@ -347,10 +367,10 @@ def _validate_shortcut_locations(
 ) -> tuple[Path, Path]:
     desktop = _resolved_path(desktop_lnk)
     menu = _resolved_path(menu_dir)
-    if desktop.name.lower() != f"{APP_NAME}.lnk".lower():
-        raise ValueError(f"拒绝删除非 MyAgent 桌面快捷方式：{desktop}")
-    if menu.name.lower() != APP_NAME.lower():
-        raise ValueError(f"拒绝删除非 MyAgent 开始菜单目录：{menu}")
+    if desktop.name.lower() not in {f"{name}.lnk".lower() for name in SUPPORTED_APP_NAMES}:
+        raise ValueError(f"拒绝删除非 Astra/MyAgent 桌面快捷方式：{desktop}")
+    if menu.name.lower() not in {name.lower() for name in SUPPORTED_APP_NAMES}:
+        raise ValueError(f"拒绝删除非 Astra/MyAgent 开始菜单目录：{menu}")
     if desktop == install_dir or install_dir in desktop.parents or desktop in install_dir.parents:
         raise ValueError("桌面快捷方式不得位于安装目录内")
     if menu == install_dir or install_dir in menu.parents or menu in install_dir.parents:
@@ -366,8 +386,12 @@ def _remove_owned_path(path: Path) -> None:
 
 
 def _remove_shortcuts(desktop_lnk: Path, menu_dir: Path) -> None:
-    if desktop_lnk.is_file() or desktop_lnk.is_symlink():
-        desktop_lnk.unlink()
+    desktop_candidates = (desktop_lnk,) + tuple(
+        desktop_lnk.with_name(f"{name}.lnk") for name in SUPPORTED_APP_NAMES
+    )
+    for shortcut in dict.fromkeys(desktop_candidates):
+        if shortcut.is_file() or shortcut.is_symlink():
+            shortcut.unlink()
     for name in SHORTCUT_FILE_NAMES:
         shortcut = menu_dir / name
         if shortcut.is_file() or shortcut.is_symlink():
@@ -386,7 +410,7 @@ def _validate_install_target(target_dir: Path) -> bool:
         return False
     meta = _read_valid_install_meta(target_dir)
     if meta.get("install_dir") != str(target_dir):
-        raise ValueError("MyAgent 安装元数据与目标目录不一致")
+        raise ValueError("Astra/MyAgent 安装元数据与目标目录不一致")
     return True
 
 
@@ -399,6 +423,7 @@ def install_application(
     create_start_menu_shortcut: bool = True,
     user_home: Path | None = None,
     registry_subkey: str | None = UNINSTALL_REG_SUBKEY,
+    legacy_registry_subkey: str | None = LEGACY_UNINSTALL_REG_SUBKEY,
     desktop_lnk: Path | None = None,
     start_menu_folder: Path | None = None,
     installer_exe: Path | None = None,
@@ -433,7 +458,7 @@ def install_application(
         )
 
     if stop_running:
-        report(10, "正在检查运行中的 MyAgent 进程…")
+        report(10, "正在检查运行中的 Astra/MyAgent 进程…")
         stop_running_myagent()
 
     report(25, "正在准备安装目录…")
@@ -447,7 +472,7 @@ def install_application(
     report(50, "正在解压程序文件…")
     _safe_extract_zip(payload_zip, resolved_target)
 
-    exe_path = resolved_target / "MyAgent.exe"
+    exe_path = resolved_target / f"{APP_NAME}.exe"
     if not exe_path.is_file():
         raise RuntimeError(f"解压完成后未找到 {exe_path}")
 
@@ -466,7 +491,7 @@ def install_application(
         # 源码单测环境：写入占位说明或空卸载器路径引用
         uninstaller_path = exe_path
 
-    report(80, "正在初始化用户目录 ~/.myagent（保留已有配置与会话）…")
+    report(80, f"正在初始化用户目录 {resolved_home}（保留已有配置与会话）…")
     env_example = resolved_target / ".env.example"
     ensure_user_home_initialized(
         resolved_home,
@@ -483,7 +508,7 @@ def install_application(
             exe_path,
             working_dir=resolved_target,
             icon_path=exe_path,
-            description="MyAgent 本地个人 Agent 工作台",
+            description="Astra 本地个人 Agent 工作台",
         )
         shortcuts.append(str(lnk))
 
@@ -494,7 +519,7 @@ def install_application(
             exe_path,
             working_dir=resolved_target,
             icon_path=exe_path,
-            description="MyAgent 本地个人 Agent 工作台",
+            description="Astra 本地个人 Agent 工作台",
         )
         shortcuts.append(str(app_lnk))
         if uninstaller_path.is_file() and uninstaller_path != exe_path:
@@ -504,7 +529,7 @@ def install_application(
                 arguments=f'--uninstall --dir "{resolved_target}"',
                 working_dir=resolved_target,
                 icon_path=exe_path,
-                description="卸载 MyAgent",
+                description="卸载 Astra",
             )
             shortcuts.append(str(uninst_lnk))
 
@@ -515,6 +540,8 @@ def install_application(
             uninstaller_path=uninstaller_path,
             subkey=registry_subkey,
         )
+    if legacy_registry_subkey and legacy_registry_subkey != registry_subkey:
+        delete_install_registry(legacy_registry_subkey)
 
     meta = {
         "app": APP_NAME,
@@ -538,13 +565,14 @@ def uninstall_application(
     remove_user_data: bool = False,
     user_home: Path | None = None,
     registry_subkey: str | None = UNINSTALL_REG_SUBKEY,
+    legacy_registry_subkey: str | None = LEGACY_UNINSTALL_REG_SUBKEY,
     desktop_lnk: Path | None = None,
     start_menu_folder: Path | None = None,
     stop_running: bool = True,
     defer_self_delete: bool = False,
     progress_cb: Callable[[int, str], None] | None = None,
 ) -> None:
-    """卸载已安装的程序、快捷方式和卸载注册表项；默认保留 ~/.myagent 用户数据。"""
+    """卸载已安装的程序、快捷方式和卸载注册表项；默认保留 ~/.astra 用户数据。"""
     def report(percent: int, message: str) -> None:
         if progress_cb is not None:
             progress_cb(percent, message)
@@ -563,7 +591,7 @@ def uninstall_application(
     )
 
     if stop_running:
-        report(15, "正在关闭运行中的 MyAgent…")
+        report(15, "正在关闭运行中的 Astra/MyAgent…")
         stop_running_myagent()
 
     report(40, "正在移除快捷方式…")
@@ -572,6 +600,8 @@ def uninstall_application(
     report(65, "正在移除注册表卸载信息…")
     if registry_subkey:
         delete_install_registry(registry_subkey)
+    if legacy_registry_subkey and legacy_registry_subkey != registry_subkey:
+        delete_install_registry(legacy_registry_subkey)
 
     if remove_user_data and resolved_home.is_dir():
         report(80, "正在清理用户数据目录…")
@@ -609,7 +639,7 @@ def uninstall_application(
 
 
 def launch_installed_app(target_dir: Path) -> None:
-    exe = target_dir / "MyAgent.exe"
+    exe = target_dir / f"{APP_NAME}.exe"
     if not exe.is_file():
         return
     subprocess.Popen([str(exe)], cwd=str(target_dir), close_fds=True)
@@ -625,6 +655,9 @@ def run_install_gui(
 
     existing = read_install_registry()
     is_upgrade = existing is not None
+    if existing is None:
+        existing = read_install_registry(LEGACY_UNINSTALL_REG_SUBKEY)
+        is_upgrade = existing is not None
     existing_version = (existing or {}).get("DisplayVersion", "")
     existing_dir_str = (existing or {}).get("InstallLocation", "")
     chosen_default = (
@@ -662,7 +695,7 @@ def run_install_gui(
     subtitle_text = (
         f"检测到已安装版本 v{existing_version or '旧版'}，将覆盖更新程序并完整保留用户配置与会话。"
         if is_upgrade
-        else "本地运行的个人 Agent 工作台，配置与历史会话统一保存在用户目录 .myagent 中。"
+        else "本地运行的个人 Agent 工作台，配置与历史会话统一保存在用户目录 .astra 中。"
     )
     tk.Label(
         header,
@@ -709,7 +742,7 @@ def run_install_gui(
 
     ttk.Checkbutton(body, text="创建桌面快捷方式", variable=desktop_var).pack(anchor="w", pady=2)
     ttk.Checkbutton(body, text="创建开始菜单快捷方式", variable=start_menu_var).pack(anchor="w", pady=2)
-    ttk.Checkbutton(body, text="安装完成后立即启动 MyAgent", variable=launch_var).pack(anchor="w", pady=2)
+    ttk.Checkbutton(body, text="安装完成后立即启动 Astra", variable=launch_var).pack(anchor="w", pady=2)
 
     tk.Label(
         body,
@@ -868,7 +901,7 @@ def run_uninstall_gui(
 
     progress = ttk.Progressbar(body, mode="determinate", maximum=100)
     progress.pack(fill="x", pady=(0, 4))
-    status_var = tk.StringVar(value="默认保留 ~/.myagent 中的配置与历史会话。")
+    status_var = tk.StringVar(value="默认保留 ~/.astra 中的配置与历史会话。")
     tk.Label(
         body,
         textvariable=status_var,
@@ -937,13 +970,13 @@ def run_uninstall_gui(
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="MyAgent Windows 安装/卸载程序")
+    parser = argparse.ArgumentParser(description="Astra Windows 安装/卸载程序")
     parser.add_argument("--uninstall", action="store_true", help="运行卸载模式")
     parser.add_argument("--silent", action="store_true", help="静默执行，不弹出图形界面")
     parser.add_argument("--dir", dest="install_dir", default="", help="目标安装目录")
     parser.add_argument("--no-shortcuts", action="store_true", help="不创建桌面和开始菜单快捷方式")
     parser.add_argument("--no-launch", action="store_true", help="安装完成后不自动启动程序")
-    parser.add_argument("--remove-data", action="store_true", help="卸载时同时删除 ~/.myagent 数据")
+    parser.add_argument("--remove-data", action="store_true", help="卸载时同时删除 ~/.astra 数据")
     parser.add_argument("--user-home", default="", help="自定义用户数据目录（主要用于测试）")
     parser.add_argument("--reg-key", default=UNINSTALL_REG_SUBKEY, help="卸载注册表子键（主要用于测试）")
     parser.add_argument("--no-registry", action="store_true", help="不写入卸载注册表（主要用于测试）")
@@ -958,7 +991,15 @@ def main(argv: list[str] | None = None) -> int:
     reg_key = None if args.no_registry else args.reg_key
 
     if uninstall_mode:
-        existing = read_install_registry(reg_key) if reg_key else None
+        existing = None
+        registry_candidates = dict.fromkeys(
+            filter(None, (reg_key, LEGACY_UNINSTALL_REG_SUBKEY if reg_key == UNINSTALL_REG_SUBKEY else None))
+        )
+        for candidate in registry_candidates:
+            existing = read_install_registry(candidate)
+            if existing is not None:
+                reg_key = candidate
+                break
         if args.install_dir:
             target = Path(args.install_dir).expanduser().resolve()
         elif existing and existing.get("InstallLocation"):
@@ -974,6 +1015,11 @@ def main(argv: list[str] | None = None) -> int:
                 remove_user_data=args.remove_data,
                 user_home=user_home,
                 registry_subkey=reg_key,
+                legacy_registry_subkey=(
+                    LEGACY_UNINSTALL_REG_SUBKEY
+                    if reg_key != LEGACY_UNINSTALL_REG_SUBKEY
+                    else None
+                ),
                 defer_self_delete=getattr(sys, "frozen", False)
                 and Path(sys.executable).resolve().parent == target,
             )
@@ -981,7 +1027,15 @@ def main(argv: list[str] | None = None) -> int:
         return run_uninstall_gui(target)
 
     if args.silent:
-        existing = read_install_registry(reg_key) if reg_key else None
+        existing = None
+        registry_candidates = dict.fromkeys(
+            filter(None, (reg_key, LEGACY_UNINSTALL_REG_SUBKEY if reg_key == UNINSTALL_REG_SUBKEY else None))
+        )
+        for candidate in registry_candidates:
+            existing = read_install_registry(candidate)
+            if existing is not None:
+                reg_key = candidate
+                break
         if args.install_dir:
             target = Path(args.install_dir).expanduser().resolve()
         elif existing and existing.get("InstallLocation"):
@@ -996,6 +1050,11 @@ def main(argv: list[str] | None = None) -> int:
             create_start_menu_shortcut=not args.no_shortcuts,
             user_home=user_home,
             registry_subkey=reg_key,
+            legacy_registry_subkey=(
+                LEGACY_UNINSTALL_REG_SUBKEY
+                if reg_key != LEGACY_UNINSTALL_REG_SUBKEY
+                else None
+            ),
             migrate_legacy=not bool(args.user_home),
         )
         if not args.no_launch:
