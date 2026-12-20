@@ -16,7 +16,7 @@
 | 排版与公式 | `static/markdown.js` + 内置 KaTeX 0.19.1 | 离线防 XSS Markdown 与 LaTeX 数学公式渲染 |
 | 实时通信 | Server-Sent Events（SSE） | 推送任务状态、原始 Thinking、流式正文、工具与子 Agent 进展 |
 | 存储 | 本地 JSON（`~/.astra/`，兼容旧 `~/.myagent/` 迁移）+ 进程内存 | 原子持久化会话、配置、附件元数据与后台任务日志 |
-| 桌面壳与打包 | `pywebview`（Windows WebView2 / macOS WKWebView）+ PyInstaller + `tkinter` + `hdiutil` | Windows `Astra.exe` / `Astra-Setup.exe`；macOS arm64 `Astra.app` / DMG（临时 staging 内复制 `Astra.app` 并创建指向 `/Applications` 的符号链接，支持 Finder 拖拽安装） |
+| 桌面壳与打包 | `pywebview`（Windows WebView2 / macOS WKWebView）+ PyInstaller + `tkinter` + `hdiutil` | Windows `Astra.exe` / `Astra-Setup.exe`（显式收集并校验 WebView2 运行时）；macOS arm64 `Astra.app` / DMG（临时 staging 内复制 `Astra.app` 并创建指向 `/Applications` 的符号链接，支持 Finder 拖拽安装） |
 | 协议扩展 | 原生 JSON-RPC 2.0（`asyncio` + `httpx`）+ `PyYAML` | 标准 MCP 客户端（`stdio` / `Streamable HTTP` / `Legacy SSE`）与 `SKILL.md` Frontmatter 解析 |
 
 零数据库服务、零前端构建链、零外网 CDN 依赖。
