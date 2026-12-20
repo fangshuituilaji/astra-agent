@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import socket
 import subprocess
 import tempfile
@@ -192,6 +193,20 @@ class DesktopUtilsTests(unittest.TestCase):
         self.assertEqual(paths.webview_storage, root / "webview")
         self.assertEqual(paths.resolved_env_file, root / ".env")
         self.assertEqual(paths.resolved_sessions_dir, root / "sessions")
+
+    def test_desktop_paths_uses_astra_user_home_by_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch("app.config.Path.home", return_value=Path(tmp)), mock.patch.dict(
+                os.environ, {}, clear=True
+            ):
+                paths = desktop_paths()
+            expected = (Path(tmp) / ".astra").resolve()
+            self.assertEqual(paths.data_dir, expected)
+            self.assertEqual(paths.config_file, expected / "config.json")
+            self.assertEqual(paths.log_file, expected / "logs" / "myagent.log")
+            self.assertEqual(paths.webview_storage, expected / "webview")
+            self.assertEqual(paths.resolved_env_file, expected / ".env")
+            self.assertEqual(paths.resolved_sessions_dir, expected / "sessions")
 
 
 class DesktopBridgeTests(unittest.TestCase):
@@ -525,6 +540,98 @@ class DesktopMainTests(unittest.TestCase):
         with TestClient(app) as client:
             payload = client.get("/api/state").json()
         self.assertEqual(payload["default_workspace"], str(workspace.resolve()))
+
+    def test_main_migrates_legacy_home_before_building_astra_paths(self):
+        home = self.root / "home"
+        legacy = home / ".myagent"
+        workspace = self.root / "legacy-workspace"
+        workspace.mkdir()
+        payloads = {
+            "config.json": json.dumps(
+                {"workspace": str(workspace), "model_selection": "legacy-model"}
+            ),
+            ".env": "DEEPSEEK_MODEL=legacy-model\n",
+            "mcp.json": '{"mcpServers": {"legacy": {"command": "legacy-server"}}}',
+            "sessions/nested/session.json": '{"messages": ["legacy"]}',
+            "attachments/nested/report.txt": "legacy attachment",
+            "jobs/nested/job.log": "legacy job",
+            "logs/nested/legacy.log": "legacy log",
+            "webview/nested/cache.bin": "legacy cache",
+        }
+        for relative, payload in payloads.items():
+            target = legacy / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(payload, encoding="utf-8")
+        (legacy / "empty-directory").mkdir()
+        legacy_directories = {
+            path.relative_to(legacy) for path in legacy.rglob("*") if path.is_dir()
+        }
+        fake = FakeWebview(dialog_result=None)
+
+        with mock.patch("app.config.Path.home", return_value=home), mock.patch.dict(
+            os.environ, {}, clear=True
+        ):
+            main(webview_module=fake, settings=self.settings)
+
+        expected = (home / ".astra").resolve()
+        self.assertEqual(fake.initial_state["needs_selection"], False)
+        self.assertEqual(fake.initial_state["workspace"], str(workspace.resolve()))
+        self.assertEqual(fake.start_kwargs["storage_path"], str(expected / "webview"))
+        for relative, payload in payloads.items():
+            self.assertEqual((expected / relative).read_text(encoding="utf-8"), payload)
+            self.assertEqual((legacy / relative).read_text(encoding="utf-8"), payload)
+        target_directories = {
+            path.relative_to(expected) for path in expected.rglob("*") if path.is_dir()
+        }
+        self.assertEqual(target_directories, legacy_directories)
+        self.assertIn(
+            "桌面服务已就绪",
+            (expected / "logs" / "myagent.log").read_text(encoding="utf-8"),
+        )
+
+    def test_main_uses_existing_astra_home_without_merging_legacy_data(self):
+        home = self.root / "home"
+        legacy = home / ".myagent"
+        current = home / ".astra"
+        legacy_workspace = self.root / "legacy-workspace"
+        current_workspace = self.root / "current-workspace"
+        legacy_workspace.mkdir()
+        current_workspace.mkdir()
+        home.mkdir()
+        legacy.mkdir()
+        current.mkdir()
+        (legacy / "config.json").write_text(
+            json.dumps({"workspace": str(legacy_workspace), "model_selection": "legacy-model"}),
+            encoding="utf-8",
+        )
+        (legacy / "sessions").mkdir()
+        (legacy / "sessions" / "legacy.json").write_text("legacy", encoding="utf-8")
+        (current / "config.json").write_text(
+            json.dumps({"workspace": str(current_workspace), "model_selection": "current-model"}),
+            encoding="utf-8",
+        )
+        (current / "sessions").mkdir()
+        (current / "sessions" / "current.json").write_text("current", encoding="utf-8")
+        fake = FakeWebview(dialog_result=None)
+
+        with mock.patch("app.config.Path.home", return_value=home), mock.patch.dict(
+            os.environ, {}, clear=True
+        ):
+            main(webview_module=fake, settings=self.settings)
+
+        expected = (home / ".astra").resolve()
+        self.assertEqual(fake.initial_state["needs_selection"], False)
+        self.assertEqual(fake.initial_state["workspace"], str(current_workspace.resolve()))
+        self.assertEqual(fake.start_kwargs["storage_path"], str(expected / "webview"))
+        self.assertEqual(
+            (expected / "config.json").read_text(encoding="utf-8"),
+            json.dumps({"workspace": str(current_workspace), "model_selection": "current-model"}),
+        )
+        self.assertFalse((expected / "sessions" / "legacy.json").exists())
+        self.assertEqual(
+            (legacy / "sessions" / "legacy.json").read_text(encoding="utf-8"),
+            "legacy",
+        )
 
 
 if __name__ == "__main__":
