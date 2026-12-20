@@ -22,6 +22,7 @@ from app.sessions import (
     SessionStore,
     group_sessions_by_workspace,
     normalize_workspace_key,
+    workspace_display_name,
 )
 from app.tasks import Session, TaskConflictError, TaskManager
 from app.tools.registry import build_default_registry
@@ -189,6 +190,90 @@ class SessionStoreUnitTests(unittest.TestCase):
             normalize_workspace_key(r"C:\Work\teamA\app"),
             normalize_workspace_key(r"c:/work/teamA/app"),
         )
+
+    def test_windows_workspace_paths_use_windows_semantics_on_every_host(self):
+        windows_groups = group_sessions_by_workspace(
+            [
+                {
+                    "id": "drive0001",
+                    "title": "盘符路径",
+                    "workspace": r"C:\Work\teamA\app",
+                    "updated_at": "2026-12-12T01:00:00Z",
+                    "created_at": "2026-12-12T01:00:00Z",
+                },
+                {
+                    "id": "drive0002",
+                    "title": "盘符路径别名",
+                    "workspace": r"c:/work/teamA/app/",
+                    "updated_at": "2026-12-12T02:00:00Z",
+                    "created_at": "2026-12-12T02:00:00Z",
+                },
+                {
+                    "id": "unc00001",
+                    "title": "UNC 路径",
+                    "workspace": r"\\Server\Share\Project\App",
+                    "updated_at": "2026-12-12T03:00:00Z",
+                    "created_at": "2026-12-12T03:00:00Z",
+                },
+                {
+                    "id": "unc00002",
+                    "title": "UNC 路径别名",
+                    "workspace": "//server/share/project/app/",
+                    "updated_at": "2026-12-12T04:00:00Z",
+                    "created_at": "2026-12-12T04:00:00Z",
+                },
+            ]
+        )
+
+        self.assertEqual(len(windows_groups), 2)
+        self.assertEqual(normalize_workspace_key(r"C:\Work\teamA\app"), r"c:\work\teama\app")
+        self.assertEqual(
+            normalize_workspace_key(r"\\Server\Share\Project\App"),
+            normalize_workspace_key("//server/share/project/app/"),
+        )
+        self.assertEqual(workspace_display_name(r"C:\Work\teamA\app"), "app")
+        self.assertEqual(workspace_display_name(r"\\Server\Share\Project\App"), "App")
+        self.assertEqual(workspace_display_name("C:\\Work\\teamA\\app\\"), "app")
+
+    def test_posix_workspace_paths_preserve_case_and_normalize_segments(self):
+        posix_groups = group_sessions_by_workspace(
+            [
+                {
+                    "id": "posix001",
+                    "title": "大写目录",
+                    "workspace": "/tmp/Project/./app/",
+                    "updated_at": "2026-12-12T01:00:00Z",
+                    "created_at": "2026-12-12T01:00:00Z",
+                },
+                {
+                    "id": "posix002",
+                    "title": "大写目录别名",
+                    "workspace": "/tmp/Project/app",
+                    "updated_at": "2026-12-12T02:00:00Z",
+                    "created_at": "2026-12-12T02:00:00Z",
+                },
+                {
+                    "id": "posix003",
+                    "title": "小写目录",
+                    "workspace": "/tmp/project/app",
+                    "updated_at": "2026-12-12T03:00:00Z",
+                    "created_at": "2026-12-12T03:00:00Z",
+                },
+            ]
+        )
+
+        self.assertEqual(len(posix_groups), 2)
+        self.assertNotEqual(
+            normalize_workspace_key("/tmp/Project/app"),
+            normalize_workspace_key("/tmp/project/app"),
+        )
+        self.assertEqual(normalize_workspace_key("/tmp/Project/./app/"), "/tmp/Project/app")
+        self.assertEqual(normalize_workspace_key("/tmp/Project/team/../app"), "/tmp/Project/app")
+        self.assertEqual(normalize_workspace_key("/"), "/")
+        self.assertEqual(normalize_workspace_key("  "), "")
+        self.assertEqual(workspace_display_name("/tmp/Project/app/"), "app")
+        labels = {group["label"] for group in posix_groups}
+        self.assertEqual(labels, {"Project/app", "project/app"})
 
     def test_clean_session_title_strips_quotes_prefixes_and_truncates(self):
         self.assertEqual(clean_session_title("标题：《检查目录与锁文件》。"), "检查目录与锁文件")
