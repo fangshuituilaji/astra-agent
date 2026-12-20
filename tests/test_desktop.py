@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import logging
 import socket
+import subprocess
 import tempfile
+import threading
 import unittest
 import urllib.request
 from pathlib import Path
@@ -193,6 +195,152 @@ class DesktopUtilsTests(unittest.TestCase):
 
 
 class DesktopBridgeTests(unittest.TestCase):
+    def test_macos_notifier_uses_osascript_without_shell_or_script_interpolation(self):
+        send_notification = getattr(desktop_module, "send_macos_task_notification")
+        title = '任务" & do shell script "echo injected" & "'
+        body = "正文\\\"\n第二行 ' & display notification \"injected\" & '"
+
+        with mock.patch.object(desktop_module.sys, "platform", "darwin"), mock.patch.object(
+            desktop_module.subprocess, "run", return_value=SimpleNamespace(returncode=0)
+        ) as run:
+            self.assertTrue(send_notification(title, body, "completed"))
+
+        run.assert_called_once()
+        args, kwargs = run.call_args
+        command = args[0]
+        self.assertEqual(command[:2], ["/usr/bin/osascript", "-e"])
+        self.assertEqual(command.count("-e"), 1)
+        self.assertIsInstance(command, list)
+        self.assertFalse(kwargs.get("shell", False))
+        self.assertGreater(kwargs.get("timeout", 0), 0)
+        self.assertNotIn(title, command[2])
+        self.assertNotIn(body, command[2])
+        self.assertIn(title, command[3:])
+        self.assertIn(body, command[3:])
+
+    def test_macos_notifier_maps_failed_status_and_degrades_on_system_errors(self):
+        send_notification = getattr(desktop_module, "send_macos_task_notification")
+        completed_arguments: list[list[str]] = []
+        failed_arguments: list[list[str]] = []
+
+        def successful_run(command, **kwargs):
+            self.assertEqual(command[:2], ["/usr/bin/osascript", "-e"])
+            self.assertFalse(kwargs.get("shell", False))
+            return SimpleNamespace(returncode=0)
+
+        with mock.patch.object(desktop_module.sys, "platform", "darwin"), mock.patch.object(
+            desktop_module.subprocess, "run", side_effect=successful_run
+        ) as run:
+            self.assertTrue(send_notification("MyAgent", "完成正文", "completed"))
+            completed_arguments.append(run.call_args.args[0])
+            self.assertTrue(send_notification("MyAgent", "失败正文", "failed"))
+            failed_arguments.append(run.call_args.args[0])
+
+        self.assertNotEqual(completed_arguments[0], failed_arguments[0])
+        self.assertIn("失败正文", failed_arguments[0])
+
+        for error in (
+            FileNotFoundError("osascript unavailable"),
+            subprocess.TimeoutExpired("/usr/bin/osascript", 2),
+            RuntimeError("notification denied"),
+        ):
+            with self.subTest(error=type(error).__name__), mock.patch.object(
+                desktop_module.sys, "platform", "darwin"
+            ), mock.patch.object(desktop_module.subprocess, "run", side_effect=error):
+                self.assertFalse(send_notification("MyAgent", "正文", "failed"))
+
+        with mock.patch.object(desktop_module.sys, "platform", "darwin"), mock.patch.object(
+            desktop_module.subprocess, "run", return_value=SimpleNamespace(returncode=1)
+        ):
+            self.assertFalse(send_notification("MyAgent", "权限被拒绝", "completed"))
+
+    def test_macos_bridge_dispatches_to_native_notification_on_background_thread(self):
+        entered = threading.Event()
+        release = threading.Event()
+        calls: list[tuple[list[str], dict[str, object]]] = []
+
+        def blocked_run(command, **kwargs):
+            calls.append((command, kwargs))
+            entered.set()
+            if not release.wait(3):
+                raise RuntimeError("测试未释放通知线程")
+            return SimpleNamespace(returncode=0)
+
+        bridge = DesktopBridge(
+            app=SimpleNamespace(state=SimpleNamespace(default_workspace=Path("/tmp"))),
+            workspace="/tmp",
+            needs_selection=False,
+            config_file=Path("/tmp/myagent-macos-notify-test-config.json"),
+        )
+        try:
+            with mock.patch.object(
+                desktop_module.sys, "platform", "darwin"
+            ), mock.patch.object(subprocess, "run", side_effect=blocked_run):
+                result = bridge.notify_task_finished("MyAgent", "后台任务完成", "completed")
+                self.assertEqual(result, {"notified": True})
+                self.assertTrue(
+                    entered.wait(1),
+                    "macOS 通知必须真实分派给后台线程中的 osascript",
+                )
+                self.assertEqual(calls[0][0][:2], ["/usr/bin/osascript", "-e"])
+                release.set()
+        finally:
+            release.set()
+
+    def test_bridge_rejects_stopped_before_any_platform_notification(self):
+        bridge = DesktopBridge(
+            app=SimpleNamespace(state=SimpleNamespace(default_workspace=Path("/tmp"))),
+            workspace="/tmp",
+            needs_selection=False,
+            config_file=Path("/tmp/myagent-stopped-notify-test-config.json"),
+        )
+        with mock.patch.object(desktop_module, "send_windows_task_notification") as windows, mock.patch.object(
+            subprocess, "run"
+        ) as macos:
+            self.assertEqual(
+                bridge.notify_task_finished("MyAgent", "用户已停止", "stopped"),
+                {"notified": False},
+            )
+        windows.assert_not_called()
+        macos.assert_not_called()
+
+    def test_windows_bridge_keeps_native_background_dispatch(self):
+        bridge = DesktopBridge(
+            app=SimpleNamespace(state=SimpleNamespace(default_workspace=Path("/tmp"))),
+            workspace="/tmp",
+            needs_selection=False,
+            config_file=Path("/tmp/myagent-windows-notify-test-config.json"),
+        )
+        created: list[tuple[str, tuple[str, str, str]]] = []
+
+        class CapturingThread:
+            def __init__(self, *, target, args, name, daemon):
+                created.append((name, args))
+                self.target = target
+                self.daemon = daemon
+
+            def start(self):
+                self.target(*created[0][1])
+
+        with mock.patch.object(
+            desktop_module,
+            "os",
+            SimpleNamespace(name="nt"),
+        ), mock.patch.object(
+            desktop_module.threading, "Thread", CapturingThread
+        ), mock.patch.object(
+            desktop_module,
+            "send_windows_task_notification",
+            return_value=True,
+        ) as windows, mock.patch.object(subprocess, "run") as macos:
+            self.assertEqual(
+                bridge.notify_task_finished("MyAgent", "任务完成", "completed"),
+                {"notified": True},
+            )
+        windows.assert_called_once_with("MyAgent", "任务完成", "completed")
+        macos.assert_not_called()
+        self.assertEqual(created, [("myagent-notify", ("MyAgent", "任务完成", "completed"))])
+
     def test_choose_workspace_saves_path_and_updates_default(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
