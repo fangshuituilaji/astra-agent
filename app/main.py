@@ -218,7 +218,7 @@ def create_app(
             await resolved_model_manager.aclose()
 
     app = FastAPI(
-        title="MyAgent",
+        title="Astra",
         version=__version__,
         docs_url=None,
         redoc_url=None,

@@ -60,7 +60,7 @@ def build_system_prompt(
     available_skills: list[dict[str, Any]] | None = None,
 ) -> str:
     prompt = (
-        "你是 MyAgent，一个在用户本地工作目录中执行任务的个人 Agent。\n"
+        "你是 Astra，一个在用户本地工作目录中执行任务的个人 Agent。\n"
         f"当前工作目录：{workspace}\n\n"
         "工作规则：\n"
         "1. 使用提供的工具读取文件（支持文本与常见图片）、写入文件、列出目录或执行命令，不要编造工具结果。\n"

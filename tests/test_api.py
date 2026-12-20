@@ -15,10 +15,12 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
+from app.agent import build_system_prompt
 from app.config import Settings
 from app.main import create_app
 from app.model import ModelReply
 from app.schemas import ToolCallRequest
+from app.subagents import build_subagent_system_prompt
 
 
 TERMINAL = {"completed", "failed", "stopped"}
@@ -91,7 +93,9 @@ class ApiTestCase(unittest.TestCase):
         with self.make_client(model) as client:
             page = client.get("/")
             self.assertEqual(page.status_code, 200)
-            self.assertIn("MyAgent", page.text)
+            self.assertIn("<title>Astra · 本地工作台</title>", page.text)
+            self.assertIn("Astra", page.text)
+            self.assertNotIn("MyAgent", page.text)
             self.assertNotIn("test-secret-key-value", page.text)
 
             state = client.get("/api/state")
@@ -105,6 +109,17 @@ class ApiTestCase(unittest.TestCase):
             self.assertNotIn("test-secret-key-value", state.text)
             self.assertNotIn("DEEPSEEK_API_KEY", state.text)
             self.assertNotIn("127.0.0.1:9", state.text)
+
+    def test_application_metadata_and_agent_identity_use_astra(self):
+        with self.make_client(ScriptedModel()) as client:
+            self.assertEqual(client.app.title, "Astra")
+        for prompt in (
+            build_system_prompt(self.workspace),
+            build_subagent_system_prompt(self.workspace),
+        ):
+            with self.subTest(prompt=prompt[:30]):
+                self.assertTrue(prompt.startswith("你是 Astra"), prompt[:80])
+                self.assertNotIn("MyAgent", prompt)
 
     def test_page_exposes_two_independent_auxiliary_model_choices(self):
         with self.make_client(ScriptedModel()) as client:

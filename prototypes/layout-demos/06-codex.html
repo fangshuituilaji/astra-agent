@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>MyAgent Demo 06 · OpenAI Codex Desktop 还原版</title>
+<title>Astra Demo 06 · OpenAI Codex Desktop 还原版</title>
 <link rel="stylesheet" href="../../static/vendor/katex/katex.min.css">
 <style>
   :root {
@@ -210,7 +210,7 @@
   <header class="win-bar">
     <div class="win-left">
       <button class="ic-btn" id="toggleSub" title="折叠/展开侧栏">◧</button>
-      <span style="font-size:12px;color:var(--ink-3)">MyAgent Desktop</span>
+      <span style="font-size:12px;color:var(--ink-3)">Astra Desktop</span>
     </div>
     <div class="win-mid">
       <div class="win-title">
@@ -273,7 +273,7 @@
           </div>
           <div class="comp-card">
             <div id="attRow" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px" hidden></div>
-            <textarea id="inp" rows="1" placeholder="Ask MyAgent anything. 粘贴截图或描述本地任务…"></textarea>
+            <textarea id="inp" rows="1" placeholder="Ask Astra anything. 粘贴截图或描述本地任务…"></textarea>
             <input type="file" id="fIn" accept="image/*" multiple hidden>
             <div class="comp-bar">
               <div class="cb-l">
@@ -352,7 +352,7 @@
   $("winTitle").onclick = () => widgets.promptRename(store.getActiveSession());
   $("chooseProjBtn").onclick = () => widgets.promptWorkspace();
   $("addWsBtn").onclick = () => widgets.promptWorkspace();
-  $("prodSwitch").onclick = () => store.showToast("当前工作模式：MyAgent Codex 本地工程代理");
+  $("prodSwitch").onclick = () => store.showToast("当前工作模式：Astra Codex 本地工程代理");
   $("upBtn").onclick = () => $("fIn").click();
   $("smpBtn").onclick = () => store.addSampleImage();
   $("fIn").onchange = (e) => { Array.from(e.target.files || []).forEach((f) => store.addUploadedFile(f)); e.target.value = ""; };

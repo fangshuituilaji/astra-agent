@@ -48,7 +48,7 @@ class SubAgentStopped(Exception):
 
 def build_subagent_system_prompt(workspace: str, custom_prompt: str | None = None) -> str:
     base = (
-        "你是 MyAgent 派发的子 Agent，负责在指定工作目录内独立完成主 Agent 分配的子任务。\n"
+        "你是 Astra 派发的子 Agent，负责在指定工作目录内独立完成主 Agent 分配的子任务。\n"
         f"当前工作目录：{workspace}\n\n"
         "工作规则：\n"
         "1. 使用提供的工具读取文件（支持文本与常见图片）、写入文件、列出目录或执行命令，不要编造工具结果。\n"

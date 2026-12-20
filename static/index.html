@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>MyAgent · 本地工作台</title>
+<title>Astra · 本地工作台</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%234285F4'/%3E%3Cstop offset='50%25' stop-color='%239B72CB'/%3E%3Cstop offset='100%25' stop-color='%23D96570'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M12 2C12.8 7.5 16.5 11.2 22 12C16.5 12.8 12.8 16.5 12 22C11.2 16.5 7.5 12.8 2 12C7.5 11.2 11.2 7.5 12 2Z' fill='url(%23g)'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
 <link rel="stylesheet" href="/static/styles.css">
@@ -47,7 +47,7 @@
     <div class="sidebar-top">
       <div class="brand">
         <span class="logo"><svg><use href="#spark"/></svg></span>
-        <span>MyAgent</span>
+        <span>Astra</span>
       </div>
       <button class="circle-icon-btn" id="collapseSidebar" type="button" title="收起侧栏" aria-label="收起侧栏">
         <svg><use href="#sidebarToggle"/></svg>
@@ -106,7 +106,7 @@
           <div class="composer" id="composer">
             <div class="slash-menu" id="slashMenu" role="listbox" aria-label="Skills 与 MCP 快捷触发菜单" hidden></div>
             <div class="composer-attachments" id="composerAttachments" hidden></div>
-            <textarea id="input" placeholder="问问 MyAgent，或粘贴 / 拖入截图" rows="1"></textarea>
+            <textarea id="input" placeholder="问问 Astra，或粘贴 / 拖入截图" rows="1"></textarea>
             <input type="file" id="imageFileInput" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" multiple hidden>
             <div class="composer-actions">
               <div class="composer-left">
@@ -370,7 +370,7 @@
       <div class="tools-tab-panel" id="toolsTabMcp" data-tools-panel="mcp" hidden>
         <div class="mcp-toolbar">
           <div class="mcp-toolbar-meta">
-            <span class="mcp-config-hint" id="mcpConfigPathHint">全局配置：~/.myagent/mcp.json（不扫描项目目录）</span>
+            <span class="mcp-config-hint" id="mcpConfigPathHint">全局配置：~/.astra/mcp.json（不扫描项目目录）</span>
           </div>
           <div class="mcp-toolbar-actions">
             <button class="mcp-action-btn primary" id="mcpAddBtn" type="button">+ 添加 MCP</button>

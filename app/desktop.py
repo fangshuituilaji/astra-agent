@@ -30,7 +30,7 @@ from app.config import (
 )
 
 
-WINDOW_TITLE = "MyAgent"
+WINDOW_TITLE = "Astra"
 WINDOW_BACKGROUND = "#f5f6f8"
 MIN_WINDOW_WIDTH = 1024
 MIN_WINDOW_HEIGHT = 640
@@ -263,7 +263,7 @@ class DesktopBridge:
     ) -> dict[str, Any]:
         if str(status).strip().lower() == "stopped":
             return {"notified": False}
-        clean_title = (str(title or "MyAgent").strip() or "MyAgent")[:60]
+        clean_title = (str(title or "Astra").strip() or "Astra")[:60]
         clean_body = (str(body or "").strip() or "会话任务已结束")[:240]
         clean_status = "failed" if str(status).strip().lower() == "failed" else "completed"
         if self._notifier is not None:
