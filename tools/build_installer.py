@@ -25,11 +25,10 @@ PAYLOAD_ZIP = PAYLOAD_DIR / "MyAgent-payload.zip"
 INSTALLER_EXE = ROOT / "dist" / "MyAgent-Setup.exe"
 APP_PATH = ROOT / "dist" / "MyAgent.app"
 DMG_PATH = ROOT / "dist" / "MyAgent-macOS-arm64.dmg"
-EXCLUDED_FILE_NAMES = {".env"}
 
 
 def create_payload_zip(dist_dir: Path = build_desktop.DIST_DIR, output_zip: Path = PAYLOAD_ZIP) -> Path:
-    """将 dist/MyAgent 目录打包为安装包载荷，排除任意层级的真实密钥文件 .env。"""
+    """将 dist/MyAgent 目录打包为安装包载荷，排除任意层级的敏感文件与用户数据。"""
     if not (dist_dir / "MyAgent.exe").is_file():
         raise FileNotFoundError(f"未找到桌面版程序：{dist_dir / 'MyAgent.exe'}")
     output_zip.parent.mkdir(parents=True, exist_ok=True)
@@ -38,7 +37,7 @@ def create_payload_zip(dist_dir: Path = build_desktop.DIST_DIR, output_zip: Path
             if not item.is_file():
                 continue
             rel = item.relative_to(dist_dir)
-            if any(part.lower() in EXCLUDED_FILE_NAMES for part in rel.parts):
+            if build_desktop.is_sensitive_artifact_path(rel):
                 continue
             archive.write(item, rel.as_posix())
     return output_zip
@@ -47,8 +46,8 @@ def create_payload_zip(dist_dir: Path = build_desktop.DIST_DIR, output_zip: Path
 def _build_macos_dmg(rebuild_desktop: bool = True) -> Path:
     if rebuild_desktop:
         build_desktop.build()
+    build_desktop.validate_macos_artifact_content(APP_PATH)
     build_desktop._validate_macos_static_assets(APP_PATH)
-    _remove_forbidden_env_files(APP_PATH)
     DMG_PATH.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(
         [
@@ -69,12 +68,6 @@ def _build_macos_dmg(rebuild_desktop: bool = True) -> Path:
     if not DMG_PATH.is_file():
         raise SystemExit(f"未找到安装包产物：{DMG_PATH}")
     return DMG_PATH
-
-
-def _remove_forbidden_env_files(root: Path) -> None:
-    for forbidden in root.rglob(".env"):
-        if forbidden.is_file() or forbidden.is_symlink():
-            forbidden.unlink()
 
 
 def build(rebuild_desktop: bool = True) -> Path:

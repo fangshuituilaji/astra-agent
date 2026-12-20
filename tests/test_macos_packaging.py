@@ -92,6 +92,113 @@ class NativePackagingContractTests(unittest.TestCase):
         self.assertTrue(any(command[0].endswith("hdiutil") for command in command_calls))
         self.assertFalse(any("MyAgent-Setup.spec" in command for command in command_calls))
 
+    def test_macos_installer_refuses_sensitive_bundle_content_before_hdiutil(self):
+        sensitive_relative_paths = (
+            ".env",
+            "config.json",
+            "mcp.json",
+            "sessions/session.json",
+            "attachments/image.png",
+            "logs/myagent.log",
+            "webview/storage.json",
+        )
+        for sensitive_path in sensitive_relative_paths:
+            for nested in (False, True):
+                with self.subTest(sensitive_path=sensitive_path, nested=nested):
+                    app_bundle = self.root / f"{sensitive_path.replace('/', '_')}_{nested}.app"
+                    packed_static = app_bundle / "Contents" / "Resources" / "static"
+                    packed_static.mkdir(parents=True)
+                    (packed_static / "app.js").write_bytes(
+                        (self.static / "app.js").read_bytes()
+                    )
+                    (app_bundle / ".env.example").write_text(
+                        "REPLACE_ME=1", encoding="utf-8"
+                    )
+                    sensitive_parent = app_bundle
+                    if nested:
+                        sensitive_parent = app_bundle / "Contents" / "Resources" / "user-data"
+                    sensitive_file = sensitive_parent / sensitive_path
+                    sensitive_file.parent.mkdir(parents=True, exist_ok=True)
+                    sensitive_file.write_text("real-secret-must-not-ship", encoding="utf-8")
+                    dmg_path = app_bundle.with_suffix(".dmg")
+                    command_calls: list[list[str]] = []
+
+                    def fake_run(command, **kwargs):
+                        command_calls.append(command)
+                        dmg_path.write_bytes(b"fake-dmg")
+                        return SimpleNamespace(returncode=0)
+
+                    with mock.patch.object(build_installer.sys, "platform", "darwin"), mock.patch.object(
+                        build_installer, "ROOT", self.root
+                    ), mock.patch.object(
+                        build_desktop, "ROOT", self.root
+                    ), mock.patch.object(
+                        build_installer, "APP_PATH", app_bundle, create=True
+                    ), mock.patch.object(
+                        build_installer, "DMG_PATH", dmg_path, create=True
+                    ), mock.patch.object(
+                        build_installer.subprocess, "run", side_effect=fake_run
+                    ):
+                        with self.assertRaises(SystemExit):
+                            build_installer.build(rebuild_desktop=False)
+
+                    self.assertFalse(
+                        any(command[0].endswith("hdiutil") for command in command_calls),
+                        f"敏感内容 {sensitive_path} 必须在 hdiutil 之前被拒绝",
+                    )
+                    self.assertTrue(
+                        sensitive_file.is_file(),
+                        f"敏感内容 {sensitive_path} 不得在校验前被删除或静默过滤",
+                    )
+                    self.assertFalse(dmg_path.exists())
+
+    def test_macos_installer_accepts_clean_bundle_with_env_example_and_static_hashes(self):
+        app_bundle = self.dist / "MyAgent.app"
+        packed_static = app_bundle / "Contents" / "Resources" / "static"
+        packed_static.mkdir(parents=True)
+        (packed_static / "app.js").write_bytes((self.static / "app.js").read_bytes())
+        (app_bundle / ".env.example").write_text("REPLACE_ME=1", encoding="utf-8")
+        (app_bundle / "Contents" / "Info.plist").write_text(
+            "<plist></plist>", encoding="utf-8"
+        )
+        dmg_path = self.dist / "MyAgent-macOS-arm64.dmg"
+        command_calls: list[list[str]] = []
+
+        def fake_run(command, **kwargs):
+            command_calls.append(command)
+            self.assertTrue(kwargs.get("check"))
+            dmg_path.write_bytes(b"fake-dmg")
+            return SimpleNamespace(returncode=0)
+
+        with mock.patch.object(build_installer.sys, "platform", "darwin"), mock.patch.object(
+            build_installer, "ROOT", self.root
+        ), mock.patch.object(
+            build_desktop, "ROOT", self.root
+        ), mock.patch.object(
+            build_installer, "APP_PATH", app_bundle, create=True
+        ), mock.patch.object(
+            build_installer, "DMG_PATH", dmg_path, create=True
+        ), mock.patch.object(
+            build_installer.subprocess, "run", side_effect=fake_run
+        ):
+            result = build_installer.build(rebuild_desktop=False)
+
+        self.assertEqual(result, dmg_path)
+        self.assertTrue((app_bundle / ".env.example").is_file())
+        self.assertFalse((app_bundle / ".env").exists())
+        self.assertEqual(
+            (app_bundle / ".env.example").read_text(encoding="utf-8"), "REPLACE_ME=1"
+        )
+        self.assertEqual(
+            hashlib.sha256((packed_static / "app.js").read_bytes()).hexdigest(),
+            hashlib.sha256((self.static / "app.js").read_bytes()).hexdigest(),
+        )
+        hdiutil_commands = [
+            command for command in command_calls if command[0].endswith("hdiutil")
+        ]
+        self.assertEqual(len(hdiutil_commands), 1)
+        self.assertIn(str(app_bundle), hdiutil_commands[0])
+
     def test_windows_desktop_build_still_returns_green_exe(self):
         exe_path = self.dist / "MyAgent.exe"
         exe_path.write_bytes(b"fake-exe")
@@ -179,6 +286,45 @@ class NativePackagingContractTests(unittest.TestCase):
         self.assertNotIn("_internal/.env", names)
         self.assertIn(".env.example", names)
         self.assertIn("_internal/static/app.js", names)
+
+    def test_payload_excludes_root_and_nested_user_secrets_and_data_directories(self):
+        green = self.dist / "MyAgent"
+        green.mkdir()
+        (green / "MyAgent.exe").write_bytes(b"exe")
+        (green / ".env.example").write_text("REPLACE_ME=1", encoding="utf-8")
+        (green / "config.json").write_text('{"secret": "must-not-ship"}', encoding="utf-8")
+        (green / "mcp.json").write_text('{"token": "must-not-ship"}', encoding="utf-8")
+        for directory_name in ("sessions", "attachments", "logs", "webview"):
+            (green / directory_name).mkdir()
+            (green / directory_name / "secret.txt").write_text(
+                "user-data-must-not-ship", encoding="utf-8"
+            )
+        (green / "_internal" / "user-data").mkdir(parents=True)
+        (green / "_internal" / ".env").write_text("REAL_SECRET=must-not-ship", encoding="utf-8")
+        for filename in ("config.json", "mcp.json"):
+            (green / "_internal" / "user-data" / filename).write_text(
+                "nested-secret-must-not-ship", encoding="utf-8"
+            )
+        for directory_name in ("sessions", "attachments", "logs", "webview"):
+            nested_directory = green / "_internal" / "user-data" / directory_name
+            nested_directory.mkdir()
+            (nested_directory / "secret.txt").write_text(
+                "nested-user-data-must-not-ship", encoding="utf-8"
+            )
+        (green / "_internal" / "static").mkdir()
+        (green / "_internal" / "static" / "app.js").write_text("current", encoding="utf-8")
+        output_zip = self.root / "secret_payload.zip"
+
+        build_installer.create_payload_zip(green, output_zip)
+
+        with zipfile.ZipFile(output_zip) as archive:
+            payload_names = archive.namelist()
+            self.assertEqual(
+                {name.lower() for name in payload_names},
+                {"myagent.exe", ".env.example", "_internal/static/app.js"},
+            )
+            for name in payload_names:
+                self.assertNotIn("must-not-ship", archive.read(name).decode("utf-8"))
 
     def test_static_asset_hash_matches_source_for_windows_payload(self):
         green = self.dist / "MyAgent"
