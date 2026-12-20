@@ -10,9 +10,11 @@ import unittest
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from fastapi.testclient import TestClient
 
+import app.desktop as desktop_module
 from app.config import Settings
 from app.desktop import (
     DEFAULT_SCREEN_SIZE,
@@ -110,6 +112,24 @@ class FakeWebview:
 
 
 class DesktopUtilsTests(unittest.TestCase):
+    def test_native_gui_backend_matches_windows_and_macos(self):
+        self.assertEqual(desktop_module.desktop_gui_backend("win32"), "edgechromium")
+        self.assertEqual(desktop_module.desktop_gui_backend("darwin"), "cocoa")
+
+    def test_pywebview_dependency_covers_windows_and_macos(self):
+        requirements = (Path(__file__).resolve().parents[1] / "requirements.txt").read_text(
+            encoding="utf-8"
+        )
+        pywebview_lines = [
+            line.strip()
+            for line in requirements.splitlines()
+            if line.strip().lower().startswith("pywebview")
+        ]
+        self.assertEqual(len(pywebview_lines), 1)
+        self.assertIn("sys_platform", pywebview_lines[0])
+        self.assertIn("win32", pywebview_lines[0])
+        self.assertIn("darwin", pywebview_lines[0])
+
     def test_compute_window_size_uses_screen_ratio(self):
         self.assertEqual(compute_window_size(1920, 1032), (1536, 825))
         self.assertEqual(compute_window_size(2560, 1400), (2048, 1120))
@@ -292,7 +312,8 @@ class DesktopMainTests(unittest.TestCase):
         chosen.mkdir()
         fake = FakeWebview(dialog_result=[str(chosen)])
 
-        main(webview_module=fake, settings=self.settings, paths=self.paths)
+        with mock.patch("app.desktop.desktop_gui_backend", return_value="edgechromium"):
+            main(webview_module=fake, settings=self.settings, paths=self.paths)
 
         assert fake.window_kwargs is not None
         self.assertEqual(fake.window_kwargs["title"], "MyAgent")
@@ -311,6 +332,22 @@ class DesktopMainTests(unittest.TestCase):
         self.assertTrue(self.paths.log_file.is_file())
         self.assertIn("桌面服务已就绪", self.paths.log_file.read_text(encoding="utf-8"))
 
+        assert fake.url is not None
+        port = int(fake.url.rstrip("/").rsplit(":", 1)[1])
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            self.assertNotEqual(probe.connect_ex(("127.0.0.1", port)), 0)
+
+    def test_main_uses_selected_macos_native_backend(self):
+        chosen = self.root / "chosen-macos"
+        chosen.mkdir()
+        fake = FakeWebview(dialog_result=[str(chosen)])
+
+        with mock.patch("app.desktop.desktop_gui_backend", return_value="cocoa"):
+            main(webview_module=fake, settings=self.settings, paths=self.paths)
+
+        assert fake.start_kwargs is not None
+        self.assertEqual(fake.start_kwargs["gui"], "cocoa")
+        self.assertEqual(fake.http_status, 200)
         assert fake.url is not None
         port = int(fake.url.rstrip("/").rsplit(":", 1)[1])
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
