@@ -78,16 +78,18 @@ def ensure_macos_icon() -> Path:
     return icon_path
 
 
-def sync_dist_env_files(root: Path = ROOT, dist_dir: Path = DIST_DIR) -> None:
+def sync_dist_env_files(root: Path | None = None, dist_dir: Path | None = None) -> None:
     """仅向绿色版目录同步 .env.example 模板，并清除任何残留真实 .env 防止密钥泄露。"""
-    dist_dir.mkdir(parents=True, exist_ok=True)
-    for forbidden in dist_dir.rglob(".env"):
+    source_root = ROOT if root is None else root
+    target_dir = DIST_DIR if dist_dir is None else dist_dir
+    target_dir.mkdir(parents=True, exist_ok=True)
+    for forbidden in target_dir.rglob(".env"):
         if forbidden.is_file() or forbidden.is_symlink():
             forbidden.unlink()
     for name in ENV_FILES:
-        source = root / name
+        source = source_root / name
         if source.is_file():
-            shutil.copy2(source, dist_dir / name)
+            shutil.copy2(source, target_dir / name)
 
 
 def build() -> Path:
@@ -108,8 +110,8 @@ def build() -> Path:
     if sys.platform == "darwin":
         if not APP_PATH.is_dir():
             raise SystemExit(f"未找到构建产物：{APP_PATH}")
-        validate_macos_artifact_content(APP_PATH)
         sync_dist_env_files(root=ROOT, dist_dir=APP_PATH)
+        validate_macos_artifact_content(APP_PATH)
         _validate_static_assets(ROOT / "static", APP_PATH / "Contents" / "Resources" / "static")
         return APP_PATH
     if not EXE_PATH.is_file():

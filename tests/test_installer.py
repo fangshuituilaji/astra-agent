@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -143,6 +144,44 @@ class InstallerTests(unittest.TestCase):
         self.assertIn(".env.example", names)
         self.assertIn("_internal/static/app.js", names)
         self.assertNotIn(".env", names)
+
+    def test_env_example_uses_astra_public_config_and_documents_legacy_names(self):
+        source_root = Path(__file__).resolve().parents[1]
+        example_text = (source_root / ".env.example").read_text(encoding="utf-8")
+        assignments = {}
+        for line in example_text.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            name, separator, value = stripped.partition("=")
+            self.assertTrue(separator, f"无效的环境变量配置行：{line}")
+            assignments[name] = value
+
+        for public_name in ("ASTRA_HOST", "ASTRA_PORT"):
+            with self.subTest(public_name=public_name):
+                self.assertIn(public_name, assignments)
+                self.assertTrue(assignments[public_name].strip())
+        for astra_name in ("ASTRA_HOME", "ASTRA_SKILLS_DIR"):
+            with self.subTest(astra_name=astra_name):
+                self.assertIn(astra_name, example_text)
+        self.assertFalse(any(name.startswith("MYAGENT_") for name in assignments))
+        for legacy_name in (
+            "MYAGENT_HOST",
+            "MYAGENT_PORT",
+            "MYAGENT_HOME",
+            "MYAGENT_SKILLS_DIR",
+        ):
+            with self.subTest(legacy_name=legacy_name):
+                self.assertIn(legacy_name, example_text)
+                self.assertTrue(
+                    re.search(rf"^#.*{legacy_name}", example_text, re.MULTILINE),
+                    f"旧变量 {legacy_name} 必须仅以兼容说明出现",
+                )
+        self.assertIn("兼容", example_text)
+        self.assertIsNone(
+            re.search(r"sk-[A-Za-z0-9_-]{20,}", example_text),
+            ".env.example 不得包含看似真实的 API 密钥",
+        )
 
     def test_default_user_home_prefers_astra_and_falls_back_to_legacy_override(self):
         with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(
