@@ -15,12 +15,26 @@ APP_PATH = ROOT / "dist" / "MyAgent.app"
 ENV_FILES = (".env.example",)
 FORBIDDEN_ENV_FILES = (".env",)
 SENSITIVE_FILE_NAMES = frozenset({".env", "config.json", "mcp.json"})
-SENSITIVE_DIRECTORY_NAMES = frozenset({"sessions", "attachments", "logs", "webview"})
+SENSITIVE_DIRECTORY_NAMES = frozenset({"sessions", "attachments", "logs"})
+PYWEBVIEW_PACKAGE_PREFIXES = frozenset(
+    {
+        ("contents", "frameworks", "webview"),
+        ("contents", "resources", "webview"),
+    }
+)
 
 
 def is_sensitive_artifact_path(relative_path: Path) -> bool:
-    sensitive_names = SENSITIVE_FILE_NAMES | SENSITIVE_DIRECTORY_NAMES
-    return any(part.lower() in sensitive_names for part in relative_path.parts)
+    parts = tuple(part.lower() for part in relative_path.parts)
+    if any(part in SENSITIVE_FILE_NAMES for part in parts):
+        return True
+    if any(part in SENSITIVE_DIRECTORY_NAMES for part in parts):
+        return True
+    if "webview" not in parts:
+        return False
+    return not any(
+        parts[: len(prefix)] == prefix for prefix in PYWEBVIEW_PACKAGE_PREFIXES
+    )
 
 
 def find_sensitive_artifact_paths(root: Path) -> list[Path]:

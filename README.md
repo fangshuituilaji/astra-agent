@@ -17,13 +17,14 @@
 - SSE 实时推送任务状态、思考摘要、正文流式增量、会话标题更新、模型消息和工具执行事件。
 - 执行控制：命令超时、输出截断、工作目录边界、手动停止。
 - 页面刷新后恢复当前会话与正在运行的任务状态。
-- 桌面启动器与 Windows 安装包：提供单文件图形安装包 `MyAgent-Setup.exe`（支持选目录、自动覆盖更新、快捷方式与卸载）；配置文件与会话统一存放在 `%USERPROFILE%\.myagent\`，关闭窗口即退出。
+- 跨平台桌面启动器与安装包：Windows 提供 `MyAgent.exe` 与单文件安装包 `MyAgent-Setup.exe`；macOS arm64 提供 `MyAgent.app` 与 `MyAgent-macOS-arm64.dmg`。配置文件与会话统一存放在 `~/.myagent`，关闭窗口即退出。
 
 ## 环境要求
 
 - Python 3.11+
 - 可用的 DeepSeek API Key
-- 桌面版需要 Windows 10/11 与 WebView2 运行时（Windows 11 和已安装 Edge 的系统通常已自带）
+- Windows 桌面版需要 Windows 10/11 与 WebView2 运行时（Windows 11 和已安装 Edge 的系统通常已自带）。
+- macOS 桌面版当前交付 Apple Silicon `arm64` 版本，使用系统 WKWebView，无需额外安装浏览器运行时。
 
 ## 安装
 
@@ -31,13 +32,15 @@
 python -m venv .venv
 # Windows
 .venv/Scripts/pip install -r requirements.txt
-# macOS / Linux
-# source .venv/bin/activate && pip install -r requirements.txt
+# macOS（从 Windows 迁移过来的 .venv 不可复用，请先删除后重新创建）
+.venv/bin/pip install -r requirements.txt
 ```
+
+在 macOS 上首次创建环境使用 `python3 -m venv .venv`；如果目录中已有 Windows 的 `.venv/Scripts/python.exe`，先移除该虚拟环境，再用上述命令重新创建。源码目录仍可继续在 Windows 上使用各自重新创建的 `.venv`。
 
 ## 配置
 
-密钥通过环境变量或用户目录的 `%USERPROFILE%\.myagent\.env` 读取（优先使用真实环境变量，缺失时再回退读取项目或程序目录 `.env`）。`.env` 已被 `.gitignore` 忽略，不会提交到仓库，也不会进入前端或安装包。
+密钥通过环境变量或用户目录的 `~/.myagent/.env` 读取（Windows 为 `%USERPROFILE%\.myagent\.env`，macOS 为 `$HOME/.myagent/.env`；优先使用真实环境变量，缺失时再回退读取项目或程序目录 `.env`）。`.env` 已被 `.gitignore` 忽略，不会提交到仓库，也不会进入前端或安装包。
 
 | 配置项 | 说明 | 必需 |
 |---|---|---|
@@ -81,13 +84,13 @@ $env:DEEPSEEK_MODEL="deepseek-flash"
 .venv\Scripts\python.exe -m app.main
 ```
 
-Git Bash / macOS / Linux：
+macOS / Linux：
 
 ```bash
 export DEEPSEEK_API_KEY="sk-..."
 export DEEPSEEK_BASE_URL="https://api.deepseek.com/v1"
 export DEEPSEEK_MODEL="deepseek-flash"
-.venv/Scripts/python.exe -m app.main
+.venv/bin/python -m app.main
 ```
 
 打开 <http://127.0.0.1:8000/>，在顶部填写一个已存在的工作目录绝对路径，然后提交任务。
@@ -96,27 +99,40 @@ export DEEPSEEK_MODEL="deepseek-flash"
 
 ## 桌面版与安装包
 
-提供单文件图形化 Windows 安装包 `dist/MyAgent-Setup.exe`：双击即可安装（默认安装到 `%LOCALAPPDATA%\Programs\MyAgent`，无需管理员权限），再次运行新版本安装包会自动识别原安装目录一键覆盖更新，并完整保留 `%USERPROFILE%\.myagent\` 下的配置文件与历史会话；同时创建桌面/开始菜单快捷方式并注册 Windows 应用卸载入口（`Uninstall.exe`）。
+Windows 提供单文件图形化安装包 `dist/MyAgent-Setup.exe`：双击即可安装（默认安装到 `%LOCALAPPDATA%\Programs\MyAgent`，无需管理员权限），再次运行新版本安装包会自动识别原安装目录一键覆盖更新，并完整保留 `~/.myagent` 下的配置文件与历史会话；同时创建桌面/开始菜单快捷方式并注册 Windows 应用卸载入口（`Uninstall.exe`）。卸载只清理 MyAgent 拥有的程序文件，保留安装目录中的无关文件；默认完整保留用户数据。
 
-首次启动 `MyAgent.exe` 会弹出系统文件夹选择框，选择的工作目录保存在 `%USERPROFILE%\.myagent\config.json`（若存在旧版 `%LOCALAPPDATA%\MyAgent\config.json` 会自动迁移），下次启动自动沿用；界面顶部的“选择”按钮可随时重新选择。
+macOS 提供 `dist/MyAgent.app` 与 `dist/MyAgent-macOS-arm64.dmg`。当前未签名版本首次打开时，在 Finder 中右键 `MyAgent.app` 选择“打开”即可；Windows 与 Mac 安装包必须分别在对应操作系统原生构建，不能使用 PyInstaller 跨系统交叉生成。
+
+首次启动桌面版会弹出系统文件夹选择框，选择的工作目录保存在 `~/.myagent/config.json`（Windows 若存在旧版 `%LOCALAPPDATA%\MyAgent\config.json` 会自动迁移），下次启动自动沿用；界面顶部的“选择”按钮可随时重新选择。
 
 开发调试（源码运行）：
 
 ```bash
+# Windows
 .venv/Scripts/python -m app.desktop
+# macOS
+.venv/bin/python -m app.desktop
 ```
 
-构建绿色版 exe 与单文件安装包：
+构建桌面版与安装包：
 
 ```bash
+# Windows
 .venv/Scripts/pip install -r requirements-build.txt
 # 仅构建绿色目录版：dist/MyAgent/MyAgent.exe
 .venv/Scripts/python tools/build_desktop.py
 # 一键构建绿色版 + 单文件安装包：dist/MyAgent-Setup.exe（不含真实 .env 密钥）
 .venv/Scripts/python tools/build_installer.py
+
+# macOS arm64
+.venv/bin/pip install -r requirements-build.txt
+# 仅构建 APP：dist/MyAgent.app
+.venv/bin/python tools/build_desktop.py
+# 一键构建 APP + DMG：dist/MyAgent-macOS-arm64.dmg
+.venv/bin/python tools/build_installer.py
 ```
 
-安装版与桌面版统一从 **`%USERPROFILE%\.myagent\.env`** 读取配置（缺失时回退程序同目录 `.env`），历史会话保存在 `%USERPROFILE%\.myagent\sessions\`，日志写入 `%USERPROFILE%\.myagent\logs\myagent.log`，WebView2 数据位于 `%USERPROFILE%\.myagent\webview\`。安装包内只含 `.env.example` 模板，绝不内嵌构建机的真实密钥。
+安装版与桌面版统一从 **`~/.myagent/.env`** 读取配置（缺失时回退程序同目录 `.env`），历史会话保存在 `~/.myagent/sessions/`，日志写入 `~/.myagent/logs/myagent.log`，WebView 数据位于 `~/.myagent/webview/`。安装包内只含 `.env.example` 模板，绝不内嵌构建机的真实密钥、配置、会话、附件、日志或 WebView 数据。
 
 桌面窗口默认尺寸取屏幕可用区域约 80%，最小 1024×640；`MYAGENT_PORT` 被占用时自动改用空闲端口，关闭窗口即退出并停止后台服务。
 
@@ -136,7 +152,10 @@ export DEEPSEEK_MODEL="deepseek-flash"
 ## 测试
 
 ```bash
+# Windows
 .venv/Scripts/python -m unittest discover -s tests -v
+# macOS
+.venv/bin/python -m unittest discover -s tests -v
 ```
 
 测试覆盖：
@@ -208,13 +227,14 @@ static/
   markdown.js        离线安全 Markdown 渲染器
   app.js             API/SSE 交互与界面渲染
 assets/
-  icon.ico           桌面版应用图标
+  icon.ico / icon.icns  Windows / macOS 应用图标
 tools/
   build_desktop.py   PyInstaller 桌面版构建脚本
   build_installer.py 单文件 Windows 安装包构建脚本
   installer_app.py   图形化安装 / 更新 / 卸载向导
-MyAgent.spec         桌面版 PyInstaller 打包配置
+MyAgent.spec         Windows 桌面版 PyInstaller 打包配置
 MyAgent-Setup.spec   单文件安装包 PyInstaller 配置
+MyAgent-macOS.spec   macOS 桌面版 PyInstaller 打包配置
 tests/               自动化测试与假模型服务
 docs/
   product-overview.md  产品总览（定位、主流程、安全红线与需求卡片入口）

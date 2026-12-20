@@ -1,6 +1,6 @@
 # MyAgent 技术文档
 
-> 当前基线版本：**`v0.9.0`（开发中**，对应 [产品总览](./product-overview.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
+> 当前基线版本：**`v0.10.0`（开发中）**，对应 [产品总览](./product-overview.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)
 >
 > 写作约定：本文件仅保留**全局架构与跨模块契约**（技术栈、目录树、API/SSE 总表、数据格式、环境变量、安全边界与构建命令）；**各单功能的实现逻辑（对应代码锚点、自然语言流程图与论文式伪代码）统一维护在 [需求卡片/已实现需求/_索引.md](./需求卡片/已实现需求/_索引.md)**，不再在此处重复展开。已有内容使用正常字重；当前版本新增的全局架构/契约使用**粗体**标注，发布后转为正常字重。
 
@@ -16,7 +16,7 @@
 | 排版与公式 | `static/markdown.js` + 内置 KaTeX 0.19.1 | 离线防 XSS Markdown 与 LaTeX 数学公式渲染 |
 | 实时通信 | Server-Sent Events（SSE） | 推送任务状态、思考摘要、流式正文、工具与子 Agent 进展 |
 | 存储 | 本地 JSON（`~/.myagent/`）+ 进程内存 | 原子持久化会话、配置、附件元数据与后台任务日志 |
-| 桌面壳与打包 | `pywebview`（WebView2）+ PyInstaller + `tkinter` | 原生窗口绿色版 `MyAgent.exe` 与单文件安装包 `MyAgent-Setup.exe` |
+| 桌面壳与打包 | **`pywebview`（Windows WebView2 / macOS WKWebView）+ PyInstaller + `tkinter` + `hdiutil`** | **Windows `MyAgent.exe` / `MyAgent-Setup.exe`；macOS arm64 `MyAgent.app` / DMG** |
 | 协议扩展 | 原生 JSON-RPC 2.0（`asyncio` + `httpx`）+ `PyYAML` | 标准 MCP 客户端（`stdio` / `Streamable HTTP` / `Legacy SSE`）与 `SKILL.md` Frontmatter 解析 |
 
 零数据库服务、零前端构建链、零外网 CDN 依赖。
@@ -24,7 +24,7 @@
 ## 2. 总体架构
 
 ```text
-pywebview 原生窗口（WebView2） / 本地浏览器
+**pywebview 原生窗口（Windows WebView2 / macOS WKWebView）** / 本地浏览器
   │  本地 HTTP（no-store + ?v=<hash>） / SSE
   ▼
 FastAPI（app/main.py）
@@ -49,7 +49,7 @@ FastAPI（app/main.py）
 ```text
 myagent/
 ├─ app/
-│  ├─ __init__.py             # 版本号 __version__（**当前 0.9.0**）
+│  ├─ __init__.py             # 版本号 __version__（**当前 0.10.0**）
 │  ├─ main.py                 # FastAPI 入口、防缓存静态服务、REST API 与 SSE
 │  ├─ config.py               # 环境变量、~/.myagent 路径分层（含全局 Skills 与 mcp.json 路径）、config.json（**含上下文压缩设置**）与旧配置迁移
 │  ├─ context_usage.py        # 上下文窗口解析、Token 估算与校准快照（**含系统基础占用估算**）
@@ -61,7 +61,7 @@ myagent/
 │  ├─ subagents.py            # 子 Agent 执行引擎、只读观测与 TTL 清理
 │  ├─ magpie.py               # 本地 Magpie 网关发现与 /v1/models 解析
 │  ├─ model_manager.py        # 模型目录管理、会话模型解析与连接池复用
-│  ├─ desktop.py              # 桌面启动器、WebView2 窗口与 Win32 提醒桥接
+│  ├─ desktop.py              # **跨平台桌面启动器、WebView2/WKWebView 与 Win32/macOS 提醒桥接**
 │  ├─ schemas.py              # Pydantic 请求体与数据结构
 │  ├─ sessions.py             # 会话原子 JSON 持久化、目录分组与未闭合工具修复
 │  ├─ tasks.py                # Session / TaskRecord / TaskManager 并发调度
@@ -71,16 +71,16 @@ myagent/
 │  ├─ events.py               # SSE 事件模型与序列化
 │  └─ tools/                  # base / registry / files / commands / subagents / skills / mcp
 ├─ static/                    # index.html / styles.css / markdown.js / app.js / vendor/katex/
-├─ assets/icon.ico
+├─ assets/                    # icon.ico / **icon.icns**
 ├─ tools/                     # make_icon / build_desktop / installer_app / build_installer
-├─ MyAgent.spec / MyAgent-Setup.spec
+├─ MyAgent.spec / MyAgent-Setup.spec / **MyAgent-macOS.spec**
 ├─ docs/
 │  ├─ product-overview.md     # 产品总览（精炼）
 │  ├─ technical-design.md     # 技术文档（本文件：全局架构与契约）
 │  ├─ version-control.md      # 版本控制文档
 │  ├─ testing.md              # 测试规范与聚焦模块映射
 │  └─ 需求卡片/                # _模板.md / 已实现需求/（含 _索引.md 与 6 分类） / 待实现需求/
-├─ tests/                     # **19 个聚焦测试模块** + support/fake_openai_server.py + support/fake_mcp_server.py
+├─ tests/                     # **20 个聚焦测试模块** + support/fake_openai_server.py + support/fake_mcp_server.py
 └─ requirements.txt / requirements-build.txt / .env.example / AGENTS.md / README.md
 ```
 
@@ -125,7 +125,7 @@ myagent/
 
 ## 6. 配置项、路径分层与安全边界
 
-加载优先级：**真实环境变量 > `%USERPROFILE%\.myagent\.env` > `data_root() / ".env"`**。
+加载优先级：**真实环境变量 > `~/.myagent/.env` > `data_root() / ".env"`**。
 
 | 配置项 | 说明 | 默认值 |
 |---|---|---|
@@ -138,25 +138,37 @@ myagent/
 
 全局安全红线：
 - 默认绑定 `127.0.0.1`，不对外暴露；文件与工作区接口解析真实路径后强校验位于工作目录内，阻止 `..`、绝对路径与符号链接逃逸；命令固定工作目录非交互执行且有超时与截断。
-- `DEEPSEEK_API_KEY` 等密钥不进入前端、HTTP 响应、日志或安装包载荷（绿色版目录与安装包仅含 `.env.example`）；原始 HTML 全转义防 XSS，KaTeX 强制 `trust: false`。
+- **POSIX 前台命令、后台 job 与 MCP stdio 均创建独立进程组，统一执行整组 SIGTERM → 有界等待 → SIGKILL；Windows 继续 `CREATE_NO_WINDOW` 与 `taskkill /F /T /PID`。**
+- **路径分组按 Windows/POSIX 语义分别归一化；安装与卸载仅处理 MyAgent 所有权文件，危险路径在任何删除前拒绝。**
+- `DEEPSEEK_API_KEY` 等密钥不进入前端、HTTP 响应、日志或安装包载荷（绿色版目录与安装包仅含 `.env.example`）；原始 HTML 全转义防 XSS，KaTeX 强制 `trust: false`。**两平台构建还拦截 `config.json`、`mcp.json`、会话、附件、日志与 WebView 用户数据。**
 - 本限制用于降低本地误操作风险，不等同于操作系统级强隔离沙箱。
 
 ## 7. 开发、测试与构建命令
 
 ```bash
-# 安装运行与构建依赖
+# Windows：安装运行与构建依赖
 .venv/Scripts/pip install -r requirements.txt
 .venv/Scripts/pip install -r requirements-build.txt
 
-# 源码运行（Web / 桌面窗口）
+# macOS：安装运行与构建依赖（迁移自 Windows 的 .venv 必须重新创建）
+.venv/bin/pip install -r requirements.txt
+.venv/bin/pip install -r requirements-build.txt
+
+# Windows：源码运行与测试
 .venv/Scripts/python -m app.main
 .venv/Scripts/python -m app.desktop
-
-# 测试（聚焦映射与边界详见 docs/testing.md）
 .venv/Scripts/python -m unittest discover -s tests -q
 
-# 一键构建绿色版 dist/MyAgent/MyAgent.exe 与安装包 dist/MyAgent-Setup.exe
+# macOS：源码运行与测试
+.venv/bin/python -m app.main
+.venv/bin/python -m app.desktop
+.venv/bin/python -m unittest discover -s tests -q
+
+# 各平台分别原生构建；不可用 Mac 交叉生成 Windows EXE
+# Windows：dist/MyAgent/MyAgent.exe 与 dist/MyAgent-Setup.exe
 .venv/Scripts/python tools/build_installer.py
+# macOS arm64：dist/MyAgent.app 与 dist/MyAgent-macOS-arm64.dmg
+.venv/bin/python tools/build_installer.py
 ```
 
 详细版本历史见 [版本控制文档](./version-control.md)；桌面安装静默参数见 `tools/installer_app.py` 与卡片 [v0.7.0-Windows安装包.md](./需求卡片/已实现需求/界面、桌面端与打包/v0.7.0-Windows安装包.md)。

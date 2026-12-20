@@ -326,6 +326,23 @@ class NativePackagingContractTests(unittest.TestCase):
             for name in payload_names:
                 self.assertNotIn("must-not-ship", archive.read(name).decode("utf-8"))
 
+    def test_pywebview_runtime_package_is_not_misclassified_as_user_data(self):
+        app_bundle = self.dist / "MyAgent.app"
+        for prefix in (
+            Path("Contents/Frameworks/webview"),
+            Path("Contents/Resources/webview"),
+        ):
+            package_file = app_bundle / prefix / "window.py"
+            package_file.parent.mkdir(parents=True, exist_ok=True)
+            package_file.write_text("# pywebview runtime", encoding="utf-8")
+
+        build_desktop.validate_macos_artifact_content(app_bundle)
+
+        nested_user_data = app_bundle / "nested" / "webview" / "Cache"
+        nested_user_data.mkdir(parents=True)
+        with self.assertRaises(SystemExit):
+            build_desktop.validate_macos_artifact_content(app_bundle)
+
     def test_static_asset_hash_matches_source_for_windows_payload(self):
         green = self.dist / "MyAgent"
         (green / "_internal" / "static").mkdir(parents=True)

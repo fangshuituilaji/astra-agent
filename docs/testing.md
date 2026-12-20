@@ -9,18 +9,18 @@
 |---|---|---|
 | **不写自动化单测** | 文档措辞/结构修改、废弃 `prototypes/` 原型、纯 CSS 字号/配色/DOM 片段字符串正则匹配 | 人工扫一眼即可，改文案或调样式不该触发假红灯 |
 | **自动化聚焦防退化** | 安全红线（路径越界/零密钥/XSS）、数据不丢（原子写入/升级保数据/未闭合工具修复/插话保缓存/后台子 Agent 回传）、纯函数边界与阈值 | 改动哪域跑哪域（见下表）；发版或跨核心模块大改跑全量 `unittest` |
-| **真实环境黑盒验收** | 前端真实交互与视觉布局、输入区焦点/拖拽/灯箱、提示音/桌面通知/任务栏闪烁、`MyAgent.exe` 双击启动与 `MyAgent-Setup.exe` 图形安装升级 | 内置浏览器 + 假模型验证关键场景；打包后由你亲手实测确认 |
+| **真实环境黑盒验收** | 前端真实交互与视觉布局、输入区焦点/拖拽/灯箱、提示音/桌面通知，**Windows `MyAgent.exe` / 安装升级与 macOS `MyAgent.app` / DMG 启动** | 内置浏览器 + 假模型验证关键场景；打包后由你亲手实测确认 |
 
-统一命令：
-- 聚焦单测：`.venv\Scripts\python.exe -m unittest <测试模块名> -v`
-- 全量单测：`.venv\Scripts\python.exe -m unittest discover -s tests -q`
-- 假模型端到端服务：终端 1 运行 `.venv\Scripts\python.exe tests\support\fake_openai_server.py 8765`，终端 2 设置隔离 `MYAGENT_HOME` 及 `DEEPSEEK_BASE_URL=http://127.0.0.1:8765/v1` 启动 `.venv\Scripts\python.exe -m app.main`。
+统一命令（Windows 使用 `.venv\Scripts\python.exe`，macOS 使用 `.venv/bin/python`）：
+- 聚焦单测：`<平台 Python> -m unittest <测试模块名> -v`
+- 全量单测：`<平台 Python> -m unittest discover -s tests -q`
+- 假模型端到端服务：终端 1 运行 `<平台 Python> tests/support/fake_openai_server.py 8765`，终端 2 设置隔离 `MYAGENT_HOME` 及 `DEEPSEEK_BASE_URL=http://127.0.0.1:8765/v1` 启动 `<平台 Python> -m app.main`。
 
-## 2. 聚焦测试域映射（共 **19** 个模块）
+## 2. 聚焦测试域映射（共 **20** 个模块）
 
 | 功能域 | 对应代码 | 聚焦测试模块 | 守住的核心底线 |
 |---|---|---|---|
-| 文件、命令、读图与后台任务 | `app/tools/`、`app/attachments.py`、`app/background_jobs.py` | `tests.test_tools`、`tests.test_multimodal_jobs` | 越界/软链拦截、Windows 无黑框与超时杀进程树、魔数校验、10 MB 上限、后台任务生命周期 |
+| 文件、命令、读图与后台任务 | `app/tools/`、`app/attachments.py`、`app/background_jobs.py` | `tests.test_tools`、`tests.test_multimodal_jobs` | 越界/软链拦截、**Windows 无黑框与 POSIX 独立进程组完整终止**、魔数校验、10 MB 上限、后台任务生命周期 |
 | Skills 渐进式披露与触发 | `app/skills.py`、`app/tools/skills.py`、`app/agent.py`、`app/main.py`、`static/` | `tests.test_skills` | 仅扫全局 `~/.agents/skills` 与 `<workspace>/skills`（禁扫 `.agents`）、首轮仅摘要进上下文、跨目录安全只读、技能根目录边界拦截、子 Agent 隔离与 `/` 向上菜单 |
 | 全局 MCP 客户端与保活 | `app/mcp.py`、`app/tools/mcp.py`、`app/subagents.py`、`app/agent.py`、`app/main.py`、`static/` | `tests.test_mcp` | 仅全局 `mcp.json`、密钥脱敏、`stdio` 无黑框/`Streamable HTTP`/`Legacy SSE`、三大原语与图片多模态、健康探查自动重启、主/子 Agent 调用与停止/插话/退服清理 |
 | **上下文自动压缩与接力** | **`app/compaction.py`、`app/context_usage.py`、`app/agent.py`、`app/model.py`、`app/tasks.py`、`app/main.py`、`static/`** | **`tests.test_compaction`** | **阈值弹窗配置与基础占用下限校验、低占用保缓存、去系统提示词/tools 突出用户原话、工具结束/发新消息前触发、同会话重置、超限报错即停与 `/compact`** |
@@ -28,11 +28,11 @@
 | HTTP API、SSE 与配置 | `app/main.py`、`app/schemas.py`、`app/config.py` | `tests.test_api`、`tests.test_config` | 密钥零泄露、工作区图片强防缓存与按消息快照、SSE 续传、环境变量优先级与 `MYAGENT_HOME` 隔离 |
 | 离线 Markdown 与 KaTeX | `static/markdown.js`、`static/vendor/katex/` | `tests.test_markdown` | Node 实跑安全渲染、防 XSS、`trust: false`、货币/代码/未闭合公式防误伤 |
 | 对话界面与滚底交互 | `static/index.html`、`static/styles.css`、`static/app.js` | `tests.test_scroll_bottom` | 悬浮「一键回到底部」挂载与层级、`180px` 阈值、瞬间置底恢复跟底、多源同步与空态/切视图隐藏 |
-| 会话持久化、标题与并发 | `app/sessions.py`、`app/tasks.py` | `tests.test_sessions`、`tests.test_concurrent_sessions` | 原子写入、坏文件跳过、残留状态修复、手动标题锁、16 并发上限与模型/草稿/停止/删除隔离 |
-| 桌面壳与 Windows 安装包 | `app/desktop.py`、`tools/build_desktop.py`、`tools/build_installer.py`、`tools/installer_app.py`、`MyAgent*.spec` | `tests.test_desktop`、`tests.test_installer` | 窗口尺寸/端口切换/选目录容错、零 `.env` 密钥载荷、覆盖升级保 `.myagent` 数据、卸载清理 |
+| 会话持久化、标题与并发 | `app/sessions.py`、`app/tasks.py` | `tests.test_sessions`、`tests.test_concurrent_sessions` | 原子写入、坏文件跳过、**Windows/POSIX 路径语义分组**、手动标题锁、16 并发上限与模型/草稿/停止/删除隔离 |
+| **桌面壳与双平台安装包** | **`app/desktop.py`、`tools/build_desktop.py`、`tools/build_installer.py`、`tools/installer_app.py`、`MyAgent*.spec`** | **`tests.test_desktop`、`tests.test_installer`、`tests.test_macos_packaging`** | **Windows/macOS 后端与通知、静态 SHA256、零敏感内容、覆盖升级保数据、最小所有权卸载与危险路径拒绝** |
 
 ## 3. 通用交付红线
 
-1. 所有自动化测试与实测均须使用临时目录、独立 `MYAGENT_HOME` 与独立测试注册表键，不得污染用户真实 `%USERPROFILE%\.myagent\` 或系统安装状态。
+1. 所有自动化测试与实测均须使用临时目录、独立 `MYAGENT_HOME` 与独立测试注册表键，不得污染用户真实 `~/.myagent` 或系统安装状态。
 2. `test_models.py` 与 `test_subagents.py` 当前体量偏大（各约千行），后续改动到对应模块时优先按需求卡片拆分瘦身，不继续堆砌重复 mock。
-3. 改动涉及运行代码、静态资源或打包配置时，重新构建并验证 `dist/MyAgent/MyAgent.exe` 与 `dist/MyAgent-Setup.exe`，由用户实测通过后才收口。
+3. 改动涉及运行代码、静态资源或打包配置时，**在 Windows 重新构建并验证 `dist/MyAgent/MyAgent.exe` 与 `dist/MyAgent-Setup.exe`，在 Mac 原生构建并验证 `dist/MyAgent.app` 与 `dist/MyAgent-macOS-arm64.dmg`**，由用户实测通过后才收口。
