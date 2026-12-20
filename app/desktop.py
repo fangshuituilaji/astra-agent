@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import socket
+import sys
 import threading
 import time
 import urllib.error
@@ -42,8 +43,17 @@ SERVER_STOP_TIMEOUT_SECONDS = 5.0
 logger = logging.getLogger("myagent.desktop")
 
 
+def desktop_gui_backend(sys_platform: str = sys.platform) -> str:
+    """Windows 固定使用 WebView2，macOS 固定使用系统 WKWebView。"""
+    backends = {"win32": "edgechromium", "darwin": "cocoa"}
+    try:
+        return backends[sys_platform]
+    except KeyError as exc:
+        raise ValueError(f"暂不支持的桌面平台：{sys_platform}") from exc
+
+
 def user_data_root() -> Path:
-    """返回用户数据根目录，默认 %USERPROFILE%\\.myagent。"""
+    """返回用户数据根目录，默认 ~/.myagent。"""
     return user_home_dir()
 
 
@@ -537,7 +547,7 @@ def main(
         )
         holder["window"] = window
         webview_module.start(
-            gui="edgechromium",
+            gui=desktop_gui_backend(),
             private_mode=False,
             storage_path=str(resolved_paths.webview_storage),
         )
