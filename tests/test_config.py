@@ -21,6 +21,38 @@ from app.model import DeepSeekClient, ModelError
 
 
 class SettingsTests(unittest.TestCase):
+    def test_independent_auxiliary_models_support_explicit_env_values(self):
+        settings = load_settings(
+            {
+                "DEEPSEEK_API_KEY": "key-value",
+                "DEEPSEEK_BASE_URL": "https://api.deepseek.com/v1",
+                "DEEPSEEK_MODEL": "deepseek-chat",
+                "COMPACTION_MODEL": "auto/step-5",
+                "TITLE_MODEL": "kimi/k3.1-pro",
+                "THINKING_SUMMARY_MODEL": "legacy-summary",
+            }
+        )
+        self.assertEqual(settings.compaction_model, "auto/step-5")
+        self.assertEqual(settings.title_model, "kimi/k3.1-pro")
+        self.assertIsNone(settings.summary_model)
+
+    def test_legacy_summary_model_only_falls_back_to_compaction(self):
+        settings = load_settings(
+            {
+                "DEEPSEEK_API_KEY": "key-value",
+                "DEEPSEEK_BASE_URL": "https://api.deepseek.com/v1",
+                "DEEPSEEK_MODEL": "deepseek-chat",
+                "THINKING_SUMMARY_MODEL": " legacy-summary ",
+            }
+        )
+        self.assertEqual(settings.compaction_model, "legacy-summary")
+        self.assertIsNone(settings.title_model)
+
+    def test_auxiliary_models_default_to_none(self):
+        settings = load_settings({})
+        self.assertIsNone(settings.compaction_model)
+        self.assertIsNone(settings.title_model)
+
     def test_defaults_and_env_values(self):
         settings = load_settings(
             {

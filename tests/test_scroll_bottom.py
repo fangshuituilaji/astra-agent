@@ -1535,6 +1535,19 @@ def run_app_js_scenario(
 
 
 class ScrollBottomStaticIntegrationTests(unittest.TestCase):
+    def test_model_picker_has_independent_compaction_and_title_sections(self):
+        tree = _parse_html_tree(INDEX_HTML.read_text(encoding="utf-8"))
+        menu = _find_by_id(tree, "modelPickerMenu")
+        self.assertIsNotNone(menu)
+        assert menu is not None
+        text = json.dumps(tree, ensure_ascii=False)
+        self.assertIn("压缩模型", text)
+        self.assertIn("标题模型", text)
+        self.assertNotIn("思考摘要模型", text)
+        self.assertIsNotNone(_find_by_id(menu, "compactionModelList"))
+        self.assertIsNotNone(_find_by_id(menu, "titleModelList"))
+        self.assertIsNone(_find_by_id(menu, "summaryModelList"))
+
     def test_index_html_mounts_scroll_bottom_button_and_arrow_symbol(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

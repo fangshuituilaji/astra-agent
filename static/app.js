@@ -32,7 +32,8 @@
   const dirDetail = $("dirDetail");
   const refreshModelsBtn = $("refreshModels");
   const modelHint = $("modelHint");
-  const summaryModelDetail = $("summaryModelDetail");
+  const compactionModelDetail = $("compactionModelDetail");
+  const titleModelDetail = $("titleModelDetail");
   const effortDetail = $("effortDetail");
   const modelPicker = $("modelPicker");
   const modelPickerTrigger = $("modelPickerTrigger");
@@ -43,7 +44,8 @@
   const modelPickerList = $("modelPickerList");
   const modelEffortSection = $("modelEffortSection");
   const modelEffortSeg = $("modelEffortSeg");
-  const summaryModelList = $("summaryModelList");
+  const compactionModelList = $("compactionModelList");
+  const titleModelList = $("titleModelList");
   const composerEl = $("composer");
   const composerAttachmentsEl = $("composerAttachments");
   const attachImageBtn = $("attachImageBtn");
@@ -1894,7 +1896,7 @@
         value: "compact",
         tag: "快捷指令",
         tagClass: "command",
-        desc: "立即由思考摘要模型全量压缩当前上下文并开启新接力起点",
+        desc: "立即由压缩模型全量压缩当前上下文并开启新接力起点",
       });
     }
     const skills = (Array.isArray(skillsState) ? skillsState : []).filter((skill) => {
@@ -2669,7 +2671,7 @@
         lines.push(`子 Agent：${payload.name || "子 Agent"}（${payload.subagent_id}）`);
       }
       if (modelLabel) {
-        lines.push(`定义模型：${modelLabel}${effLabel} · 不使用思考摘要模型`);
+        lines.push(`定义模型：${modelLabel}${effLabel} · 不使用辅助模型`);
       }
       if (stLabel) {
         const meta = [`状态 ${stLabel}`];
@@ -3319,12 +3321,12 @@
     requestAnimationFrame(() => moveSlidingInk(modelEffortSeg, ".seg-ink", "button.active"));
   }
 
-  function renderSummaryModelList(models, selection) {
-    if (!summaryModelList) return;
-    summaryModelList.innerHTML = "";
-    const summaryMode = selection.summary_mode || "follow";
-    const activeSummaryKey = summaryMode === "custom" && selection.summary_model
-      ? encodeModelOption(selection.summary_source, selection.summary_model)
+  function renderAuxiliaryModelList(models, selection, group, container) {
+    if (!container) return;
+    container.innerHTML = "";
+    const mode = selection[`${group}_mode`] || "follow";
+    const activeKey = mode === "custom" && selection[`${group}_model`]
+      ? encodeModelOption(selection[`${group}_source`], selection[`${group}_model`])
       : "follow";
 
     const makeRow = ({ key, label, sub, active, onClick }) => {
@@ -3343,32 +3345,32 @@
       return row;
     };
 
-    summaryModelList.appendChild(
+    container.appendChild(
       makeRow({
         key: "follow",
         label: "跟随主模型",
         sub: "",
-        active: activeSummaryKey === "follow",
+        active: activeKey === "follow",
         onClick: () => saveModelSelection({
-          summary_mode: "follow",
-          summary_source: null,
-          summary_model: null,
+          [`${group}_mode`]: "follow",
+          [`${group}_source`]: null,
+          [`${group}_model`]: null,
         }),
       }),
     );
 
     models.forEach((item) => {
       const key = encodeModelOption(item.source, item.id);
-      summaryModelList.appendChild(
+      container.appendChild(
         makeRow({
           key,
           label: item.label || item.display_name || item.id,
           sub: item.source === "magpie" ? "Magpie" : "直连",
-          active: key === activeSummaryKey,
+          active: key === activeKey,
           onClick: () => saveModelSelection({
-            summary_mode: "custom",
-            summary_source: item.source,
-            summary_model: item.id,
+            [`${group}_mode`]: "custom",
+            [`${group}_source`]: item.source,
+            [`${group}_model`]: item.id,
           }),
         }),
       );
@@ -3381,7 +3383,8 @@
     const selection = data.selection || {};
     const activeKey = encodeModelOption(selection.main_source, selection.main_model);
     const activeEffortLabel = formatEffortLabel(data.reasoning_effort);
-    const summaryText = data.summary_model_display || (data.summary_follows_main ? "跟随主模型" : (data.summary_model || "跟随主模型"));
+    const compactionText = data.compaction_model_display || (data.compaction_follows_main ? "跟随主模型" : (data.compaction_model || "跟随主模型"));
+    const titleText = data.title_model_display || (data.title_follows_main ? "跟随主模型" : (data.title_model || "跟随主模型"));
 
     if (pickerModelName) {
       pickerModelName.textContent = data.model_display || data.model || "未配置模型";
@@ -3392,7 +3395,7 @@
     }
     if (modelPickerTrigger) {
       const modelLabel = data.model_display || data.model || "未配置模型";
-      modelPickerTrigger.title = `主模型：${modelLabel}${activeEffortLabel ? ` · ${activeEffortLabel}` : ""}\n思考摘要：${data.summary_follows_main ? "跟随主模型" : summaryText}`;
+      modelPickerTrigger.title = `主模型：${modelLabel}${activeEffortLabel ? ` · ${activeEffortLabel}` : ""}\n压缩模型：${data.compaction_follows_main ? "跟随主模型" : compactionText}\n标题模型：${data.title_follows_main ? "跟随主模型" : titleText}`;
     }
     if (pickerGatewayText) {
       const magpie = data.magpie || {};
@@ -3412,7 +3415,8 @@
       empty.textContent = "暂无可用模型，请启动 Magpie 后点击刷新。";
       modelPickerList.appendChild(empty);
       renderEffortSegmented(null);
-      renderSummaryModelList([], selection);
+      renderAuxiliaryModelList([], selection, "compaction", compactionModelList);
+      renderAuxiliaryModelList([], selection, "title", titleModelList);
       return;
     }
 
@@ -3475,7 +3479,8 @@
 
     const activeModel = models.find((m) => encodeModelOption(m.source, m.id) === activeKey) || models[0];
     renderEffortSegmented(activeModel);
-    renderSummaryModelList(models, selection);
+    renderAuxiliaryModelList(models, selection, "compaction", compactionModelList);
+    renderAuxiliaryModelList(models, selection, "title", titleModelList);
   }
 
   function openModelPicker() {
@@ -3515,7 +3520,8 @@
     lastModelState = data;
     const modelText = data.model_display || data.model || "未配置";
     const effortText = formatEffortLabel(data.reasoning_effort);
-    const summaryText = data.summary_model_display || (data.summary_follows_main ? "跟随主模型" : (data.summary_model || "跟随主模型"));
+    const compactionText = data.compaction_model_display || (data.compaction_follows_main ? "跟随主模型" : (data.compaction_model || "跟随主模型"));
+    const titleText = data.title_model_display || (data.title_follows_main ? "跟随主模型" : (data.title_model || "跟随主模型"));
     if ($("modelDetail")) {
       $("modelDetail").textContent = modelText;
       $("modelDetail").title = data.model || modelText;
@@ -3524,9 +3530,13 @@
       effortDetail.textContent = effortText || "—";
       effortDetail.title = data.reasoning_effort || "";
     }
-    if (summaryModelDetail) {
-      summaryModelDetail.textContent = data.summary_follows_main ? "跟随主模型" : summaryText;
-      summaryModelDetail.title = summaryText;
+    if (compactionModelDetail) {
+      compactionModelDetail.textContent = data.compaction_follows_main ? "跟随主模型" : compactionText;
+      compactionModelDetail.title = compactionText;
+    }
+    if (titleModelDetail) {
+      titleModelDetail.textContent = data.title_follows_main ? "跟随主模型" : titleText;
+      titleModelDetail.title = titleText;
     }
 
     renderModelPicker(data);
@@ -3611,11 +3621,13 @@
         throw new Error(payload.detail || `切换模型失败（HTTP ${response.status}）`);
       }
       applyModelState(payload, true);
-      if ("summary_mode" in patch || "summary_model" in patch) {
-        const label = payload.summary_follows_main
-          ? "跟随主模型"
-          : (payload.summary_model_display || payload.summary_model || "已更新");
-        showToast(`思考摘要模型：${label}`);
+      for (const [group, label] of [["compaction", "压缩模型"], ["title", "标题模型"]]) {
+        if (`${group}_mode` in patch || `${group}_model` in patch) {
+          const value = payload[`${group}_follows_main`]
+            ? "跟随主模型"
+            : (payload[`${group}_model_display`] || payload[`${group}_model`] || "已更新");
+          showToast(`${label}：${value}`);
+        }
       }
     } catch (err) {
       addNotice("failed", err.message);
@@ -4804,7 +4816,7 @@
       specBox.appendChild(row);
     };
     addSpecRow("定义模型", `${detail.model || modelLabel}${effText ? `（思考强度：${effText}）` : ""} · 由主模型定义，不可修改`);
-    addSpecRow("摘要模式", "关闭（子 Agent 不调用思考摘要模型，直接保留思考原文）");
+    addSpecRow("辅助模型", "不使用（子 Agent 直接保留思考原文）");
     addSpecRow("任务目标", detail.prompt || "");
     if (detail.system_prompt) addSpecRow("附加约束", detail.system_prompt);
     if (detail.current_step) addSpecRow("当前进展", detail.current_step);
@@ -5138,7 +5150,7 @@
     inputEl.value = "";
     closeSlashMenu();
     autoSize();
-    showToast("正在由思考摘要模型压缩上下文…", { variant: "info" });
+    showToast("正在由压缩模型压缩上下文…", { variant: "info" });
     try {
       const response = await fetch(`/api/sessions/${encodeURIComponent(activeSessionId)}/compact`, {
         method: "POST",

@@ -32,6 +32,7 @@ from app.model import (
     build_session_cache_headers,
 )
 from app.model_manager import ModelManager
+from app.model_manager import ModelSelection
 from app.schemas import TaskState
 from app.sessions import SessionStore
 from app.tasks import TaskManager
@@ -262,6 +263,57 @@ class _RecordedGatewayServer:
 
 
 class MagpieDiscoveryTests(unittest.TestCase):
+    def test_legacy_summary_selection_migrates_to_compaction_only(self):
+        selection = ModelSelection.from_dict(
+            {
+                "main_source": "magpie",
+                "main_model": "kimi/k3.1-pro",
+                "reasoning_effort": "high",
+                "summary_mode": "custom",
+                "summary_source": "magpie",
+                "summary_model": "auto/step-5",
+            }
+        )
+        self.assertIsNotNone(selection)
+        assert selection is not None
+        serialized = selection.to_dict()
+        self.assertEqual(serialized["main_model"], "kimi/k3.1-pro")
+        self.assertEqual(serialized["reasoning_effort"], "high")
+        self.assertEqual(
+            (
+                serialized["compaction_mode"],
+                serialized["compaction_source"],
+                serialized["compaction_model"],
+            ),
+            ("custom", "magpie", "auto/step-5"),
+        )
+        self.assertEqual(
+            (
+                serialized["title_mode"],
+                serialized["title_source"],
+                serialized["title_model"],
+            ),
+            ("follow", None, None),
+        )
+        self.assertFalse(any(key.startswith("summary_") for key in serialized))
+
+    def test_dual_auxiliary_selection_round_trip_keeps_custom_groups_independent(self):
+        payload = {
+            "main_source": "magpie",
+            "main_model": "kimi/k3.1-pro",
+            "reasoning_effort": "max",
+            "compaction_mode": "custom",
+            "compaction_source": "magpie",
+            "compaction_model": "auto/step-5",
+            "title_mode": "custom",
+            "title_source": "direct",
+            "title_model": "deepseek-chat",
+            "summary_mode": "follow",
+            "summary_model": "must-not-win",
+        }
+        selection = ModelSelection.from_dict(payload)
+        self.assertEqual(selection.to_dict(), {key: value for key, value in payload.items() if not key.startswith("summary_")})
+
     def test_normalize_openai_base_url(self):
         self.assertEqual(
             normalize_openai_base_url("127.0.0.1:3425"),
@@ -383,7 +435,7 @@ class MagpieRoutingAndStreamingApiTests(unittest.TestCase):
         self.gateway.stop()
         self._tmp.cleanup()
 
-    def test_magpie_models_selection_persists_and_routes_main_and_summary_independently(self):
+    def test_magpie_models_selection_persists_and_routes_main_and_compaction_independently(self):
         app = create_app(
             settings=self.settings,
             sessions_dir=self.sessions_dir,
@@ -396,31 +448,31 @@ class MagpieRoutingAndStreamingApiTests(unittest.TestCase):
             self.assertTrue(payload["magpie"]["connected"])
             self.assertEqual(payload["magpie"]["model_count"], 3)
             self.assertEqual(payload["model"], "deepseek/deepseek-flash")
-            self.assertTrue(payload["summary_follows_main"])
+            self.assertTrue(payload["compaction_follows_main"])
 
-            # 独立切换主模型为 kimi/k3.1-pro，思考摘要模型为 auto/step-5
+            # 独立切换主模型为 kimi/k3.1-pro，压缩模型为 auto/step-5
             patch_resp = client.patch(
                 "/api/models/selection",
                 json={
                     "main_source": "magpie",
                     "main_model": "kimi/k3.1-pro",
-                    "summary_mode": "custom",
-                    "summary_source": "magpie",
-                    "summary_model": "auto/step-5",
+                    "compaction_mode": "custom",
+                    "compaction_source": "magpie",
+                    "compaction_model": "auto/step-5",
                 },
             )
             self.assertEqual(patch_resp.status_code, 200)
             updated = patch_resp.json()
             self.assertEqual(updated["model"], "kimi/k3.1-pro")
-            self.assertEqual(updated["summary_model"], "auto/step-5")
-            self.assertFalse(updated["summary_follows_main"])
+            self.assertEqual(updated["compaction_model"], "auto/step-5")
+            self.assertFalse(updated["compaction_follows_main"])
 
             # 桌面保存工作目录不会覆盖模型选择
             save_workspace(self.config_file, self.workspace)
             saved_cfg = load_user_config(self.config_file)
             self.assertEqual(saved_cfg["workspace"], str(self.workspace.resolve()))
             self.assertEqual(saved_cfg["model_selection"]["main_model"], "kimi/k3.1-pro")
-            self.assertEqual(saved_cfg["model_selection"]["summary_model"], "auto/step-5")
+            self.assertEqual(saved_cfg["model_selection"]["compaction_model"], "auto/step-5")
 
             # 提交任务并订阅 SSE，校验流式文本事件与独立模型路由
             task_resp = client.post(
@@ -444,7 +496,8 @@ class MagpieRoutingAndStreamingApiTests(unittest.TestCase):
             self.assertIn("model.message.started", event_types)
             self.assertIn("model.message.delta", event_types)
             self.assertIn("model.message", event_types)
-            self.assertIn("model.thinking.summary", event_types)
+            self.assertIn("model.thinking.finished", event_types)
+            self.assertNotIn("model.thinking.summary", event_types)
             self.assertEqual(event_types[-1], "task.completed")
 
             deltas = [e["data"]["delta"] for e in events if e["type"] == "model.message.delta"]
@@ -453,23 +506,20 @@ class MagpieRoutingAndStreamingApiTests(unittest.TestCase):
             self.assertEqual("".join(deltas), final_msg["data"]["content"])
             self.assertIn("kimi/k3.1-pro", final_msg["data"]["content"])
 
-            summary_events = [e for e in events if e["type"] == "model.thinking.summary"]
-            self.assertTrue(
-                any("auto/step-5" in e["data"]["summary"] for e in summary_events)
-            )
-
-            # 校验实际发往网关的请求模型拆分正确
+            # 校验主对话请求模型正确，且没有额外思考摘要请求
             stream_reqs = [r for r in self.gateway.requests if r.get("stream")]
             summary_reqs = [
-                r
-                for r in self.gateway.requests
-                if not r.get("stream")
-                and any("思考摘要器" in str(m.get("content", "")) for m in r.get("messages", []))
+                request
+                for request in self.gateway.requests
+                if not request.get("stream")
+                and any(
+                    "思考摘要器" in str(message.get("content", ""))
+                    for message in request.get("messages", [])
+                )
             ]
             self.assertTrue(stream_reqs)
-            self.assertTrue(summary_reqs)
             self.assertEqual(stream_reqs[0]["model"], "kimi/k3.1-pro")
-            self.assertTrue(all(r["model"] == "auto/step-5" for r in summary_reqs))
+            self.assertFalse(summary_reqs)
 
         # 模拟重启服务，确认持久化选择自动恢复
         app_restarted = create_app(
@@ -480,17 +530,17 @@ class MagpieRoutingAndStreamingApiTests(unittest.TestCase):
         with TestClient(app_restarted) as client:
             state = client.get("/api/state").json()
             self.assertEqual(state["model"], "kimi/k3.1-pro")
-            self.assertEqual(state["summary_model"], "auto/step-5")
-            self.assertFalse(state["summary_follows_main"])
+            self.assertEqual(state["compaction_model"], "auto/step-5")
+            self.assertFalse(state["compaction_follows_main"])
 
             # 切回“跟随主模型”
             follow_resp = client.patch(
                 "/api/models/selection",
-                json={"summary_mode": "follow"},
+                json={"compaction_mode": "follow"},
             )
             self.assertEqual(follow_resp.status_code, 200)
-            self.assertTrue(follow_resp.json()["summary_follows_main"])
-            self.assertEqual(follow_resp.json()["summary_model"], "kimi/k3.1-pro")
+            self.assertTrue(follow_resp.json()["compaction_follows_main"])
+            self.assertEqual(follow_resp.json()["compaction_model"], "kimi/k3.1-pro")
 
             # 不存在的模型返回 422
             bad_resp = client.patch(
@@ -498,6 +548,176 @@ class MagpieRoutingAndStreamingApiTests(unittest.TestCase):
                 json={"main_source": "magpie", "main_model": "unknown/model"},
             )
             self.assertEqual(bad_resp.status_code, 422)
+
+    def test_models_payload_and_patch_keep_compaction_and_title_independent(self):
+        app = create_app(
+            settings=self.settings,
+            sessions_dir=self.sessions_dir,
+            config_file=self.config_file,
+        )
+        with TestClient(app) as client:
+            initial = client.get("/api/models").json()
+            self.assertTrue(initial["compaction_follows_main"])
+            self.assertTrue(initial["title_follows_main"])
+            self.assertEqual(initial["compaction_model"], initial["model"])
+            self.assertEqual(initial["title_model"], initial["model"])
+
+            first = client.patch(
+                "/api/models/selection",
+                json={
+                    "main_source": "magpie",
+                    "main_model": "kimi/k3.1-pro",
+                    "reasoning_effort": "max",
+                    "compaction_mode": "custom",
+                    "compaction_source": "magpie",
+                    "compaction_model": "auto/step-5",
+                },
+            )
+            self.assertEqual(first.status_code, 200)
+            payload = first.json()
+            self.assertEqual(payload["model"], "kimi/k3.1-pro")
+            self.assertEqual(payload["reasoning_effort"], "max")
+            self.assertEqual(payload["compaction_model"], "auto/step-5")
+            self.assertFalse(payload["compaction_follows_main"])
+            self.assertEqual(payload["title_model"], "kimi/k3.1-pro")
+            self.assertTrue(payload["title_follows_main"])
+
+            second = client.patch(
+                "/api/models/selection",
+                json={
+                    "title_mode": "custom",
+                    "title_source": "magpie",
+                    "title_model": "deepseek/deepseek-flash",
+                },
+            )
+            self.assertEqual(second.status_code, 200)
+            payload = second.json()
+            self.assertEqual(payload["model"], "kimi/k3.1-pro")
+            self.assertEqual(payload["reasoning_effort"], "max")
+            self.assertEqual(payload["compaction_model"], "auto/step-5")
+            self.assertFalse(payload["compaction_follows_main"])
+            self.assertEqual(payload["title_model"], "deepseek/deepseek-flash")
+            self.assertFalse(payload["title_follows_main"])
+            self.assertFalse(any(key.startswith("summary_") for key in payload))
+            self.assertFalse(any(key.startswith("summary_") for key in payload["selection"]))
+            saved_selection = load_user_config(self.config_file)["model_selection"]
+            self.assertEqual(saved_selection["compaction_model"], "auto/step-5")
+            self.assertEqual(saved_selection["title_model"], "deepseek/deepseek-flash")
+            self.assertEqual(saved_selection["main_model"], "kimi/k3.1-pro")
+            self.assertEqual(saved_selection["reasoning_effort"], "max")
+
+            follow_compaction = client.patch(
+                "/api/models/selection",
+                json={"compaction_mode": "follow"},
+            )
+            self.assertEqual(follow_compaction.status_code, 200)
+            follow_compaction_payload = follow_compaction.json()
+            self.assertEqual(follow_compaction_payload["compaction_model"], "kimi/k3.1-pro")
+            self.assertEqual(follow_compaction_payload["title_model"], "deepseek/deepseek-flash")
+            self.assertFalse(follow_compaction_payload["title_follows_main"])
+
+            follow_title = client.patch(
+                "/api/models/selection",
+                json={"title_mode": "follow"},
+            )
+            self.assertEqual(follow_title.status_code, 200)
+            self.assertEqual(follow_title.json()["compaction_model"], "kimi/k3.1-pro")
+            self.assertEqual(follow_title.json()["title_model"], "kimi/k3.1-pro")
+
+            for patch, field in (
+                (
+                    {
+                        "compaction_mode": "custom",
+                        "compaction_source": "magpie",
+                        "compaction_model": "unknown/compaction",
+                    },
+                    "压缩模型",
+                ),
+                (
+                    {
+                        "title_mode": "custom",
+                        "title_source": "magpie",
+                        "title_model": "unknown/title",
+                    },
+                    "标题模型",
+                ),
+                ({"compaction_mode": "sideways"}, "compaction_mode"),
+                ({"title_mode": "sideways"}, "title_mode"),
+            ):
+                response = client.patch("/api/models/selection", json=patch)
+                self.assertEqual(response.status_code, 422)
+                self.assertIn(field, response.json()["detail"])
+
+            unchanged = client.get("/api/models").json()
+            self.assertEqual(unchanged["compaction_model"], "kimi/k3.1-pro")
+            self.assertEqual(unchanged["title_model"], "kimi/k3.1-pro")
+            self.assertTrue(unchanged["compaction_follows_main"])
+            self.assertTrue(unchanged["title_follows_main"])
+
+    def test_build_client_constructs_independent_compaction_and_title_endpoints(self):
+        app = create_app(
+            settings=self.settings,
+            sessions_dir=self.sessions_dir,
+            config_file=self.config_file,
+        )
+        with TestClient(app) as client:
+            response = client.patch(
+                "/api/models/selection",
+                json={
+                    "main_source": "magpie",
+                    "main_model": "kimi/k3.1-pro",
+                    "compaction_mode": "custom",
+                    "compaction_source": "magpie",
+                    "compaction_model": "auto/step-5",
+                    "title_mode": "custom",
+                    "title_source": "magpie",
+                    "title_model": "deepseek/deepseek-flash",
+                },
+            )
+            self.assertEqual(response.status_code, 200)
+
+        manager = ModelManager(settings=self.settings, config_file=self.config_file)
+        self.addCleanup(lambda: asyncio.run(manager.aclose()))
+        asyncio.run(manager.refresh())
+        compaction_selection = manager.compute_updated_selection(
+            manager.selection,
+            compaction_mode="custom",
+            compaction_source="magpie",
+            compaction_model="auto/step-5",
+            persist_default=False,
+        )
+        title_selection = manager.compute_updated_selection(
+            manager.selection,
+            title_mode="custom",
+            title_source="magpie",
+            title_model="deepseek/deepseek-flash",
+            persist_default=False,
+        )
+        client = manager.build_client()
+        self.assertEqual(client._main_endpoint.model, "kimi/k3.1-pro")
+        self.assertEqual(client._compaction_endpoint.model, "auto/step-5")
+        self.assertEqual(client._title_endpoint.model, "deepseek/deepseek-flash")
+        self.assertNotEqual(client._compaction_endpoint.model, client._title_endpoint.model)
+        self.assertIs(manager.build_client(compaction_selection), manager.build_client(compaction_selection))
+        title_follow_selection = manager.compute_updated_selection(
+            manager.selection,
+            title_mode="follow",
+            persist_default=False,
+        )
+        self.assertIsNot(
+            manager.build_client(title_follow_selection),
+            manager.build_client(compaction_selection),
+        )
+
+        follow = manager.compute_updated_selection(
+            manager.selection,
+            compaction_mode="follow",
+            title_mode="follow",
+            persist_default=False,
+        )
+        follow_client = manager.build_client(follow)
+        self.assertEqual(follow_client._compaction_endpoint.model, "kimi/k3.1-pro")
+        self.assertEqual(follow_client._title_endpoint.model, "kimi/k3.1-pro")
 
     def test_model_switch_is_blocked_while_task_running(self):
         class BlockingModel:
@@ -695,6 +915,89 @@ class MagpieRoutingAndStreamingApiTests(unittest.TestCase):
 
 
 class StreamingInterruptTests(unittest.IsolatedAsyncioTestCase):
+    async def test_compute_updated_selection_keeps_each_auxiliary_group_independent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gateway = _RecordedGatewayServer()
+            addr, _ = gateway.start()
+            try:
+                gateway_file = root / "gateway.json"
+                gateway_file.write_text(json.dumps({"addr": addr}), encoding="utf-8")
+                settings = load_settings(
+                    {
+                        "MAGPIE_ENABLED": "true",
+                        "MAGPIE_GATEWAY_FILE": str(gateway_file),
+                    }
+                )
+                manager = ModelManager(settings=settings, config_file=root / "config.json")
+                await manager.refresh()
+                base = manager.compute_updated_selection(
+                    manager.selection,
+                    main_source="magpie",
+                    main_model="kimi/k3.1-pro",
+                    reasoning_effort="max",
+                    compaction_mode="custom",
+                    compaction_source="magpie",
+                    compaction_model="auto/step-5",
+                    persist_default=False,
+                )
+                self.assertEqual(base.compaction_model, "auto/step-5")
+                self.assertEqual(base.title_mode, "follow")
+
+                with_title = manager.compute_updated_selection(
+                    base,
+                    title_mode="custom",
+                    title_source="magpie",
+                    title_model="deepseek/deepseek-flash",
+                    persist_default=False,
+                )
+                self.assertEqual(with_title.main_model, base.main_model)
+                self.assertEqual(with_title.reasoning_effort, base.reasoning_effort)
+                self.assertEqual(with_title.compaction_model, "auto/step-5")
+                self.assertEqual(with_title.title_model, "deepseek/deepseek-flash")
+
+                compaction_follow = manager.compute_updated_selection(
+                    with_title,
+                    compaction_mode="follow",
+                    persist_default=False,
+                )
+                self.assertEqual(compaction_follow.compaction_mode, "follow")
+                self.assertIsNone(compaction_follow.compaction_model)
+                self.assertEqual(compaction_follow.title_model, "deepseek/deepseek-flash")
+
+                for patch, expected in (
+                    (
+                        {
+                            "compaction_mode": "custom",
+                            "compaction_source": "magpie",
+                            "compaction_model": "unknown/compaction",
+                        },
+                        "压缩模型",
+                    ),
+                    (
+                        {
+                            "title_mode": "custom",
+                            "title_source": "magpie",
+                            "title_model": "unknown/title",
+                        },
+                        "标题模型",
+                    ),
+                    ({"compaction_mode": "sideways"}, "compaction_mode"),
+                    ({"title_mode": "sideways"}, "title_mode"),
+                    ({"compaction_mode": "custom"}, "compaction_model"),
+                    ({"title_mode": "custom"}, "title_model"),
+                ):
+                    with self.assertRaises(ValueError) as caught:
+                        manager.compute_updated_selection(
+                            with_title,
+                            **patch,
+                            persist_default=False,
+                        )
+                    self.assertIn(expected, str(caught.exception))
+            finally:
+                await manager.aclose()
+                gateway.stop()
+
     async def test_partial_stream_is_preserved_when_stopped(self):
         class SlowStreamModel:
             def __init__(self) -> None:
@@ -898,7 +1201,7 @@ class PromptCacheAffinityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(main_pairs[2][1].get("x-session-affinity"), expected_key_2)
         self.assertEqual(main_pairs[2][1].get("x-prompt-cache-key"), expected_key_2)
 
-        # 摘要与标题辅助请求不携带主会话 prompt_cache_key、user 与粘性头
+            # 标题辅助请求不携带主会话 prompt_cache_key、user 与粘性头
         for body, hdrs in aux_pairs:
             self.assertNotIn("prompt_cache_key", body)
             self.assertNotIn("user", body)

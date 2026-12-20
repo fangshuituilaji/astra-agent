@@ -135,7 +135,7 @@
                 </div>
 
                 <div class="model-picker" id="modelPicker">
-                  <button class="composer-chip model-picker-trigger" id="modelPickerTrigger" type="button" aria-haspopup="menu" aria-expanded="false" title="切换主对话模型、思考强度与摘要模型">
+                  <button class="composer-chip model-picker-trigger" id="modelPickerTrigger" type="button" aria-haspopup="menu" aria-expanded="false" title="切换主对话模型、思考强度、压缩模型与标题模型">
                     <span class="mp-trigger-name" id="pickerModelName">读取中…</span>
                     <span class="mp-trigger-effort" id="pickerEffortLabel" hidden></span>
                     <svg class="chip-caret"><use href="#chevronDown"/></svg>
@@ -154,8 +154,10 @@
                       <div class="mp-section-label">思考强度（Effort）</div>
                       <div class="mp-effort-seg" id="modelEffortSeg" role="radiogroup" aria-label="思考强度"></div>
                     </div>
-                    <div class="mp-section-label">思考摘要模型</div>
-                    <div class="mp-list mp-summary-list" id="summaryModelList"></div>
+                    <div class="mp-section-label">压缩模型</div>
+                    <div class="mp-list mp-summary-list" id="compactionModelList"></div>
+                    <div class="mp-section-label">标题模型</div>
+                    <div class="mp-list mp-summary-list" id="titleModelList"></div>
                     <div class="model-hint" id="modelHint" hidden></div>
                   </div>
                 </div>
@@ -262,7 +264,8 @@
             <div class="env-detail-grid">
               <div class="detail-row"><span>主模型</span><span id="modelDetail">读取中…</span></div>
               <div class="detail-row"><span>思考强度</span><span id="effortDetail">—</span></div>
-              <div class="detail-row"><span>摘要模型</span><span id="summaryModelDetail">跟随主模型</span></div>
+              <div class="detail-row"><span>压缩模型</span><span id="compactionModelDetail">跟随主模型</span></div>
+              <div class="detail-row"><span>标题模型</span><span id="titleModelDetail">跟随主模型</span></div>
               <div class="detail-row"><span>运行模式</span><span>本地工作区</span></div>
               <div class="detail-row"><span>工作目录</span><span id="dirDetail" class="dir-detail" title="">—</span></div>
               <div class="detail-row"><span>可用工具</span><span id="toolTotal">10 个</span></div>
@@ -286,7 +289,7 @@
             <div class="section-head" id="subagentsSectionHead">
               <div class="section-title-group">
                 <span class="section-title">子 Agent 任务</span>
-                <span class="readonly-pill" title="子 Agent 的模型与任务由主模型自主定义，用户仅可只读查看进展，且不调用思考摘要模型">主模型自主定义 · 只读</span>
+                <span class="readonly-pill" title="子 Agent 的模型与任务由主模型自主定义，用户仅可只读查看进展，且不调用辅助模型">主模型自主定义 · 只读</span>
               </div>
               <div class="model-panel-actions">
                 <span class="gateway-badge direct" id="subagentsCountBadge">共 0</span>
@@ -470,7 +473,7 @@
           <div class="compaction-hero">
             <div class="compaction-hero-copy">
               <div class="tools-modal-label">半窗自动全量压缩与接力重置</div>
-              <p class="compaction-desc">达到阈值或输入 <code>/compact</code> 时，仅把真实对话、用户原话与工具输入输出交由「思考摘要模型」浓缩为接力提示词（不传系统提示词），在当前会话内无缝开启新起点。若摘要模型超出上限或报错，将直接停止任务以保护原上下文。</p>
+              <p class="compaction-desc">达到阈值或输入 <code>/compact</code> 时，仅把真实对话、用户原话与工具输入输出交由「压缩模型」浓缩为接力提示词（不传系统提示词），在当前会话内无缝开启新起点。若压缩模型超出上限或报错，将直接停止任务以保护原上下文。</p>
             </div>
             <label class="mcp-switch-label compaction-toggle" title="启用/关闭自动上下文压缩">
               <input type="checkbox" id="compactionEnabledInput" checked>
