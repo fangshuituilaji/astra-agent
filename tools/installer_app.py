@@ -35,6 +35,14 @@ UNINSTALL_REG_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MyA
 PAYLOAD_ZIP_NAME = "MyAgent-payload.zip"
 UNINSTALLER_EXE_NAME = "Uninstall.exe"
 META_FILE_NAME = "install_meta.json"
+OWNED_INSTALL_FILES = (
+    "MyAgent.exe",
+    UNINSTALLER_EXE_NAME,
+    ".env.example",
+    META_FILE_NAME,
+)
+OWNED_INSTALL_DIRS = ("_internal",)
+SHORTCUT_FILE_NAMES = (f"{APP_NAME}.lnk", f"卸载 {APP_NAME}.lnk")
 
 
 def _load_app_version() -> str:
@@ -282,6 +290,106 @@ def _safe_extract_zip(payload_zip: Path, destination: Path) -> None:
         archive.extractall(dest_root)
 
 
+def _resolved_path(path: Path) -> Path:
+    return Path(path).expanduser().resolve()
+
+
+def _reject_dangerous_directory(path: Path, *, label: str) -> None:
+    home = _resolved_path(Path.home())
+    if path == Path(path.anchor) or path == home:
+        raise ValueError(f"拒绝操作危险目录（{label}）：{path}")
+
+
+def _read_valid_install_meta(target_dir: Path) -> dict[str, Any]:
+    meta_file = target_dir / META_FILE_NAME
+    try:
+        meta = json.loads(meta_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"未找到或无法读取有效的 MyAgent 安装元数据：{meta_file}") from exc
+    if not isinstance(meta, dict) or meta.get("app") != APP_NAME:
+        raise ValueError(f"目标目录不是有效的 MyAgent 安装：{target_dir}")
+    install_dir = meta.get("install_dir")
+    if not isinstance(install_dir, str) or not install_dir.strip():
+        raise ValueError("MyAgent 安装元数据缺少有效安装目录")
+    try:
+        recorded_dir = _resolved_path(Path(install_dir))
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError("MyAgent 安装元数据中的安装目录无效") from exc
+    if recorded_dir != target_dir:
+        raise ValueError("MyAgent 安装元数据与目标目录不一致")
+    if not any((target_dir / name).exists() for name in ("MyAgent.exe", UNINSTALLER_EXE_NAME)):
+        if not (target_dir / "_internal").is_dir():
+            raise ValueError("目标目录缺少 MyAgent 程序文件")
+    return meta
+
+
+def _validate_uninstall_target(target_dir: Path) -> dict[str, Any]:
+    _reject_dangerous_directory(target_dir, label="安装目录")
+    return _read_valid_install_meta(target_dir)
+
+
+def _validate_user_data_directory(user_home: Path, install_dir: Path) -> None:
+    _reject_dangerous_directory(user_home, label="用户数据目录")
+    if user_home.name.lower() != ".myagent":
+        raise ValueError(f"拒绝删除非 MyAgent 用户数据目录：{user_home}")
+    if (
+        user_home == install_dir
+        or user_home in install_dir.parents
+        or install_dir in user_home.parents
+    ):
+        raise ValueError("用户数据目录与安装目录不得相互包含")
+
+
+def _validate_shortcut_locations(
+    desktop_lnk: Path,
+    menu_dir: Path,
+    install_dir: Path,
+) -> tuple[Path, Path]:
+    desktop = _resolved_path(desktop_lnk)
+    menu = _resolved_path(menu_dir)
+    if desktop.name.lower() != f"{APP_NAME}.lnk".lower():
+        raise ValueError(f"拒绝删除非 MyAgent 桌面快捷方式：{desktop}")
+    if menu.name.lower() != APP_NAME.lower():
+        raise ValueError(f"拒绝删除非 MyAgent 开始菜单目录：{menu}")
+    if desktop == install_dir or install_dir in desktop.parents or desktop in install_dir.parents:
+        raise ValueError("桌面快捷方式不得位于安装目录内")
+    if menu == install_dir or install_dir in menu.parents or menu in install_dir.parents:
+        raise ValueError("开始菜单目录不得位于安装目录内")
+    return desktop, menu
+
+
+def _remove_owned_path(path: Path) -> None:
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
+
+
+def _remove_shortcuts(desktop_lnk: Path, menu_dir: Path) -> None:
+    if desktop_lnk.is_file() or desktop_lnk.is_symlink():
+        desktop_lnk.unlink()
+    for name in SHORTCUT_FILE_NAMES:
+        shortcut = menu_dir / name
+        if shortcut.is_file() or shortcut.is_symlink():
+            shortcut.unlink()
+    if menu_dir.is_dir() and not any(menu_dir.iterdir()):
+        menu_dir.rmdir()
+
+
+def _validate_install_target(target_dir: Path) -> bool:
+    _reject_dangerous_directory(target_dir, label="安装目录")
+    if not target_dir.exists():
+        return False
+    if not target_dir.is_dir():
+        raise ValueError(f"安装目标不是目录：{target_dir}")
+    if not any(target_dir.iterdir()):
+        return False
+    meta = _read_valid_install_meta(target_dir)
+    if meta.get("install_dir") != str(target_dir):
+        raise ValueError("MyAgent 安装元数据与目标目录不一致")
+    return True
+
+
 def install_application(
     payload_zip: Path,
     target_dir: Path,
@@ -308,6 +416,21 @@ def install_application(
 
     resolved_target = target_dir.expanduser().resolve()
     resolved_home = (user_home or default_user_home()).expanduser().resolve()
+    if (
+        resolved_home == resolved_target
+        or resolved_home in resolved_target.parents
+        or resolved_target in resolved_home.parents
+    ):
+        raise ValueError("安装目录与用户数据目录不得相互包含")
+    is_recognized_upgrade = _validate_install_target(resolved_target)
+    shortcut_desktop = desktop_lnk or desktop_shortcut_path()
+    shortcut_menu = start_menu_folder or start_menu_dir()
+    if create_desktop_shortcut or create_start_menu_shortcut:
+        _validate_shortcut_locations(
+            shortcut_desktop,
+            shortcut_menu,
+            resolved_target,
+        )
 
     if stop_running:
         report(10, "正在检查运行中的 MyAgent 进程…")
@@ -315,13 +438,11 @@ def install_application(
 
     report(25, "正在准备安装目录…")
     resolved_target.mkdir(parents=True, exist_ok=True)
-    # 清理旧程序核心文件（保留用户可能自行放进去的非程序文件）
-    old_internal = resolved_target / "_internal"
-    if old_internal.is_dir():
-        shutil.rmtree(old_internal)
-    old_exe = resolved_target / "MyAgent.exe"
-    if old_exe.is_file():
-        old_exe.unlink()
+    if is_recognized_upgrade:
+        for name in OWNED_INSTALL_FILES:
+            _remove_owned_path(resolved_target / name)
+        for name in OWNED_INSTALL_DIRS:
+            _remove_owned_path(resolved_target / name)
 
     report(50, "正在解压程序文件…")
     _safe_extract_zip(payload_zip, resolved_target)
@@ -430,40 +551,23 @@ def uninstall_application(
 
     resolved_target = target_dir.expanduser().resolve()
     resolved_home = (user_home or default_user_home()).expanduser().resolve()
+    meta = _validate_uninstall_target(resolved_target)
+    if remove_user_data:
+        _validate_user_data_directory(resolved_home, resolved_target)
+    desktop_lnk = desktop_lnk or desktop_shortcut_path()
+    start_menu_folder = start_menu_folder or start_menu_dir()
+    desktop_lnk, start_menu_folder = _validate_shortcut_locations(
+        desktop_lnk,
+        start_menu_folder,
+        resolved_target,
+    )
 
     if stop_running:
         report(15, "正在关闭运行中的 MyAgent…")
         stop_running_myagent()
 
     report(40, "正在移除快捷方式…")
-    meta_shortcuts: list[str] = []
-    meta_file = resolved_target / META_FILE_NAME
-    if meta_file.is_file():
-        try:
-            meta_data = json.loads(meta_file.read_text(encoding="utf-8"))
-            if isinstance(meta_data, dict) and isinstance(meta_data.get("shortcuts"), list):
-                meta_shortcuts = [str(item) for item in meta_data["shortcuts"]]
-        except (OSError, ValueError):
-            pass
-
-    for item in meta_shortcuts:
-        path = Path(item)
-        if path.is_file():
-            try:
-                path.unlink()
-            except OSError:
-                pass
-
-    d_lnk = desktop_lnk or desktop_shortcut_path()
-    if d_lnk.is_file():
-        try:
-            d_lnk.unlink()
-        except OSError:
-            pass
-
-    menu_dir = start_menu_folder or start_menu_dir()
-    if menu_dir.is_dir():
-        shutil.rmtree(menu_dir, ignore_errors=True)
+    _remove_shortcuts(desktop_lnk, start_menu_folder)
 
     report(65, "正在移除注册表卸载信息…")
     if registry_subkey:
@@ -471,31 +575,35 @@ def uninstall_application(
 
     if remove_user_data and resolved_home.is_dir():
         report(80, "正在清理用户数据目录…")
-        shutil.rmtree(resolved_home, ignore_errors=True)
+        shutil.rmtree(resolved_home)
 
     report(90, "正在删除程序文件…")
     if resolved_target.is_dir():
+        self_exe = Path(sys.executable).resolve() if getattr(sys, "frozen", False) else None
+        for name in OWNED_INSTALL_FILES:
+            owned_file = resolved_target / name
+            if self_exe is not None and owned_file.resolve() == self_exe:
+                continue
+            _remove_owned_path(owned_file)
+        for name in OWNED_INSTALL_DIRS:
+            _remove_owned_path(resolved_target / name)
         if defer_self_delete and os.name == "nt":
-            # 卸载器自身正在 target_dir 中运行：先删其他文件，再由延迟命令删剩余目录
-            self_exe = Path(sys.executable).resolve() if getattr(sys, "frozen", False) else None
-            for child in list(resolved_target.iterdir()):
-                if self_exe is not None and child.resolve() == self_exe:
-                    continue
-                if child.is_dir():
-                    shutil.rmtree(child, ignore_errors=True)
-                else:
-                    try:
-                        child.unlink()
-                    except OSError:
-                        pass
-            cmd = f'timeout /t 2 /nobreak >nul & rmdir /s /q "{resolved_target}"'
+            # 延迟命令仅尝试移除空目录，任何无关文件都会使其失败。
+            self_delete = (
+                f'del /f /q "{self_exe}" & '
+                if self_exe is not None
+                and self_exe.parent == resolved_target
+                and self_exe.name.lower() == UNINSTALLER_EXE_NAME.lower()
+                else ""
+            )
+            cmd = f'timeout /t 2 /nobreak >nul & {self_delete}rmdir "{resolved_target}"'
             subprocess.Popen(
                 ["cmd.exe", "/c", cmd],
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 close_fds=True,
             )
-        else:
-            shutil.rmtree(resolved_target, ignore_errors=True)
+        elif not any(resolved_target.iterdir()):
+            resolved_target.rmdir()
 
     report(100, "卸载完成！")
 

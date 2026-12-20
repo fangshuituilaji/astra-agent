@@ -1,4 +1,4 @@
-"""构建桌面版 MyAgent.exe。"""
+"""按当前操作系统构建桌面版：Windows 绿色目录或 macOS App Bundle。"""
 
 from __future__ import annotations
 
@@ -11,11 +11,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DIST_DIR = ROOT / "dist" / "MyAgent"
 EXE_PATH = DIST_DIR / "MyAgent.exe"
+APP_PATH = ROOT / "dist" / "MyAgent.app"
 ENV_FILES = (".env.example",)
 FORBIDDEN_ENV_FILES = (".env",)
 
 
 def ensure_icon() -> Path:
+    if sys.platform == "darwin":
+        return ensure_macos_icon()
     icon_path = ROOT / "assets" / "icon.ico"
     if not icon_path.is_file():
         subprocess.run(
@@ -25,12 +28,21 @@ def ensure_icon() -> Path:
     return icon_path
 
 
+def ensure_macos_icon() -> Path:
+    icon_path = ROOT / "assets" / "icon.icns"
+    if not icon_path.is_file():
+        subprocess.run(
+            [sys.executable, str(ROOT / "tools" / "make_icon.py"), "--macos"],
+            check=True,
+        )
+    return icon_path
+
+
 def sync_dist_env_files(root: Path = ROOT, dist_dir: Path = DIST_DIR) -> None:
     """仅向绿色版目录同步 .env.example 模板，并清除任何残留真实 .env 防止密钥泄露。"""
     dist_dir.mkdir(parents=True, exist_ok=True)
-    for name in FORBIDDEN_ENV_FILES:
-        forbidden = dist_dir / name
-        if forbidden.is_file():
+    for forbidden in dist_dir.rglob(".env"):
+        if forbidden.is_file() or forbidden.is_symlink():
             forbidden.unlink()
     for name in ENV_FILES:
         source = root / name
@@ -40,6 +52,7 @@ def sync_dist_env_files(root: Path = ROOT, dist_dir: Path = DIST_DIR) -> None:
 
 def build() -> Path:
     ensure_icon()
+    spec_path = ROOT / ("MyAgent-macOS.spec" if sys.platform == "darwin" else "MyAgent.spec")
     subprocess.run(
         [
             sys.executable,
@@ -47,15 +60,63 @@ def build() -> Path:
             "PyInstaller",
             "--noconfirm",
             "--clean",
-            str(ROOT / "MyAgent.spec"),
+            str(spec_path),
         ],
         cwd=ROOT,
         check=True,
     )
+    if sys.platform == "darwin":
+        if not APP_PATH.is_dir():
+            raise SystemExit(f"未找到构建产物：{APP_PATH}")
+        sync_dist_env_files(root=ROOT, dist_dir=APP_PATH)
+        _validate_static_assets(ROOT / "static", APP_PATH / "Contents" / "Resources" / "static")
+        _remove_forbidden_env_files(APP_PATH)
+        return APP_PATH
     if not EXE_PATH.is_file():
         raise SystemExit(f"未找到构建产物：{EXE_PATH}")
     sync_dist_env_files()
+    _validate_static_assets(ROOT / "static", DIST_DIR / "_internal" / "static")
     return EXE_PATH
+
+
+def _static_files_by_name(root: Path) -> dict[str, bytes]:
+    result: dict[str, bytes] = {}
+    for source in sorted(root.rglob("*")):
+        if source.is_file() and source.name != ".env":
+            result[source.relative_to(root).as_posix()] = source.read_bytes()
+    return result
+
+
+def _validate_static_assets(source_dir: Path, packed_dir: Path) -> None:
+    import hashlib
+
+    if not source_dir.is_dir() or not packed_dir.is_dir():
+        raise SystemExit(f"静态资源目录缺失：源目录 {source_dir}，产物目录 {packed_dir}")
+    source_hashes = {
+        name: hashlib.sha256(content).hexdigest()
+        for name, content in _static_files_by_name(source_dir).items()
+    }
+    packed_hashes = {
+        name: hashlib.sha256(content).hexdigest()
+        for name, content in _static_files_by_name(packed_dir).items()
+    }
+    if source_hashes != packed_hashes:
+        raise SystemExit(f"静态资源与源码 SHA256 不一致：{packed_dir}")
+
+
+def _remove_forbidden_env_files(root: Path) -> None:
+    for forbidden in root.rglob(".env"):
+        if forbidden.is_file() or forbidden.is_symlink():
+            forbidden.unlink()
+
+
+def _validate_macos_static_assets(app_path: Path) -> None:
+    if not app_path.is_dir():
+        raise SystemExit(f"未找到构建产物：{app_path}")
+    _validate_static_assets(
+        ROOT / "static",
+        app_path / "Contents" / "Resources" / "static",
+    )
 
 
 if __name__ == "__main__":
