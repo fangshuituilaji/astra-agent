@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>MyAgent Demo 08 · Kimi Code Desktop 还原版</title>
+<title>Astra Demo 08 · Kimi Code Desktop 还原版</title>
 <link rel="stylesheet" href="../../static/vendor/katex/katex.min.css">
 <style>
   :root {
@@ -249,7 +249,7 @@
     <div class="sb-top">
       <div style="display:flex;align-items:center;gap:7px;font-weight:650;font-size:13.5px">
         <span style="width:20px;height:20px;border-radius:6px;background:var(--kimi-blue);color:#fff;display:grid;place-items:center;font-size:11px;font-weight:800">M</span>
-        <span>MyAgent Code</span>
+        <span>Astra Code</span>
       </div>
       <button class="ic-btn" id="closeSb" title="收起侧栏">◧</button>
     </div>
@@ -480,7 +480,7 @@
     if (!sess) {
       $("mainBody").innerHTML = `
         <div class="empty-stage">
-          <div class="kimi-wordmark"><span>MyAgent</span><span class="code-blue">&lt;Code&gt;</span></div>
+          <div class="kimi-wordmark"><span>Astra</span><span class="code-blue">&lt;Code&gt;</span></div>
           ${buildComposerHtml(state, true)}
           <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:16px;max-width:640px">
             ${Core.QUICK_PROMPTS.map((p) => `<button class="folder-peek" style="margin:0" data-q="${Core.escapeHtml(p)}">${Core.escapeHtml(p)}</button>`).join("")}
@@ -527,7 +527,7 @@
                   <div style="display:flex;align-items:center;gap:8px;margin-top:6px;font-size:11px;color:var(--ink-3)">
                     <span>${Core.escapeHtml(m.time)} · ${Core.escapeHtml(m.model)}</span>
                   </div>
-                  <div class="kimi-mini-badge" title="MyAgent Code"><i></i><i></i></div>
+                  <div class="kimi-mini-badge" title="Astra Code"><i></i><i></i></div>
                 </div>
               `;
             }).join("")}

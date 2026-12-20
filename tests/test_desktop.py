@@ -93,6 +93,8 @@ class FakeWebview:
         self.window_kwargs: dict[str, object] | None = None
         self.start_kwargs: dict[str, object] | None = None
         self.http_status: int | None = None
+        self.page_status: int | None = None
+        self.page_text = ""
         self.initial_state: dict[str, object] | None = None
         self.chosen: dict[str, object] | None = None
         self.url: str | None = None
@@ -112,9 +114,15 @@ class FakeWebview:
         self.url = str(self.window_kwargs["url"])
         with urllib.request.urlopen(self.url + "api/state", timeout=2) as response:
             self.http_status = response.status
+        with urllib.request.urlopen(self.url, timeout=2) as response:
+            self.page_status = response.status
+            self.page_text = response.read().decode("utf-8")
 
 
 class DesktopUtilsTests(unittest.TestCase):
+    def test_desktop_window_brand_is_astra(self):
+        self.assertEqual(desktop_module.WINDOW_TITLE, "Astra")
+
     def test_native_gui_backend_matches_windows_and_macos(self):
         self.assertEqual(desktop_module.desktop_gui_backend("win32"), "edgechromium")
         self.assertEqual(desktop_module.desktop_gui_backend("darwin"), "cocoa")
@@ -210,6 +218,27 @@ class DesktopUtilsTests(unittest.TestCase):
 
 
 class DesktopBridgeTests(unittest.TestCase):
+    def test_empty_notification_title_falls_back_to_astra(self):
+        calls: list[tuple[str, str, str]] = []
+        bridge = DesktopBridge(
+            app=SimpleNamespace(state=SimpleNamespace(default_workspace=Path("/tmp"))),
+            workspace="/tmp",
+            needs_selection=False,
+            config_file=Path("/tmp/astra-notification-brand-config.json"),
+            notifier=lambda title, body, status: calls.append((title, body, status)) or True,
+        )
+
+        for title in ("", "   "):
+            with self.subTest(title=title):
+                self.assertEqual(
+                    bridge.notify_task_finished(title, "任务完成", "completed"),
+                    {"notified": True},
+                )
+        self.assertEqual(
+            calls,
+            [("Astra", "任务完成", "completed"), ("Astra", "任务完成", "completed")],
+        )
+
     def test_macos_notifier_uses_osascript_without_shell_or_script_interpolation(self):
         send_notification = getattr(desktop_module, "send_macos_task_notification")
         title = '任务" & do shell script "echo injected" & "'
@@ -246,9 +275,9 @@ class DesktopBridgeTests(unittest.TestCase):
         with mock.patch.object(desktop_module.sys, "platform", "darwin"), mock.patch.object(
             desktop_module.subprocess, "run", side_effect=successful_run
         ) as run:
-            self.assertTrue(send_notification("MyAgent", "完成正文", "completed"))
+            self.assertTrue(send_notification("Astra", "完成正文", "completed"))
             completed_arguments.append(run.call_args.args[0])
-            self.assertTrue(send_notification("MyAgent", "失败正文", "failed"))
+            self.assertTrue(send_notification("Astra", "失败正文", "failed"))
             failed_arguments.append(run.call_args.args[0])
 
         self.assertNotEqual(completed_arguments[0], failed_arguments[0])
@@ -262,7 +291,7 @@ class DesktopBridgeTests(unittest.TestCase):
             with self.subTest(error=type(error).__name__), mock.patch.object(
                 desktop_module.sys, "platform", "darwin"
             ), mock.patch.object(desktop_module.subprocess, "run", side_effect=error):
-                self.assertFalse(send_notification("MyAgent", "正文", "failed"))
+                self.assertFalse(send_notification("Astra", "正文", "failed"))
 
         with mock.patch.object(desktop_module.sys, "platform", "darwin"), mock.patch.object(
             desktop_module.subprocess, "run", return_value=SimpleNamespace(returncode=1)
@@ -291,7 +320,7 @@ class DesktopBridgeTests(unittest.TestCase):
             with mock.patch.object(
                 desktop_module.sys, "platform", "darwin"
             ), mock.patch.object(subprocess, "run", side_effect=blocked_run):
-                result = bridge.notify_task_finished("MyAgent", "后台任务完成", "completed")
+                result = bridge.notify_task_finished("Astra", "后台任务完成", "completed")
                 self.assertEqual(result, {"notified": True})
                 self.assertTrue(
                     entered.wait(1),
@@ -313,7 +342,7 @@ class DesktopBridgeTests(unittest.TestCase):
             subprocess, "run"
         ) as macos:
             self.assertEqual(
-                bridge.notify_task_finished("MyAgent", "用户已停止", "stopped"),
+                bridge.notify_task_finished("Astra", "用户已停止", "stopped"),
                 {"notified": False},
             )
         windows.assert_not_called()
@@ -349,12 +378,12 @@ class DesktopBridgeTests(unittest.TestCase):
             return_value=True,
         ) as windows, mock.patch.object(subprocess, "run") as macos:
             self.assertEqual(
-                bridge.notify_task_finished("MyAgent", "任务完成", "completed"),
+                bridge.notify_task_finished("Astra", "任务完成", "completed"),
                 {"notified": True},
             )
-        windows.assert_called_once_with("MyAgent", "任务完成", "completed")
+        windows.assert_called_once_with("Astra", "任务完成", "completed")
         macos.assert_not_called()
-        self.assertEqual(created, [("myagent-notify", ("MyAgent", "任务完成", "completed"))])
+        self.assertEqual(created, [("myagent-notify", ("Astra", "任务完成", "completed"))])
 
     def test_choose_workspace_saves_path_and_updates_default(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -428,9 +457,9 @@ class DesktopBridgeTests(unittest.TestCase):
                 config_file=root / "config.json",
                 notifier=fake_notifier,
             )
-            res = bridge.notify_task_finished("MyAgent", "会话任务已完成", "completed")
+            res = bridge.notify_task_finished("Astra", "会话任务已完成", "completed")
             self.assertEqual(res, {"notified": True})
-            self.assertEqual(calls, [("MyAgent", "会话任务已完成", "completed")])
+            self.assertEqual(calls, [("Astra", "会话任务已完成", "completed")])
 
             def broken_notifier(title: str, body: str, status: str) -> bool:
                 raise RuntimeError("notify failed")
@@ -443,7 +472,7 @@ class DesktopBridgeTests(unittest.TestCase):
                 notifier=broken_notifier,
             )
             self.assertEqual(
-                broken_bridge.notify_task_finished("MyAgent", "任务失败", "failed"),
+                broken_bridge.notify_task_finished("Astra", "任务失败", "failed"),
                 {"notified": False},
             )
 
@@ -479,7 +508,7 @@ class DesktopMainTests(unittest.TestCase):
             main(webview_module=fake, settings=self.settings, paths=self.paths)
 
         assert fake.window_kwargs is not None
-        self.assertEqual(fake.window_kwargs["title"], "MyAgent")
+        self.assertEqual(fake.window_kwargs["title"], "Astra")
         self.assertEqual(fake.window_kwargs["width"], 1536)
         self.assertEqual(fake.window_kwargs["height"], 825)
         self.assertEqual(fake.window_kwargs["min_size"], (1024, 640))
@@ -487,6 +516,9 @@ class DesktopMainTests(unittest.TestCase):
         self.assertEqual(fake.start_kwargs["gui"], "edgechromium")
         self.assertFalse(fake.start_kwargs["private_mode"])
         self.assertEqual(fake.http_status, 200)
+        self.assertEqual(fake.page_status, 200)
+        self.assertIn("<title>Astra · 本地工作台</title>", fake.page_text)
+        self.assertNotIn("MyAgent", fake.page_text)
         self.assertTrue(fake.initial_state["needs_selection"])
         self.assertEqual(fake.chosen["workspace"], str(chosen.resolve()))
 
@@ -509,8 +541,12 @@ class DesktopMainTests(unittest.TestCase):
             main(webview_module=fake, settings=self.settings, paths=self.paths)
 
         assert fake.start_kwargs is not None
+        self.assertEqual(fake.window_kwargs["title"], "Astra")
         self.assertEqual(fake.start_kwargs["gui"], "cocoa")
         self.assertEqual(fake.http_status, 200)
+        self.assertEqual(fake.page_status, 200)
+        self.assertIn("Astra", fake.page_text)
+        self.assertNotIn("MyAgent", fake.page_text)
         assert fake.url is not None
         port = int(fake.url.rstrip("/").rsplit(":", 1)[1])
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
@@ -574,6 +610,11 @@ class DesktopMainTests(unittest.TestCase):
             main(webview_module=fake, settings=self.settings)
 
         expected = (home / ".astra").resolve()
+        self.assertEqual(fake.window_kwargs["title"], "Astra")
+        self.assertEqual(fake.page_status, 200)
+        self.assertIn("<title>Astra · 本地工作台</title>", fake.page_text)
+        self.assertIn("Astra", fake.page_text)
+        self.assertNotIn("MyAgent", fake.page_text)
         self.assertEqual(fake.initial_state["needs_selection"], False)
         self.assertEqual(fake.initial_state["workspace"], str(workspace.resolve()))
         self.assertEqual(fake.start_kwargs["storage_path"], str(expected / "webview"))

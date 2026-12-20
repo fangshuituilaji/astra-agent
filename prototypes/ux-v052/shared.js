@@ -131,7 +131,7 @@
   <div class="app" id="app">
     <aside class="sidebar" id="sidebar">
       <div class="sb-top">
-        <div class="brand">${ic("spark")}<span>MyAgent</span></div>
+        <div class="brand">${ic("spark")}<span>Astra</span></div>
         <button class="icon-btn" id="collapseBtn" title="收起侧栏">${ic("sidebar")}</button>
       </div>
       <button class="new-chat" id="newChat">${ic("edit")}<span>发起新对话</span></button>
@@ -191,7 +191,7 @@
 
       <div class="composer-wrap">
         <div class="composer" id="composer">
-          <textarea id="input" rows="1" placeholder="问问 MyAgent，或粘贴 / 拖入截图"></textarea>
+          <textarea id="input" rows="1" placeholder="问问 Astra，或粘贴 / 拖入截图"></textarea>
           <div class="composer-bar">
             <div class="cb-left">
               <button class="icon-btn attach" title="上传图片">${ic("plus")}</button>
@@ -546,7 +546,7 @@
     const was = nearBottom();
     const el = document.createElement("div");
     el.className = `msg-agent enter${streaming ? " streaming" : ""}`;
-    el.innerHTML = `<div class="avatar">${ic("spark")}</div><div class="content"><div class="meta"><strong>MyAgent</strong><time>${new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })}</time></div><div class="md"></div></div>`;
+    el.innerHTML = `<div class="avatar">${ic("spark")}</div><div class="content"><div class="meta"><strong>Astra</strong><time>${new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })}</time></div><div class="md"></div></div>`;
     stream.appendChild(el);
     stick(was);
     return el;

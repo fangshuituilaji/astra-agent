@@ -895,7 +895,7 @@ class DocumentNode extends Node {
   constructor() {
     super(9, null);
     this.ownerDocument = this;
-    this.title = "MyAgent";
+    this.title = "Astra";
     this.hidden = false;
     this.body = null;
     this.documentElement = null;
@@ -1338,6 +1338,33 @@ const sandbox = {
     sandbox.__windowScrollToCalls.push({ arg1, arg2 });
   },
   __windowScrollToCalls: [],
+  __desktopNotificationCalls: [],
+  __browserNotifications: [],
+  pywebview: payload.desktopNotifications
+    ? {
+        api: {
+          get_workspace_state() {
+            return {
+              workspace: payload.initialState.workspace || "C:/demo/workspace",
+              needs_selection: false,
+              desktop: true,
+            };
+          },
+          notify_task_finished(...args) {
+            sandbox.__desktopNotificationCalls.push(args);
+          },
+        },
+      }
+    : null,
+  Notification: class NotificationStub {
+    static permission = "granted";
+    constructor(title, options) {
+      this.title = title;
+      this.options = options;
+      sandbox.__browserNotifications.push({ title, options });
+    }
+    close() {}
+  },
   addEventListener: windowTarget.addEventListener.bind(windowTarget),
   removeEventListener: windowTarget.removeEventListener.bind(windowTarget),
   dispatchEvent: windowTarget.dispatchEvent.bind(windowTarget),
@@ -1455,6 +1482,8 @@ const helpers = {
   flushMicrotasks,
   flushRaf,
   emitSse,
+  eventSources,
+  EventSourceStub,
   triggerResize,
   clickElement,
   scrollMessagesTo,
@@ -1506,6 +1535,7 @@ def run_app_js_scenario(
     scenario_code: str,
     initial_state: dict | None = None,
     mock_routes: dict | None = None,
+    desktop_notifications: bool = False,
 ) -> None:
     """在 Node.js (vm) 轻量 DOM 沙箱中执行真实 static/app.js 并校验场景断言。"""
     dom_tree = _parse_html_tree(INDEX_HTML.read_text(encoding="utf-8"))
@@ -1515,6 +1545,7 @@ def run_app_js_scenario(
         "appJsPath": str(APP_JS),
         "initialState": initial_state,
         "mockRoutes": mock_routes,
+        "desktopNotifications": desktop_notifications,
         "scenarioCode": scenario_code,
     }
     with tempfile.TemporaryDirectory() as tmp_dir:
@@ -1535,6 +1566,26 @@ def run_app_js_scenario(
 
 
 class ScrollBottomStaticIntegrationTests(unittest.TestCase):
+    def test_page_title_home_brand_and_composer_use_astra(self):
+        tree = _parse_html_tree(INDEX_HTML.read_text(encoding="utf-8"))
+        title_node = next(
+            (node for node in _walk_elements(tree) if node["tag"] == "title"),
+            None,
+        )
+        self.assertIsNotNone(title_node)
+        self.assertEqual(title_node["children"], [{"text": "Astra · 本地工作台"}])
+        brand = _find_first_by_class(tree, "brand")
+        self.assertIsNotNone(brand)
+        brand_text = json.dumps(brand, ensure_ascii=False)
+        self.assertIn("Astra", brand_text)
+        self.assertNotIn("MyAgent", brand_text)
+        composer = _find_by_id(tree, "input")
+        self.assertIsNotNone(composer)
+        self.assertEqual(
+            composer["attrs"].get("placeholder"),
+            "问问 Astra，或粘贴 / 拖入截图",
+        )
+
     def test_model_picker_has_independent_compaction_and_title_sections(self):
         tree = _parse_html_tree(INDEX_HTML.read_text(encoding="utf-8"))
         menu = _find_by_id(tree, "modelPickerMenu")
@@ -1657,6 +1708,118 @@ class ScrollBottomStaticIntegrationTests(unittest.TestCase):
 
 @unittest.skipUnless(NODE_BIN, "未检测到 node，跳过前端状态机测试")
 class ScrollBottomStateMachineTests(unittest.TestCase):
+    def test_desktop_task_notification_uses_astra_title(self):
+        run_app_js_scenario(
+            """
+            h.doc.hidden = true;
+            h.doc.hasFocus = () => false;
+            const runningEventHandler = h.eventSources[h.eventSources.length - 1].onmessage;
+            h.emitSse({
+              task_id: "task_astra_desktop_notice",
+              type: "task.completed",
+              data: { status: "completed" },
+              timestamp: "2026-01-01T00:00:02Z",
+            });
+            h.assert.deepStrictEqual(
+              h.sandbox.__desktopNotificationCalls.map((call) => call[0]),
+              ["Astra"],
+              "桌面原生通知标题必须为 Astra",
+            );
+            const nextRunningSource = new h.EventSourceStub();
+            nextRunningSource.onmessage = runningEventHandler;
+            nextRunningSource.onmessage({
+              data: JSON.stringify({
+                task_id: "task_astra_desktop_notice",
+                type: "task.state",
+                data: { status: "completed" },
+                timestamp: "2026-01-01T00:00:03Z",
+              }),
+            });
+            h.assert.strictEqual(h.doc.title, "Astra", "桌面模式不得显示旧品牌标题");
+            """,
+            initial_state={
+                "task": {
+                    "task_id": "task_astra_desktop_notice",
+                    "status": "running",
+                    "prompt": "检查桌面通知品牌",
+                    "created_at": "2026-01-01T00:00:00Z",
+                },
+                "session": {
+                    "id": "sess_astra_desktop_notice",
+                    "title": "桌面通知品牌",
+                    "has_content": True,
+                    "workspace": "C:/demo/workspace",
+                    "transcript": [],
+                },
+            },
+            desktop_notifications=True,
+        )
+
+    def test_browser_notification_unread_title_and_focus_reset_use_astra(self):
+        run_app_js_scenario(
+            """
+            h.doc.hidden = true;
+            h.doc.hasFocus = () => false;
+            const runningEventHandler = h.eventSources[h.eventSources.length - 1].onmessage;
+            h.emitSse({
+              task_id: "task_astra_browser_notice",
+              type: "task.failed",
+              data: { status: "failed", message: "测试失败" },
+              timestamp: "2026-01-01T00:00:02Z",
+            });
+            h.assert.strictEqual(h.sandbox.__browserNotifications.length, 1);
+            h.assert.strictEqual(
+              h.sandbox.__browserNotifications[0].title,
+              "Astra · 任务执行失败",
+              "浏览器通知标题必须为 Astra",
+            );
+            h.assert.ok(h.doc.title.startsWith("[失败]"), "未读标题必须保留失败状态");
+            h.assert.ok(h.doc.title.endsWith(" - Astra"), "未读标题必须使用 Astra 品牌");
+            h.assert.ok(!h.doc.title.includes("MyAgent"), "未读标题不得残留旧品牌");
+            h.doc.hidden = false;
+            h.doc.dispatchEvent(new h.DomEvent("visibilitychange"));
+            h.assert.strictEqual(h.doc.title, "Astra", "页面重新可见后必须恢复 Astra 标题");
+            h.doc.hidden = true;
+            h.doc.hasFocus = () => false;
+            h.doc.getElementById("workspace").value = "C:/demo/workspace";
+            h.setRoute("POST /api/tasks", {
+              task_id: "task_astra_browser_notice_again",
+              status: "running",
+              session: { id: "sess_astra_browser_notice", title: "浏览器通知品牌" },
+            });
+            h.doc.getElementById("input").value = "继续检查通知";
+            const sendButton = h.doc.getElementById("send");
+            sendButton.disabled = false;
+            h.clickElement(sendButton);
+            await h.flushMicrotasks();
+            h.emitSse({
+              task_id: "task_astra_browser_notice_again",
+              type: "task.completed",
+              data: { status: "completed" },
+              timestamp: "2026-01-01T00:00:03Z",
+            });
+            h.assert.ok(h.doc.title.endsWith(" - Astra"), "第二次未读标题仍须使用 Astra");
+            h.doc.hidden = false;
+            h.sandbox.dispatchEvent(new h.DomEvent("focus"));
+            h.assert.strictEqual(h.doc.title, "Astra", "重新聚焦后必须恢复 Astra 标题");
+            """,
+            initial_state={
+                "task": {
+                    "task_id": "task_astra_browser_notice",
+                    "status": "running",
+                    "prompt": "检查浏览器通知品牌",
+                    "created_at": "2026-01-01T00:00:00Z",
+                },
+                "session": {
+                    "id": "sess_astra_browser_notice",
+                    "title": "浏览器通知品牌",
+                    "has_content": True,
+                    "workspace": "C:/demo/workspace",
+                    "transcript": [],
+                },
+            },
+        )
+
     def test_thinking_card_is_collapsed_and_expands_complete_original(self):
         running_state = {
             "task": {

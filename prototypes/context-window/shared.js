@@ -1,4 +1,4 @@
-/* MyAgent 会话栏实时上下文窗口使用程度三版 Demo 公共交互引擎 */
+/* Astra 会话栏实时上下文窗口使用程度三版 Demo 公共交互引擎 */
 (() => {
   "use strict";
 
@@ -234,7 +234,7 @@
     <div class="app" id="appRoot">
       <aside class="sidebar" id="sidebar">
         <div class="sidebar-top">
-          <div class="brand">${ic("spark")}<span>MyAgent</span></div>
+          <div class="brand">${ic("spark")}<span>Astra</span></div>
           <button class="circle-icon-btn" id="collapseSidebar" type="button" title="收起侧栏" aria-label="收起侧栏">${ic("sidebar")}</button>
         </div>
         <div>

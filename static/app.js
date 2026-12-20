@@ -232,7 +232,7 @@
   const streamingMessages = new Map();
   const renderedSteerIds = new Set();
   const loadedImageUrls = new Set();
-  const DEFAULT_INPUT_PLACEHOLDER = "问问 MyAgent，或粘贴 / 拖入截图";
+  const DEFAULT_INPUT_PLACEHOLDER = "问问 Astra，或粘贴 / 拖入截图";
   const RUNNING_INPUT_PLACEHOLDER = "运行中：输入新消息将中断当前请求并继续执行";
   let turnHasOutput = false;
   let lastModelState = null;
@@ -449,8 +449,8 @@
 
   function clearUnreadTitleAlert() {
     unreadFinishedCount = 0;
-    if (document.title !== "MyAgent") {
-      document.title = "MyAgent";
+    if (document.title !== "Astra") {
+      document.title = "Astra";
     }
   }
 
@@ -509,7 +509,7 @@
     const api = desktopApi();
     if (api && typeof api.notify_task_finished === "function") {
       try {
-        Promise.resolve(api.notify_task_finished("MyAgent", toastMessage, status)).catch(() => {});
+        Promise.resolve(api.notify_task_finished("Astra", toastMessage, status)).catch(() => {});
       } catch (_err) {
         // 忽略桌面通知 bridge 异常
       }
@@ -519,12 +519,12 @@
     unreadFinishedCount += 1;
     const prefix = status === "failed" ? "[失败]" : "[完成]";
     document.title = unreadFinishedCount > 1
-      ? `${prefix}(${unreadFinishedCount}) ${safeTitle} - MyAgent`
-      : `${prefix} ${safeTitle} - MyAgent`;
+      ? `${prefix}(${unreadFinishedCount}) ${safeTitle} - Astra`
+      : `${prefix} ${safeTitle} - Astra`;
 
     if (typeof window.Notification === "function" && window.Notification.permission === "granted") {
       try {
-        const notice = new window.Notification(`MyAgent · ${statusText}`, {
+        const notice = new window.Notification(`Astra · ${statusText}`, {
           body: `会话「${safeTitle}」${statusText}`,
           tag: `myagent-task-${finishedTaskId}`,
         });
@@ -918,7 +918,7 @@
     const el = document.createElement("div");
     el.className = "message agent";
     el.innerHTML = `<div class="avatar agent">${icon("spark")}</div>
-      <div class="content"><div class="meta"><strong>MyAgent</strong></div>
+      <div class="content"><div class="meta"><strong>Astra</strong></div>
       <div class="typing"><i></i><i></i><i></i></div></div>`;
     messagesEl.appendChild(el);
     typingEl = el;
@@ -2453,7 +2453,7 @@
       const body = document.createElement("div");
       renderAssistantMarkdown(body, text, imageSnapshots);
       content.appendChild(body);
-    }, "MyAgent", timestamp);
+    }, "Astra", timestamp);
     if (messageId && wrapper) wrapper.dataset.messageId = messageId;
   }
 
@@ -2476,7 +2476,7 @@
       body.className = "text markdown";
       content.appendChild(body);
       bodyEl = body;
-    }, "MyAgent", timestamp);
+    }, "Astra", timestamp);
     wrapper.classList.add("streaming");
     wrapper.dataset.messageId = messageId;
     const entry = {
