@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import copy
 import json
+import os
+import signal
 import struct
 import sys
 import tempfile
@@ -14,6 +17,7 @@ import unittest
 import zlib
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 from fastapi.testclient import TestClient
 
@@ -190,6 +194,189 @@ class BackgroundJobToolsTests(unittest.IsolatedAsyncioTestCase):
         stopped = await self.registry.execute("stop_command", {"job_id": job_id}, ctx)
         self.assertTrue(stopped.ok)
         self.assertEqual(stopped.data["status"], "stopped")
+
+
+@unittest.skipUnless(os.name == "posix", "仅在 POSIX 验证独立后台进程组")
+class PosixBackgroundJobProcessTreeTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.workspace = self.root / "ws"
+        self.workspace.mkdir()
+        self.job_manager = BackgroundJobManager(self.root / "jobs")
+        self.registry = build_default_registry()
+        self.ctx = ToolContext(workspace=str(self.workspace), job_manager=self.job_manager)
+        self._tree_pids: set[int] = set()
+
+    async def asyncTearDown(self):
+        await self._cleanup_processes()
+        self._tmp.cleanup()
+
+    async def _cleanup_processes(self):
+        for job in self.job_manager._jobs.values():
+            monitor = job._monitor_task
+            if monitor is not None and not monitor.done():
+                monitor.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await asyncio.wait_for(monitor, timeout=2)
+        for pid in sorted(self._tree_pids, reverse=True):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        for job in self.job_manager._jobs.values():
+            process = job._process
+            if process is None:
+                continue
+            with contextlib.suppress(ProcessLookupError):
+                if os.getpgid(process.pid) == process.pid:
+                    os.killpg(process.pid, signal.SIGKILL)
+            if process.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    process.kill()
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(process.wait(), timeout=2)
+
+    def _assert_pid_gone(self, pid: int, timeout: float = 5.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.05)
+        self.fail(f"进程树成员仍存活：PID {pid}")
+
+    async def _start_tree(self, name: str):
+        parent_file = self.root / f"{name}-parent.pid"
+        child_file = self.root / f"{name}-child.pid"
+        parent_code = (
+            "import os,pathlib,subprocess,sys,time;"
+            "pathlib.Path(sys.argv[1]).write_text(str(os.getpid()));"
+            "child = subprocess.Popen([sys.executable, '-u', '-c', "
+            "'import os,pathlib,sys,time;pathlib.Path(sys.argv[1]).write_text(str(os.getpid()));"
+            "print(\"GRANDCHILD_READY\", flush=True);time.sleep(60)', sys.argv[2]],"
+            "stdout=sys.stdout, stderr=sys.stdout);"
+            "print('CHILD_READY', flush=True);time.sleep(60)"
+        )
+        command = (
+            f'exec "{sys.executable}" -u -c "{parent_code}" '
+            f'"{parent_file}" "{child_file}"'
+        )
+        started = await self.registry.execute(
+            "run_command",
+            {"command": command, "background": True, "initial_wait_seconds": 0.2},
+            self.ctx,
+        )
+        self.assertTrue(started.ok, started.error)
+        job = self.job_manager.get(started.data["job_id"])
+        self.assertIsNotNone(job)
+        assert job is not None
+        self._tree_pids.add(job.pid)
+        deadline = time.monotonic() + 5
+        pids = []
+        while time.monotonic() < deadline:
+            if parent_file.exists() and child_file.exists():
+                try:
+                    pids = [int(parent_file.read_text()), int(child_file.read_text())]
+                    if len(set(pids)) == 2:
+                        break
+                except ValueError:
+                    pass
+            await asyncio.sleep(0.05)
+        self.assertEqual(len(set(pids)), 2, "子进程与孙进程未按时启动")
+        self._tree_pids.update(pids)
+        for pid in [job.pid, *pids]:
+            os.kill(pid, 0)
+        log = self.job_manager.read_log(job.job_id)["output"]
+        self.assertIn("CHILD_READY", log)
+        self.assertIn("GRANDCHILD_READY", log)
+        return job, pids
+
+    async def test_stop_command_terminates_entire_posix_process_tree_and_closes_monitor(self):
+        job, descendants = await self._start_tree("stop")
+        self.assertEqual(os.getpgid(job.pid), job.pid, "后台 job 必须创建独立进程组")
+        self.assertNotEqual(os.getpgrp(), job.pid, "后台 job 不得共享测试进程组")
+
+        stopped = await self.registry.execute(
+            "stop_command", {"job_id": job.job_id}, self.ctx
+        )
+        self.assertTrue(stopped.ok, stopped.error)
+        self.assertEqual(stopped.data["status"], "stopped")
+        self.assertIsNotNone(job.finished_at)
+        self.assertTrue(job._monitor_task.done(), "停止后监视协程必须有界结束")
+        self.assertTrue(job._done_event.is_set())
+        self.assertIn("GRANDCHILD_READY", stopped.data["output"])
+        for pid in [job.pid, *descendants]:
+            self._assert_pid_gone(pid)
+
+        full_log = self.job_manager.read_log(job.job_id)["output"]
+        incremental = self.job_manager.read_log(
+            job.job_id, offset=len(full_log.encode("utf-8"))
+        )
+        self.assertEqual(incremental["output"], "")
+        self.assertEqual(incremental["next_offset"], job.log_bytes)
+
+    async def test_stop_all_terminates_every_posix_job_tree_and_closes_monitors(self):
+        first_job, first_descendants = await self._start_tree("stop-all-first")
+        second_job, second_descendants = await self._start_tree("stop-all-second")
+        self.assertEqual(os.getpgid(first_job.pid), first_job.pid)
+        self.assertEqual(os.getpgid(second_job.pid), second_job.pid)
+        self.assertNotEqual(first_job.pid, second_job.pid)
+        self.assertNotEqual(os.getpgrp(), first_job.pid)
+
+        await asyncio.wait_for(self.job_manager.stop_all(), timeout=12)
+        for job in (first_job, second_job):
+            self.assertEqual(job.status, "stopped")
+            self.assertIsNotNone(job.finished_at)
+            self.assertTrue(job._monitor_task.done(), "stop_all 后监视协程必须有界结束")
+            self.assertTrue(job._done_event.is_set())
+            self.assertIn("GRANDCHILD_READY", self.job_manager.read_log(job.job_id)["output"])
+            for pid in [job.pid]:
+                self._assert_pid_gone(pid)
+        for pid in [*first_descendants, *second_descendants]:
+            self._assert_pid_gone(pid)
+
+
+@unittest.skipUnless(os.name == "nt", "仅在 Windows 验证后台命令保留无黑框与树终止")
+class WindowsBackgroundJobProcessTreeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_background_start_and_stop_preserve_windows_no_window_and_taskkill(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = BackgroundJobManager(Path(tmp) / "jobs")
+            shell_kwargs = []
+            exec_kwargs = []
+            real_shell = asyncio.create_subprocess_shell
+            real_exec = asyncio.create_subprocess_exec
+
+            async def spy_shell(*args, **kwargs):
+                shell_kwargs.append(dict(kwargs))
+                return await real_shell(*args, **kwargs)
+
+            async def spy_exec(*args, **kwargs):
+                exec_kwargs.append((args, dict(kwargs)))
+                return await real_exec(*args, **kwargs)
+
+            try:
+                with (
+                    mock.patch("app.background_jobs.asyncio.create_subprocess_shell", side_effect=spy_shell),
+                    mock.patch("app.tools.commands.asyncio.create_subprocess_exec", side_effect=spy_exec),
+                ):
+                    job = await manager.start(
+                        f'"{sys.executable}" -c "import time; time.sleep(60)"',
+                        tmp,
+                        initial_wait=0.1,
+                    )
+                    await asyncio.wait_for(manager.stop(job.job_id), timeout=10)
+            finally:
+                await manager.stop_all()
+
+            self.assertEqual(shell_kwargs[0].get("creationflags"), subprocess.CREATE_NO_WINDOW)
+            self.assertNotIn("start_new_session", shell_kwargs[0])
+            taskkill_calls = [item for item in exec_kwargs if item[0][0] == "taskkill"]
+            self.assertEqual(len(taskkill_calls), 1)
+            self.assertIn("/F", taskkill_calls[0][0])
+            self.assertIn("/T", taskkill_calls[0][0])
+            self.assertEqual(taskkill_calls[0][1].get("creationflags"), subprocess.CREATE_NO_WINDOW)
 
 
 class MultimodalAndJobsApiTests(unittest.TestCase):
