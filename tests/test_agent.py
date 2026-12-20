@@ -6,6 +6,7 @@ import asyncio
 import copy
 import json
 import os
+import time
 import tempfile
 import unittest
 from pathlib import Path
@@ -40,6 +41,24 @@ class ScriptedModel:
     async def summarize(self, text, max_chars):
         self.summary_calls.append(text)
         return "思考摘要。"
+
+
+class TitleScriptedModel(ScriptedModel):
+    def __init__(self, replies, title_result="独立标题模型生成的标题", title_delay=0.0):
+        super().__init__(replies)
+        self.title_result = title_result
+        self.title_delay = title_delay
+        self.title_calls: list[str] = []
+        self.title_started = asyncio.Event()
+
+    async def generate_title(self, first_prompt: str) -> str:
+        self.title_calls.append(first_prompt)
+        self.title_started.set()
+        if self.title_delay:
+            await asyncio.sleep(self.title_delay)
+        if isinstance(self.title_result, Exception):
+            raise self.title_result
+        return self.title_result
 
 
 class BlockingModel:
@@ -116,6 +135,62 @@ class AgentTestCase(unittest.IsolatedAsyncioTestCase):
         runner.model = model
         await runner.run()
         return task, model
+
+    async def test_slow_title_does_not_block_main_reply(self):
+        task = self.manager.create_task("甲" * 1000 + "尾部", self.workspace)
+        model = TitleScriptedModel(
+            [ModelReply(content="主任务先完成。")],
+            title_result="独立标题检查",
+            title_delay=4.0,
+        )
+        runner = AgentRunner(
+            task=task,
+            session=self.manager.session,
+            model=model,
+            registry=self.registry,
+            on_auto_title=self.manager.apply_auto_title,
+        )
+
+        started_at = time.monotonic()
+        running = asyncio.create_task(runner.run())
+        await asyncio.wait_for(model.title_started.wait(), timeout=0.5)
+        await asyncio.wait_for(running, timeout=3)
+        self.assertLess(time.monotonic() - started_at, 3.5)
+        self.assertFalse(runner._title_task.done())
+
+        self.assertEqual(task.state, TaskState.COMPLETED)
+        self.assertIn("主任务先完成。", self.manager.session.messages[-1]["content"])
+        self.assertEqual(model.title_calls, ["甲" * 1000 + "尾部"])
+        self.assertEqual(self.manager.session.title_source, "pending")
+        self.assertFalse(self.manager.session.messages[-1]["content"].startswith("标题："))
+        self.assertEqual(
+            "session.title_updated" in [event.type for event in task.events],
+            False,
+        )
+        await asyncio.wait_for(runner._title_task, timeout=2)
+        self.assertEqual(self.manager.session.title, "独立标题检查")
+        self.assertEqual(self.manager.session.title_source, "auto")
+
+    async def test_title_failure_keeps_main_task_and_fallback_title(self):
+        task = self.manager.create_task("检查标题失败降级", self.workspace)
+        model = TitleScriptedModel(
+            [ModelReply(content="主任务正常完成。")],
+            title_result=ModelError("标题端点不可用"),
+        )
+        runner = AgentRunner(
+            task=task,
+            session=self.manager.session,
+            model=model,
+            registry=self.registry,
+            on_auto_title=self.manager.apply_auto_title,
+        )
+
+        await asyncio.wait_for(runner.run(), timeout=1)
+
+        self.assertEqual(task.state, TaskState.COMPLETED)
+        self.assertEqual(model.title_calls, ["检查标题失败降级"])
+        self.assertEqual(self.manager.session.title_source, "fallback")
+        self.assertIn("检查标题失败降级", self.manager.session.title)
 
     async def test_simple_text_reply_completes_task(self):
         task, model = await self.run_with([ModelReply(content="你好，我是 MyAgent。")])

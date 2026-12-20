@@ -80,6 +80,9 @@ class _RecordedGatewayServer:
         self.reject_prompt_cache_key: bool = False
         self.reject_stream_options: bool = False
         self.reject_user: bool = False
+        self.fail_title: bool = False
+        self.title_delay: float = 0.0
+        self.title_started = threading.Event()
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
@@ -141,6 +144,12 @@ class _RecordedGatewayServer:
                     )
                     return
                 if "会话标题生成器" in system_text:
+                    owner.title_started.set()
+                    if owner.title_delay > 0:
+                        time.sleep(owner.title_delay)
+                    if owner.fail_title:
+                        self._send_error_json(503, "title endpoint unavailable")
+                        return
                     self._send_json(
                         {
                             "id": "title-1",
@@ -548,6 +557,223 @@ class MagpieRoutingAndStreamingApiTests(unittest.TestCase):
                 json={"main_source": "magpie", "main_model": "unknown/model"},
             )
             self.assertEqual(bad_resp.status_code, 422)
+
+    def test_auto_title_requests_use_title_endpoint_not_compaction_endpoint(self):
+        title_gateway = _RecordedGatewayServer()
+        self.addCleanup(title_gateway.stop)
+        title_addr, _ = title_gateway.start()
+        settings = load_settings(
+            {
+                "MAGPIE_ENABLED": "true",
+                "MAGPIE_GATEWAY_FILE": str(self.gateway_file),
+                "DEEPSEEK_API_KEY": "direct-title-key",
+                "DEEPSEEK_BASE_URL": f"http://{title_addr}/v1",
+                "DEEPSEEK_MODEL": "deepseek-chat",
+            }
+        )
+        app = create_app(
+            settings=settings,
+            sessions_dir=self.sessions_dir,
+            config_file=self.config_file,
+        )
+        long_prompt = "甲" * 1000 + "不应进入标题请求的尾部"
+        with TestClient(app) as client:
+            selection = client.patch(
+                "/api/models/selection",
+                json={
+                    "main_source": "magpie",
+                    "main_model": "kimi/k3.1-pro",
+                    "compaction_mode": "custom",
+                    "compaction_source": "magpie",
+                    "compaction_model": "auto/step-5",
+                    "title_mode": "custom",
+                    "title_source": "direct",
+                    "title_model": "deepseek-chat",
+                },
+            )
+            self.assertEqual(selection.status_code, 200)
+            self.assertEqual(selection.json()["compaction_model"], "auto/step-5")
+            self.assertEqual(selection.json()["title_model"], "deepseek-chat")
+
+            created = client.post(
+                "/api/tasks",
+                json={"prompt": long_prompt, "workspace": str(self.workspace)},
+            )
+            self.assertEqual(created.status_code, 202)
+            task_id = created.json()["task_id"]
+            session_id = created.json()["session"]["id"]
+            events: list[dict[str, Any]] = []
+            with client.stream("GET", f"/api/tasks/{task_id}/events") as stream:
+                for line in stream.iter_lines():
+                    if not line.startswith("data: "):
+                        continue
+                    event = json.loads(line[len("data: "):])
+                    events.append(event)
+                    if event["type"] in ("task.completed", "task.failed", "task.stopped"):
+                        break
+
+            self.assertEqual(events[-1]["type"], "task.completed")
+            self.assertIn("session.title_updated", [event["type"] for event in events])
+            title_requests = [
+                request
+                for request in title_gateway.requests
+                if any(
+                    "会话标题生成器" in str(message.get("content", ""))
+                    for message in request.get("messages", [])
+                )
+            ]
+            self.assertEqual(len(title_requests), 1)
+            title_request = title_requests[0]
+            self.assertEqual(title_request["model"], "deepseek-chat")
+            self.assertEqual(title_request["messages"][-1]["content"], "甲" * 1000)
+            self.assertEqual(title_request["max_tokens"], 48)
+            self.assertEqual(title_request.get("thinking"), {"type": "disabled"})
+            self.assertNotIn("reasoning_effort", title_request)
+            self.assertNotIn("tools", title_request)
+            self.assertNotIn("prompt_cache_key", title_request)
+            self.assertNotIn("user", title_request)
+
+            magpie_titles = [
+                request
+                for request in self.gateway.requests
+                if any(
+                    "会话标题生成器" in str(message.get("content", ""))
+                    for message in request.get("messages", [])
+                )
+            ]
+            self.assertEqual(magpie_titles, [])
+            compaction_requests = [
+                request
+                for request in self.gateway.requests
+                if any(
+                    "思考摘要器" in str(message.get("content", ""))
+                    for message in request.get("messages", [])
+                )
+            ]
+            self.assertEqual(compaction_requests, [])
+            main_request = next(
+                request for request in self.gateway.requests if request.get("stream")
+            )
+            self.assertEqual(main_request["model"], "kimi/k3.1-pro")
+            self.assertIn("prompt_cache_key", main_request)
+            stored = SessionStore(self.sessions_dir).load_record(session_id)
+            assert stored is not None
+            self.assertEqual(stored["title"], "多模型流式验证")
+            self.assertEqual(stored["title_source"], "auto")
+
+            follow = client.patch(
+                "/api/models/selection", json={"title_mode": "follow"}
+            )
+            self.assertEqual(follow.status_code, 200)
+            self.assertEqual(follow.json()["title_model"], "kimi/k3.1-pro")
+            self.assertEqual(follow.json()["compaction_model"], "auto/step-5")
+            created_follow = client.post(
+                "/api/tasks",
+                json={
+                    "prompt": "跟随主模型的新会话",
+                    "workspace": str(self.workspace),
+                    "new_session": True,
+                },
+            )
+            self.assertEqual(created_follow.status_code, 202)
+            follow_task_id = created_follow.json()["task_id"]
+            with client.stream("GET", f"/api/tasks/{follow_task_id}/events") as stream:
+                for line in stream.iter_lines():
+                    if not line.startswith("data: "):
+                        continue
+                    event = json.loads(line[len("data: "):])
+                    if event["type"] in ("task.completed", "task.failed", "task.stopped"):
+                        self.assertEqual(event["type"], "task.completed")
+                        break
+            follow_titles = [
+                request
+                for request in self.gateway.requests
+                if any(
+                    "会话标题生成器" in str(message.get("content", ""))
+                    for message in request.get("messages", [])
+                )
+            ]
+            self.assertEqual(len(follow_titles), 1)
+            self.assertEqual(follow_titles[0]["model"], "kimi/k3.1-pro")
+            self.assertNotIn("tools", follow_titles[0])
+            self.assertNotIn("prompt_cache_key", follow_titles[0])
+
+    def test_title_endpoint_failure_falls_back_without_blocking_main_task(self):
+        title_gateway = _RecordedGatewayServer()
+        self.addCleanup(title_gateway.stop)
+        title_addr, _ = title_gateway.start()
+        title_gateway.fail_title = True
+        settings = load_settings(
+            {
+                "MAGPIE_ENABLED": "true",
+                "MAGPIE_GATEWAY_FILE": str(self.gateway_file),
+                "DEEPSEEK_API_KEY": "direct-title-key",
+                "DEEPSEEK_BASE_URL": f"http://{title_addr}/v1",
+                "DEEPSEEK_MODEL": "deepseek-chat",
+            }
+        )
+        app = create_app(
+            settings=settings,
+            sessions_dir=self.sessions_dir,
+            config_file=self.config_file,
+        )
+        with TestClient(app) as client:
+            selection = client.patch(
+                "/api/models/selection",
+                json={
+                    "main_source": "magpie",
+                    "main_model": "kimi/k3.1-pro",
+                    "compaction_mode": "custom",
+                    "compaction_source": "magpie",
+                    "compaction_model": "auto/step-5",
+                    "title_mode": "custom",
+                    "title_source": "direct",
+                    "title_model": "deepseek-chat",
+                },
+            )
+            self.assertEqual(selection.status_code, 200)
+            created = client.post(
+                "/api/tasks",
+                json={"prompt": "标题失败仍应完成主任务", "workspace": str(self.workspace)},
+            )
+            self.assertEqual(created.status_code, 202)
+            task_id = created.json()["task_id"]
+            session_id = created.json()["session"]["id"]
+            with client.stream("GET", f"/api/tasks/{task_id}/events") as stream:
+                for line in stream.iter_lines():
+                    if not line.startswith("data: "):
+                        continue
+                    event = json.loads(line[len("data: "):])
+                    if event["type"] in ("task.completed", "task.failed", "task.stopped"):
+                        self.assertEqual(event["type"], "task.completed")
+                        break
+
+            self.assertTrue(title_gateway.title_started.wait(timeout=2))
+            title_requests = [
+                request
+                for request in title_gateway.requests
+                if any(
+                    "会话标题生成器" in str(message.get("content", ""))
+                    for message in request.get("messages", [])
+                )
+            ]
+            self.assertTrue(title_requests)
+            self.assertTrue(all(request["model"] == "deepseek-chat" for request in title_requests))
+            self.assertEqual(
+                [
+                    request
+                    for request in self.gateway.requests
+                    if any(
+                        "会话标题生成器" in str(message.get("content", ""))
+                        for message in request.get("messages", [])
+                    )
+                ],
+                [],
+            )
+            stored = SessionStore(self.sessions_dir).load_record(session_id)
+            assert stored is not None
+            self.assertEqual(stored["title_source"], "fallback")
+            self.assertIn("标题失败仍应完成主任务", stored["title"])
 
     def test_models_payload_and_patch_keep_compaction_and_title_independent(self):
         app = create_app(
