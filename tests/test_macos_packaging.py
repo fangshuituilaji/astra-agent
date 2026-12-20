@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -10,7 +13,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from tools import build_desktop, build_installer
+from PIL import Image
+
+from tools import build_desktop, build_installer, make_icon
 
 
 class NativePackagingContractTests(unittest.TestCase):
@@ -25,6 +30,59 @@ class NativePackagingContractTests(unittest.TestCase):
 
     def tearDown(self):
         self._temp.cleanup()
+
+    @unittest.skipUnless(sys.platform == "darwin", "仅在 macOS 上验证真实 ICNS")
+    def test_macos_icon_is_standard_icns_and_round_trips_with_iconutil(self):
+        iconutil = shutil.which("iconutil")
+        if not iconutil:
+            self.skipTest("macOS 未提供 iconutil")
+        icon_path = self.root / "assets" / "icon.icns"
+        expected_iconset_files = {
+            "icon_16x16.png": 16,
+            "icon_16x16@2x.png": 32,
+            "icon_32x32.png": 32,
+            "icon_32x32@2x.png": 64,
+            "icon_128x128.png": 128,
+            "icon_128x128@2x.png": 256,
+            "icon_256x256.png": 256,
+            "icon_256x256@2x.png": 512,
+            "icon_512x512.png": 512,
+            "icon_512x512@2x.png": 1024,
+        }
+        extracted_iconset = self.root / "extracted" / "icon.iconset"
+
+        with mock.patch.object(make_icon, "MACOS_ICON_PATH", icon_path):
+            generated_path = make_icon.build_macos_icon()
+
+        self.assertEqual(generated_path, icon_path)
+        self.assertTrue(icon_path.is_file())
+        self.assertGreater(icon_path.stat().st_size, 8)
+        conversion = subprocess.run(
+            [
+                iconutil,
+                "--convert",
+                "iconset",
+                "--output",
+                str(extracted_iconset),
+                str(icon_path),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(
+            conversion.returncode,
+            0,
+            f"iconutil 无法反解标准 ICNS：{conversion.stderr or conversion.stdout}",
+        )
+        self.assertTrue(extracted_iconset.is_dir())
+        actual_names = {path.name for path in extracted_iconset.glob("*.png")}
+        self.assertEqual(actual_names, set(expected_iconset_files))
+        for filename, pixel_size in expected_iconset_files.items():
+            with self.subTest(filename=filename):
+                with Image.open(extracted_iconset / filename) as image:
+                    self.assertEqual(image.format, "PNG")
+                    self.assertEqual(image.size, (pixel_size, pixel_size))
 
     def test_macos_desktop_build_returns_app_bundle_and_uses_macos_spec(self):
         app_bundle = self.dist / "MyAgent.app"

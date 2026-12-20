@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import math
-import struct
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 
 from PIL import Image, ImageDraw
@@ -41,21 +43,30 @@ def build_icon() -> Path:
 
 
 def build_macos_icon() -> Path:
+    iconutil = shutil.which("iconutil")
+    if not iconutil:
+        raise RuntimeError("生成 macOS ICNS 需要系统提供的 iconutil")
     image = _render_icon()
     MACOS_ICON_PATH.parent.mkdir(parents=True, exist_ok=True)
-    entries: list[tuple[bytes, bytes]] = []
-    for size in (16, 32, 128, 256, 512):
-        for scale in (1, 2):
-            pixel_size = size * scale
-            if pixel_size > 1024:
-                continue
-            chunk = image.resize((pixel_size, pixel_size), Image.Resampling.LANCZOS)
-            png = _png_bytes(chunk)
-            icon_type = f"ic{pixel_size:02d}".encode("ascii")
-            entries.append((icon_type, png))
-    encoded_entries = b"".join(_icns_chunk(icon_type, payload) for icon_type, payload in entries)
-    container_size = len(encoded_entries) + 8
-    MACOS_ICON_PATH.write_bytes(b"icns" + struct.pack(">I", container_size) + encoded_entries)
+    with tempfile.TemporaryDirectory(prefix="myagent-icon-") as temporary_directory:
+        iconset = Path(temporary_directory) / "icon.iconset"
+        iconset.mkdir()
+        for size in (16, 32, 128, 256, 512):
+            for scale in (1, 2):
+                pixel_size = size * scale
+                filename = f"icon_{size}x{size}.png"
+                if scale == 2:
+                    filename = f"icon_{size}x{size}@2x.png"
+                chunk = image.resize((pixel_size, pixel_size), Image.Resampling.LANCZOS)
+                chunk.save(iconset / filename, format="PNG")
+        generated_icon = Path(temporary_directory) / "icon.icns"
+        subprocess.run(
+            [iconutil, "-c", "icns", str(iconset), "-o", str(generated_icon)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        generated_icon.replace(MACOS_ICON_PATH)
     return MACOS_ICON_PATH
 
 
@@ -66,18 +77,6 @@ def _render_icon() -> Image.Image:
     draw.polygon(_star_points(128, 92, 28), fill=WHITE)
     draw.polygon(_star_points(196, 26, 8), fill=WHITE)
     return image
-
-
-def _png_bytes(image: Image.Image) -> bytes:
-    from io import BytesIO
-
-    output = BytesIO()
-    image.save(output, format="PNG")
-    return output.getvalue()
-
-
-def _icns_chunk(icon_type: bytes, payload: bytes) -> bytes:
-    return icon_type + struct.pack(">I", len(payload) + 8) + payload
 
 
 if __name__ == "__main__":
