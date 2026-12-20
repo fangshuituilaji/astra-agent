@@ -54,7 +54,7 @@ def desktop_gui_backend(sys_platform: str = sys.platform) -> str:
 
 
 def user_data_root() -> Path:
-    """返回用户数据根目录，默认 ~/.myagent。"""
+    """返回用户数据根目录，默认 ~/.astra。"""
     return user_home_dir()
 
 

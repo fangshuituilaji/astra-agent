@@ -15,6 +15,8 @@ from app.sessions import atomic_write_text
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+LEGACY_HOME_DIR_NAME = ".myagent"
+USER_HOME_DIR_NAME = ".astra"
 
 
 def resource_root() -> Path:
@@ -32,16 +34,33 @@ def data_root() -> Path:
 
 
 def user_home_dir() -> Path:
-    """用户持久化根目录：默认 ~/.myagent（Windows 为 %USERPROFILE%\\.myagent）。"""
-    override = os.environ.get("MYAGENT_HOME", "").strip()
+    """用户持久化根目录：ASTRA_HOME 优先，兼容 MYAGENT_HOME，默认 ~/.astra。"""
+    override = _setting("ASTRA_HOME", "MYAGENT_HOME")
     if override:
         return Path(override).expanduser().resolve()
-    return (Path.home() / ".myagent").resolve()
+    home = Path.home().resolve()
+    target = home / USER_HOME_DIR_NAME
+    legacy = home / LEGACY_HOME_DIR_NAME
+    if not target.exists() and legacy.is_dir():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            shutil.copytree(legacy, target, symlinks=True)
+        except FileExistsError:
+            pass
+    return target
+
+
+def _setting(new_name: str, legacy_name: str) -> str:
+    """新品牌变量优先；仅旧变量存在时用于兼容。"""
+    return (
+        os.environ.get(new_name, "").strip()
+        or os.environ.get(legacy_name, "").strip()
+    )
 
 
 def user_global_skills_dir() -> Path:
-    """全局 Skills 目录：默认 ~/.agents/skills（支持 MYAGENT_SKILLS_DIR 覆盖）。"""
-    override = os.environ.get("MYAGENT_SKILLS_DIR", "").strip()
+    """全局 Skills 目录：默认 ~/.agents/skills（兼容新旧变量覆盖）。"""
+    override = _setting("ASTRA_SKILLS_DIR", "MYAGENT_SKILLS_DIR")
     if override:
         return Path(override).expanduser().resolve()
     return (Path.home() / ".agents" / "skills").resolve()
@@ -80,7 +99,7 @@ def user_mcp_config_file(home: Path | None = None) -> Path:
 
 
 def load_user_config(config_file: Path | None = None) -> dict[str, Any]:
-    """读取 ~/.myagent/config.json；缺失或损坏时返回空字典。"""
+    """读取用户 config.json；缺失或损坏时返回空字典。"""
     target = config_file or user_config_file()
     try:
         payload = json.loads(target.read_text(encoding="utf-8"))
@@ -93,7 +112,7 @@ def update_user_config(
     updates: dict[str, Any],
     config_file: Path | None = None,
 ) -> dict[str, Any]:
-    """原子合并写入 ~/.myagent/config.json，保留未修改字段。"""
+    """原子合并写入用户 config.json，保留未修改字段。"""
     target = config_file or user_config_file()
     current = load_user_config(target)
     merged = dict(current)
@@ -116,7 +135,7 @@ def legacy_desktop_dir() -> Path | None:
 
 
 def migrate_legacy_user_files(home: Path | None = None) -> None:
-    """若 ~/.myagent 中尚无 config.json / .env，则从旧位置平滑复制迁移。"""
+    """从旧桌面目录与程序目录补齐缺失配置，不覆盖已有文件。"""
     target = home or user_home_dir()
     target.mkdir(parents=True, exist_ok=True)
     target_config = user_config_file(target)
@@ -189,7 +208,7 @@ class Settings:
         if not missing:
             return None
         return (
-            "模型配置缺失：请在 ~/.myagent/.env 或环境变量中设置 "
+            "模型配置缺失：请在 ~/.astra/.env 或环境变量中设置 "
             + "、".join(missing)
             + " 后重启服务。"
         )
@@ -205,9 +224,9 @@ def _read_port(raw: str | None) -> int:
     try:
         port = int(raw)
     except ValueError as exc:
-        raise ValueError("MYAGENT_PORT 必须是整数端口号。") from exc
+        raise ValueError("ASTRA_PORT 必须是整数端口号。") from exc
     if not 1 <= port <= 65535:
-        raise ValueError("MYAGENT_PORT 必须在 1-65535 之间。")
+        raise ValueError("ASTRA_PORT 必须在 1-65535 之间。")
     return port
 
 
@@ -301,7 +320,7 @@ def load_dotenv_into(
 def load_settings(env: dict[str, str] | None = None) -> Settings:
     """从环境变量加载配置；密钥不提供默认值。
 
-    未传入 env 时按优先级读取：真实环境变量 > ~/.myagent/.env > 程序/项目目录 .env。
+    未传入 env 时按优先级读取：真实环境变量 > ~/.astra/.env > 程序/项目目录 .env。
     """
     if env is None:
         load_dotenv_into(os.environ, user_env_file())
@@ -329,8 +348,8 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         api_key=values.get("DEEPSEEK_API_KEY") or None,
         base_url=values.get("DEEPSEEK_BASE_URL") or None,
         model=values.get("DEEPSEEK_MODEL") or None,
-        host=values.get("MYAGENT_HOST") or "127.0.0.1",
-        port=_read_port(values.get("MYAGENT_PORT")),
+        host=(values.get("ASTRA_HOST") or values.get("MYAGENT_HOST") or "127.0.0.1"),
+        port=_read_port(values.get("ASTRA_PORT") or values.get("MYAGENT_PORT")),
         reasoning_effort=_read_effort(values.get("DEEPSEEK_REASONING_EFFORT")),
         thinking_summary_enabled=_read_bool(
             values.get("THINKING_SUMMARY_ENABLED"),
