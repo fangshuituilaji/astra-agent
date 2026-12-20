@@ -40,7 +40,7 @@ class RunSubAgentArgs(BaseModel):
     )
     background: bool = Field(
         default=False,
-        description="是否后台异步运行并立即返回 subagent_id（随后用 subagent_status 查询/等待）；默认 false 等待完成并返回结果。",
+        description="是否后台异步运行并立即返回 subagent_id（完成后会自动通知/唤醒主 Agent 汇总，无需反复轮询）；默认 false 等待完成并返回结果。",
     )
 
     @field_validator("task")
@@ -72,6 +72,24 @@ class SubAgentStatusArgs(BaseModel):
         le=MAX_SUBAGENT_WAIT_SECONDS,
         description="可选：当指定 subagent_id 且仍在运行时，等待其结束或超时的秒数（0 表示立即返回）。",
     )
+
+
+class StopSubAgentArgs(BaseModel):
+    subagent_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description="要停止的子 Agent ID（例如 sub_xxxxxxxxxx）；留空或填 all 则停止当前会话中全部运行中的子 Agent。",
+    )
+
+    @field_validator("subagent_id")
+    @classmethod
+    def clean_subagent_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned or cleaned.lower() in ("all", "*"):
+            return None
+        return cleaned
 
 
 async def run_subagent_tool(args: RunSubAgentArgs, ctx: ToolContext) -> dict[str, Any]:
@@ -116,7 +134,12 @@ async def run_subagent_tool(args: RunSubAgentArgs, ctx: ToolContext) -> dict[str
             "current_step": record.current_step,
             "uses_summary_model": False,
             "user_modifiable": False,
-            "note": "子 Agent 已在后台启动，用户可在「任务」视图实时查看进展；请使用 subagent_status 查询或等待其最终结果。",
+            "note": (
+                "子 Agent 已在后台启动，用户可在「任务」视图实时查看进展。"
+                "执行完成后系统会自动将结果通知并唤醒主 Agent，你无需循环轮询 subagent_status，"
+                "可先向用户简要说明当前派发情况并直接结束本轮回复；仅当需要查看即时进展或取消时，"
+                "再调用 subagent_status 或 stop_subagent。"
+            ),
         }
 
     await manager.wait(record.subagent_id, wait_seconds=None)
@@ -175,13 +198,20 @@ async def subagent_status_tool(
 
     if not args.subagent_id:
         items = manager.list_for_session(ctx.session, max_finished_age_seconds=None)
-        return {
+        running_count = sum(
+            1 for item in items if item.get("status") in ("pending", "running")
+        )
+        payload: dict[str, Any] = {
             "subagents": items,
             "total": len(items),
-            "running": sum(
-                1 for item in items if item.get("status") in ("pending", "running")
-            ),
+            "running": running_count,
         }
+        if running_count > 0:
+            payload["note"] = (
+                "仍有后台子 Agent 正在运行；完成后系统会自动通知主 Agent，"
+                "无需高频重复轮询。若不再需要其继续，请调用 stop_subagent。"
+            )
+        return payload
 
     if args.wait_seconds > 0:
         await manager.wait(args.subagent_id, wait_seconds=args.wait_seconds)
@@ -198,7 +228,7 @@ async def subagent_status_tool(
         for entry in (detail.get("transcript") or [])
         if entry.get("kind") == "tool"
     ][-10:]
-    return {
+    result_payload: dict[str, Any] = {
         "subagent_id": detail["subagent_id"],
         "name": detail["name"],
         "model": detail["model"],
@@ -215,6 +245,91 @@ async def subagent_status_tool(
         "uses_summary_model": False,
         "user_modifiable": False,
     }
+    if detail["status"] in ("pending", "running"):
+        result_payload["note"] = (
+            "该子 Agent 仍在后台执行中；完成后系统会自动唤醒并通知主 Agent，"
+            "不必一直轮询。如需中止请调用 stop_subagent。"
+        )
+    return result_payload
+
+
+async def stop_subagent_tool(
+    args: StopSubAgentArgs, ctx: ToolContext
+) -> dict[str, Any]:
+    manager = ctx.subagent_manager
+    if manager is None:
+        raise ToolError("subagent_unavailable", "当前运行环境不支持停止子 Agent。")
+
+    reason = "子 Agent 已被主 Agent 停止。"
+    if args.subagent_id:
+        detail = manager.get_detail(args.subagent_id, session=ctx.session)
+        if detail is None:
+            raise ToolError("subagent_not_found", f"子 Agent 不存在：{args.subagent_id}")
+        if detail.get("status") in ("completed", "failed", "stopped"):
+            items = manager.list_for_session(ctx.session, max_finished_age_seconds=None)
+            running_remaining = sum(
+                1 for item in items if item.get("status") in ("pending", "running")
+            )
+            return {
+                "stopped_ids": [],
+                "stopped_names": [],
+                "stopped_job_ids": [],
+                "already_terminal": [detail["subagent_id"]],
+                "stopped_count": 0,
+                "running": running_remaining,
+                "message": f"子 Agent {detail['name']}（{detail['subagent_id']}）已处于终态（{detail['status']}），无需重复停止。",
+            }
+        stopped = await manager.stop_subagent(
+            args.subagent_id, reason=reason, stop_jobs=True
+        )
+        items = manager.list_for_session(ctx.session, max_finished_age_seconds=None)
+        running_remaining = sum(
+            1 for item in items if item.get("status") in ("pending", "running")
+        )
+        stopped_jobs = list(stopped._stopped_job_ids) if stopped is not None else []
+        return {
+            "stopped_ids": [stopped.subagent_id] if stopped is not None else [],
+            "stopped_names": [stopped.name] if stopped is not None else [],
+            "stopped_job_ids": stopped_jobs,
+            "already_terminal": [],
+            "stopped_count": 1 if stopped is not None else 0,
+            "running": running_remaining,
+            "status": stopped.status if stopped is not None else "stopped",
+            "message": (
+                f"已停止子 Agent {stopped.name}（{stopped.subagent_id}）。"
+                if stopped is not None
+                else "子 Agent 已停止。"
+            ),
+        }
+
+    session_id = ctx.session.id if ctx.session is not None else ""
+    if session_id:
+        stopped_records = await manager.stop_for_session(
+            session_id, reason=reason, stop_jobs=True
+        )
+    else:
+        await manager.stop_all()
+        stopped_records = []
+    stopped_ids = [item.subagent_id for item in stopped_records]
+    stopped_names = [item.name for item in stopped_records]
+    stopped_job_ids: list[str] = []
+    for item in stopped_records:
+        for jid in item._stopped_job_ids:
+            if jid not in stopped_job_ids:
+                stopped_job_ids.append(jid)
+    return {
+        "stopped_ids": stopped_ids,
+        "stopped_names": stopped_names,
+        "stopped_job_ids": stopped_job_ids,
+        "already_terminal": [],
+        "stopped_count": len(stopped_ids),
+        "running": 0,
+        "message": (
+            f"已停止当前会话全部 {len(stopped_ids)} 个运行中的子 Agent。"
+            if stopped_ids
+            else "当前会话没有正在运行的子 Agent。"
+        ),
+    }
 
 
 RUN_SUBAGENT_SPEC = ToolSpec(
@@ -222,7 +337,7 @@ RUN_SUBAGENT_SPEC = ToolSpec(
     description=(
         "自主派发一个独立的子 Agent 完成指定子任务。你可以为其自由定义使用的模型（model）与思考强度（reasoning_effort）；"
         "子 Agent 拥有与主 Agent 相同的本地文件与命令工具能力，执行过程实时展示在「任务」视图中（对用户只读、不可修改，且不使用思考摘要模型）。"
-        "可同步等待结果，或设 background=true 后台运行并通过 subagent_status 查询。"
+        "可同步等待结果，或设 background=true 后台运行（完成后会自动通知唤醒主 Agent，也可随时用 subagent_status 查询或 stop_subagent 停止）。"
     ),
     args_model=RunSubAgentArgs,
     handler=run_subagent_tool,
@@ -230,7 +345,14 @@ RUN_SUBAGENT_SPEC = ToolSpec(
 
 SUBAGENT_STATUS_SPEC = ToolSpec(
     name="subagent_status",
-    description="查询当前会话中子 Agent 的实时状态、执行步骤、工具统计与最终结果；传入 subagent_id 与 wait_seconds 可等待后台子 Agent 完成。",
+    description="查询当前会话中子 Agent 的实时状态、执行步骤、工具统计与最终结果；传入 subagent_id 与 wait_seconds 可短暂等待后台子 Agent。",
     args_model=SubAgentStatusArgs,
     handler=subagent_status_tool,
+)
+
+STOP_SUBAGENT_SPEC = ToolSpec(
+    name="stop_subagent",
+    description="立即停止指定或当前会话中全部正在运行的子 Agent（含其正在执行的工具进程与关联后台命令）。",
+    args_model=StopSubAgentArgs,
+    handler=stop_subagent_tool,
 )

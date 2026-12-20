@@ -249,3 +249,22 @@ class McpPromptGetRequest(BaseModel):
         if not isinstance(value, dict):
             raise ValueError("arguments 必须是对象。")
         return value
+
+
+class CompactionConfigPayload(BaseModel):
+    """上下文自动压缩配置请求体。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    enabled: bool = True
+    mode: Literal["ratio", "tokens"] = "ratio"
+    ratio_percent: int = Field(default=50, ge=1, le=100)
+    max_tokens: int = Field(default=512000, ge=1, le=10_000_000)
+
+
+class SessionCompactRequest(BaseModel):
+    """手动触发上下文压缩（/compact）请求体。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    instructions: str | None = Field(default=None, max_length=2000)

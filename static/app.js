@@ -126,6 +126,17 @@
   const mcpImportCancelBtn = $("mcpImportCancelBtn");
   const mcpEmptyHint = $("mcpEmptyHint");
   const mcpServerList = $("mcpServerList");
+  const compactionConfigForm = $("compactionConfigForm");
+  const compactionEnabledInput = $("compactionEnabledInput");
+  const compactionEnabledLabel = $("compactionEnabledLabel");
+  const compactionModeRatio = $("compactionModeRatio");
+  const compactionModeTokens = $("compactionModeTokens");
+  const compactionRatioInput = $("compactionRatioInput");
+  const compactionTokensInput = $("compactionTokensInput");
+  const compactionTokenPresets = $("compactionTokenPresets");
+  const compactionPreviewText = $("compactionPreviewText");
+  const compactionConfigError = $("compactionConfigError");
+  const compactionSaveBtn = $("compactionSaveBtn");
   const slashMenu = $("slashMenu");
   const ctxSlot = $("ctxSlot");
   const ctxRingTrigger = $("ctxRingTrigger");
@@ -161,6 +172,8 @@
   const DEFAULT_CONTEXT_WINDOW = 128000;
   const SCROLL_BOTTOM_THRESHOLD = 180;
   const AUTO_REATTACH_THRESHOLD = 24;
+  const STREAM_FLUSH_INTERVAL_MS = 75;
+  const SUBAGENT_DETAIL_THROTTLE_MS = 1000;
 
   const STATUS = {
     idle: { text: "等待任务", cls: "" },
@@ -179,6 +192,7 @@
     stop_command: "停止后台",
     run_subagent: "调用子 Agent",
     subagent_status: "子 Agent 状态",
+    stop_subagent: "停止子 Agent",
     load_skill: "加载技能",
     read_skill_resource: "读取技能资源",
     mcp_list_resources: "列举 MCP 资源",
@@ -238,6 +252,15 @@
   let slashItems = [];
   let slashActiveIndex = 0;
   let slashMatchRange = null;
+  let compactionConfigState = {
+    enabled: true,
+    mode: "ratio",
+    ratio_percent: 50,
+    max_tokens: 512000,
+  };
+  let savingCompactionConfig = false;
+  let manualCompacting = false;
+  const renderedCompactionKeys = new Set();
   let pendingAttachments = [];
   let uploadingCount = 0;
   let backgroundJobs = [];
@@ -246,9 +269,15 @@
   let subagents = [];
   let subagentsPollTimer = null;
   let subagentsIdleTimer = null;
+  let subagentWakeTimer = null;
   let activeSubagentId = null;
+  let lastSubagentDetailFetchAt = 0;
+  let lastSubagentsSignature = "";
   let runningSessions = [];
   let runningSessionsPollTimer = null;
+  let lastSessionGroupsSignature = "";
+  let lastRunningSessionsSignature = "";
+  let lastJobsSignature = "";
   let viewSwitchSeq = 0;
   const sessionDrafts = new Map();
   let activeView = "chat";
@@ -1082,6 +1111,13 @@
     workspaceGroups = Array.isArray(groups) ? groups : [];
     if (!sessionGroupsEl) return;
     if (editingSessionId) return;
+    const collapsedKey = Array.from(collapsedGroups).sort().join(",");
+    const runningKey = runningSessions.map((r) => `${r.session_id}:${r.status}`).join(",");
+    const sig = `${activeSessionId || ""}|${running ? "1" : "0"}|${workspaceInput.value || ""}|${collapsedKey}|${runningKey}|${workspaceGroups.map((g) => `${g.workspace_key}:${(g.sessions || []).map((s) => `${s.id}:${s.title}:${s.updated_at}:${s.running ? 1 : 0}`).join(",")}`).join(";")}`;
+    if (sig === lastSessionGroupsSignature && sessionGroupsEl.children.length > 0) {
+      return;
+    }
+    lastSessionGroupsSignature = sig;
     sessionGroupsEl.innerHTML = "";
     if (!workspaceGroups.length) {
       const empty = document.createElement("div");
@@ -1293,12 +1329,21 @@
     if (!runningSessions.length) {
       if (runningSessionsEmptyHint) runningSessionsEmptyHint.hidden = false;
       runningSessionsListEl.hidden = true;
+      lastRunningSessionsSignature = "";
       runningSessionsListEl.innerHTML = "";
       syncRunningSessionsPolling();
       return;
     }
     if (runningSessionsEmptyHint) runningSessionsEmptyHint.hidden = true;
     runningSessionsListEl.hidden = false;
+    const sig = runningSessions
+      .map((r) => `${r.session_id}|${r.task_id}|${r.status}|${r.tool_count}|${r.title || ""}|${r.session_id === activeSessionId ? 1 : 0}`)
+      .join(";;");
+    if (sig === lastRunningSessionsSignature && runningSessionsListEl.children.length === runningSessions.length) {
+      syncRunningSessionsPolling();
+      return;
+    }
+    lastRunningSessionsSignature = sig;
     runningSessionsListEl.innerHTML = "";
     runningSessions.forEach((item) => {
       const card = document.createElement("div");
@@ -1426,6 +1471,7 @@
       toolCards.clear();
       thinkingCards.clear();
       renderedSteerIds.clear();
+      renderedCompactionKeys.clear();
       messagesEl.innerHTML = "";
       if (state.session && state.session.workspace) {
         applyWorkspaceValue(state.session.workspace);
@@ -1467,6 +1513,7 @@
         toolCards.clear();
         thinkingCards.clear();
         renderedSteerIds.clear();
+        renderedCompactionKeys.clear();
         messagesEl.innerHTML = "";
         if (Array.isArray(state.models)) {
           applyModelState(state);
@@ -1545,7 +1592,7 @@
   }
 
   function setToolsTab(tabName) {
-    const nextTab = ["builtin", "skills", "mcp"].includes(tabName) ? tabName : "builtin";
+    const nextTab = ["builtin", "skills", "mcp", "compaction"].includes(tabName) ? tabName : "builtin";
     activeToolsTab = nextTab;
     if (toolsModalTabs) {
       toolsModalTabs.querySelectorAll(".tools-tab-btn[data-tools-tab]").forEach((btn) => {
@@ -1564,6 +1611,9 @@
     }
     if (toolsModalOpen && activeToolsTab === "mcp") {
       refreshMcpServers();
+    }
+    if (toolsModalOpen && activeToolsTab === "compaction") {
+      syncCompactionForm();
     }
     syncMcpPolling();
   }
@@ -1788,7 +1838,7 @@
     const inserted = item.kind === "mcp"
       ? `请优先使用 MCP 服务「${item.value}」：`
       : `/${item.value}`;
-    const needsSpace = item.kind === "skill" && (!after || !/^\s/.test(after));
+    const needsSpace = (item.kind === "skill" || item.kind === "command") && (!after || !/^\s/.test(after));
     const spacer = needsSpace ? " " : "";
     inputEl.value = `${before}${inserted}${spacer}${after}`;
     const nextPos = before.length + inserted.length + spacer.length;
@@ -1803,6 +1853,16 @@
 
   function buildSlashCandidates(query) {
     const q = String(query || "").trim().toLowerCase();
+    const commands = [];
+    if (!q || "compact".startsWith(q) || "压缩".includes(q)) {
+      commands.push({
+        kind: "command",
+        value: "compact",
+        tag: "快捷指令",
+        tagClass: "command",
+        desc: "立即由思考摘要模型全量压缩当前上下文并开启新接力起点",
+      });
+    }
     const skills = (Array.isArray(skillsState) ? skillsState : []).filter((skill) => {
       if (!skill || !skill.name || !skill.enabled || skill.error) return false;
       if (!q) return true;
@@ -1818,14 +1878,14 @@
         String(srv.server_id || srv.id || "").toLowerCase().includes(q)
       );
     });
-    return { skills, mcps };
+    return { commands, skills, mcps };
   }
 
-  function renderSlashMenu(skills, mcps) {
+  function renderSlashMenu(skills, mcps, commands = []) {
     if (!slashMenu) return;
     slashItems = [];
     slashMenu.innerHTML = "";
-    if (!skills.length && !mcps.length) {
+    if (!commands.length && !skills.length && !mcps.length) {
       closeSlashMenu();
       return;
     }
@@ -1871,6 +1931,20 @@
       });
       slashMenu.appendChild(btn);
     };
+
+    if (commands.length) {
+      const label = document.createElement("div");
+      label.className = "slash-group-label";
+      label.textContent = "快捷指令";
+      slashMenu.appendChild(label);
+      commands.forEach(appendOption);
+    }
+
+    if (commands.length && (skills.length || mcps.length)) {
+      const divider = document.createElement("div");
+      divider.className = "slash-divider";
+      slashMenu.appendChild(divider);
+    }
 
     if (skills.length) {
       const label = document.createElement("div");
@@ -1944,8 +2018,98 @@
       start: cursor - tokenWithSlash.length,
       end: cursor,
     };
-    const { skills, mcps } = buildSlashCandidates(query);
-    renderSlashMenu(skills, mcps);
+    const { commands, skills, mcps } = buildSlashCandidates(query);
+    renderSlashMenu(skills, mcps, commands);
+  }
+
+  function applyCompactionConfig(cfg) {
+    if (!cfg || typeof cfg !== "object") return;
+    compactionConfigState = {
+      enabled: cfg.enabled !== false,
+      mode: cfg.mode === "tokens" ? "tokens" : "ratio",
+      ratio_percent: Math.min(95, Math.max(10, Number(cfg.ratio_percent) || 50)),
+      max_tokens: Math.min(10000000, Math.max(1024, Number(cfg.max_tokens) || 512000)),
+    };
+    syncCompactionForm();
+  }
+
+  function syncCompactionPreview() {
+    if (!compactionPreviewText) return;
+    const enabled = compactionEnabledInput ? compactionEnabledInput.checked : compactionConfigState.enabled;
+    if (compactionEnabledLabel) compactionEnabledLabel.textContent = enabled ? "已开启" : "已关闭";
+    const mode = compactionModeTokens && compactionModeTokens.checked ? "tokens" : "ratio";
+    if (compactionRatioInput) compactionRatioInput.disabled = mode !== "ratio";
+    if (compactionTokensInput) compactionTokensInput.disabled = mode !== "tokens";
+    const snap = buildEffectiveContextSnapshot();
+    const limit = Math.max(1024, snap.limit || DEFAULT_CONTEXT_WINDOW);
+    const baseState = contextUsageState || {};
+    const baseSys = Math.max(0, Number(baseState.baseline_tokens) || snap.sysTokens || 0);
+    const minSafe = Math.max(8192, baseSys + 4096);
+    if (!enabled) {
+      compactionPreviewText.textContent = `自动压缩已关闭（基础系统与工具约占 ${formatTokens(baseSys)}；仍可使用 /compact 手动压缩）。`;
+      return;
+    }
+    if (mode === "tokens") {
+      const fixed = Math.min(10000000, Math.max(1024, Number(compactionTokensInput && compactionTokensInput.value) || 512000));
+      const pct = Math.round((fixed / limit) * 1000) / 10;
+      if (fixed < minSafe) {
+        compactionPreviewText.textContent = `⚠ 固定阈值 ${formatTokens(fixed)} 过低（系统提示词与工具基础已占 ${formatTokens(baseSys)}），请至少设为 ${minSafe} tokens（建议 16K–512K）。`;
+      } else {
+        compactionPreviewText.textContent = `系统基础约 ${formatTokens(baseSys)} · 当前模型（${snap.modelDisplay} · 窗口 ${formatTokens(limit)}）达到 ${formatTokens(fixed)} tokens（约 ${pct}%）时自动全量压缩。`;
+      }
+    } else {
+      const ratio = Math.min(95, Math.max(10, Number(compactionRatioInput && compactionRatioInput.value) || 50));
+      const estTokens = Math.max(1024, Math.round(limit * (ratio / 100)));
+      compactionPreviewText.textContent = `系统基础约 ${formatTokens(baseSys)} · 当前模型（${snap.modelDisplay} · 窗口 ${formatTokens(limit)}）达到 ${ratio}%（约 ${formatTokens(estTokens)} tokens）时自动全量压缩。`;
+    }
+  }
+
+  function syncCompactionForm() {
+    if (compactionEnabledInput) compactionEnabledInput.checked = compactionConfigState.enabled !== false;
+    if (compactionModeRatio) compactionModeRatio.checked = compactionConfigState.mode !== "tokens";
+    if (compactionModeTokens) compactionModeTokens.checked = compactionConfigState.mode === "tokens";
+    if (compactionRatioInput) compactionRatioInput.value = String(compactionConfigState.ratio_percent || 50);
+    if (compactionTokensInput) compactionTokensInput.value = String(compactionConfigState.max_tokens || 512000);
+    if (compactionConfigError) compactionConfigError.hidden = true;
+    syncCompactionPreview();
+  }
+
+  async function saveCompactionConfigForm(event) {
+    event.preventDefault();
+    if (savingCompactionConfig) return;
+    const enabled = compactionEnabledInput ? Boolean(compactionEnabledInput.checked) : true;
+    const mode = compactionModeTokens && compactionModeTokens.checked ? "tokens" : "ratio";
+    const ratioPercent = Number(compactionRatioInput ? compactionRatioInput.value : 50);
+    const maxTokens = Number(compactionTokensInput ? compactionTokensInput.value : 512000);
+    if (compactionConfigError) compactionConfigError.hidden = true;
+    savingCompactionConfig = true;
+    if (compactionSaveBtn) compactionSaveBtn.disabled = true;
+    try {
+      const response = await fetch("/api/compaction/config", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          enabled,
+          mode,
+          ratio_percent: ratioPercent,
+          max_tokens: maxTokens,
+        }),
+      });
+      const payload = await readJson(response);
+      if (!response.ok) {
+        throw new Error(payload.detail || `保存失败（HTTP ${response.status}）`);
+      }
+      if (payload.compaction_config) applyCompactionConfig(payload.compaction_config);
+      showToast("已保存上下文压缩设置", { variant: "success" });
+    } catch (err) {
+      if (compactionConfigError) {
+        compactionConfigError.textContent = err.message;
+        compactionConfigError.hidden = false;
+      }
+    } finally {
+      savingCompactionConfig = false;
+      if (compactionSaveBtn) compactionSaveBtn.disabled = false;
+    }
   }
 
   function setToolsModalOpen(open) {
@@ -1962,6 +2126,7 @@
       }
       renderSkillsList();
       renderMcpServers();
+      syncCompactionForm();
       loadSkills({ silent: true });
       refreshMcpServers();
     }
@@ -1984,7 +2149,9 @@
   }
 
   function setActiveView(view) {
-    activeView = view === "tasks" ? "tasks" : "chat";
+    const nextView = view === "tasks" ? "tasks" : "chat";
+    if (activeView === nextView) return;
+    activeView = nextView;
     if (conversationView) conversationView.hidden = activeView !== "chat";
     if (tasksView) tasksView.hidden = activeView !== "tasks";
     document.querySelectorAll(".view-switch-btn[data-view]").forEach((btn) => {
@@ -1992,14 +2159,15 @@
       btn.classList.toggle("active", match);
       btn.setAttribute("aria-selected", String(match));
     });
-    syncHeroMode();
     if (activeView === "chat") {
+      syncHeroMode();
       if (autoFollowBottom) scrollBottom(true);
       else {
         syncScrollTopBaseline();
         syncScrollBottomBtn();
       }
     } else {
+      if (mainStage) mainStage.classList.remove("hero-mode");
       syncScrollBottomBtn();
     }
     requestAnimationFrame(syncAllViewSwitchInks);
@@ -2085,7 +2253,7 @@
   }
 
   function addUserMessage(text, timestamp, attachments = null) {
-    appendMessage("user", (content) => {
+    return appendMessage("user", (content) => {
       const items = Array.isArray(attachments) ? attachments : [];
       if (items.length) {
         const grid = document.createElement("div");
@@ -2114,6 +2282,59 @@
         content.appendChild(body);
       }
     }, "你", timestamp);
+  }
+
+  function addCompactionCard(record) {
+    if (!record || typeof record !== "object" || !messagesEl) return;
+    const dedupeKey = `${record.epoch || ""}|${record.timestamp || ""}|${record.task_id || ""}|${record.trigger || ""}`;
+    if (renderedCompactionKeys.has(dedupeKey)) return;
+    renderedCompactionKeys.add(dedupeKey);
+
+    const wasNearBottom = shouldStickToBottom();
+    const card = document.createElement("div");
+    card.className = "compaction-divider-row";
+    const head = document.createElement("div");
+    head.className = "compaction-divider-head";
+    const title = document.createElement("span");
+    title.className = "compaction-divider-title";
+    const triggerLabel = record.trigger === "manual" ? "手动 /compact" : "自动接力";
+    const beforeTxt = formatTokens(record.before_tokens || 0);
+    const afterTxt = formatTokens(record.after_tokens || 0);
+    const freed = Number(record.freed_percent || 0);
+    const freedPart = freed > 0 ? ` · 释放 ${freed}%` : "";
+    title.textContent = `已全量压缩上下文（${triggerLabel} · ${beforeTxt} → ${afterTxt}${freedPart}）`;
+    head.appendChild(title);
+
+    const body = document.createElement("pre");
+    body.className = "compaction-divider-body";
+    body.hidden = true;
+    body.textContent = record.summary || "";
+
+    if (record.summary) {
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "compaction-divider-toggle";
+      toggle.textContent = "查看接力提示词";
+      toggle.addEventListener("click", () => {
+        body.hidden = !body.hidden;
+        toggle.textContent = body.hidden ? "查看接力提示词" : "收起接力提示词";
+      });
+      head.appendChild(toggle);
+    }
+
+    card.appendChild(head);
+    if (record.summary) card.appendChild(body);
+
+    const beforeTaskId = record.before_task_id;
+    const targetUserEl = beforeTaskId
+      ? messagesEl.querySelector(`.message.user[data-task-id="${beforeTaskId}"]`)
+      : null;
+    if (targetUserEl) {
+      messagesEl.insertBefore(card, targetUserEl);
+    } else {
+      messagesEl.appendChild(card);
+    }
+    scrollBottom(wasNearBottom);
   }
 
   function hydrateRenderedImages(container) {
@@ -2325,7 +2546,7 @@
       const prefix = parts.length ? `[${parts.join(" · ")}] ` : "";
       return truncate(prefix + (args.task || ""), 96);
     }
-    if (name === "subagent_status") {
+    if (name === "subagent_status" || name === "stop_subagent") {
       return truncate(args.subagent_id || "全部子 Agent", 90);
     }
     if (name === "load_skill") {
@@ -2437,6 +2658,14 @@
         if (payload.current_step) lines.push(`当前步骤：${payload.current_step}`);
         if (payload.result) lines.push(`\n${payload.result}`);
       }
+    } else if (name === "stop_subagent") {
+      if (payload.message) lines.push(payload.message);
+      if (Array.isArray(payload.stopped_ids) && payload.stopped_ids.length) {
+        lines.push(`已停止子 Agent：${payload.stopped_ids.join(", ")}`);
+      }
+      if (Array.isArray(payload.stopped_job_ids) && payload.stopped_job_ids.length) {
+        lines.push(`联动停止后台命令：${payload.stopped_job_ids.join(", ")}`);
+      }
     } else if (name === "load_skill" && typeof payload.content === "string") {
       const scopeLabel = payload.scope === "project" ? "项目" : "全局";
       const resList = Array.isArray(payload.resources) ? payload.resources : [];
@@ -2492,7 +2721,7 @@
   }
 
   function toolIconName(name) {
-    if (name === "run_subagent" || name === "subagent_status") return "subagent";
+    if (name === "run_subagent" || name === "subagent_status" || name === "stop_subagent") return "subagent";
     if (name === "run_command" || name === "command_status" || name === "stop_command") return "terminal";
     if (name === "list_files") return "folder";
     if (name === "write_file") return "filePen";
@@ -2828,7 +3057,10 @@
   function renderTranscriptItem(item) {
     if (item.kind === "user") {
       if (item.steer_id) renderedSteerIds.add(item.steer_id);
-      addUserMessage(item.content, item.timestamp, item.attachments);
+      const userEl = addUserMessage(item.content, item.timestamp, item.attachments);
+      if (userEl && item.task_id) userEl.dataset.taskId = item.task_id;
+    } else if (item.kind === "compaction") {
+      addCompactionCard(item);
     } else if (item.kind === "assistant") {
       addAssistantMessage(item.content, item.timestamp, null, item.image_snapshots || null);
     } else if (item.kind === "thinking") {
@@ -2948,7 +3180,7 @@
         if (["run_command", "command_status", "stop_command"].includes(data.name)) {
           refreshJobs();
         }
-        if (["run_subagent", "subagent_status"].includes(data.name)) {
+        if (["run_subagent", "subagent_status", "stop_subagent"].includes(data.name)) {
           refreshSubagents();
         }
         showTyping();
@@ -2982,6 +3214,10 @@
       }
       case "context.usage": {
         applyContextUsage(data);
+        break;
+      }
+      case "context.compacted": {
+        addCompactionCard(data);
         break;
       }
       case "task.completed": {
@@ -3401,6 +3637,9 @@
       applyContextUsage(state.context_usage);
     } else {
       renderContextRing();
+    }
+    if (state.compaction_config) {
+      applyCompactionConfig(state.compaction_config);
     }
     if (Array.isArray(state.running_sessions)) {
       seedTrackedRunningTasks(state.running_sessions);
@@ -4338,6 +4577,7 @@
     if (!item || !item.subagent_id) return;
     const next = [...subagents];
     const idx = next.findIndex((entry) => entry.subagent_id === item.subagent_id);
+    const prevStatus = idx >= 0 ? next[idx].status : null;
     if (idx >= 0) next[idx] = { ...next[idx], ...item };
     else next.unshift(item);
     // 关联对话流里的 run_subagent 工具卡片，便于用户直接跳转。
@@ -4347,7 +4587,11 @@
     }
     renderSubagents(next);
     if (activeSubagentId === item.subagent_id && subagentModal && !subagentModal.hidden) {
-      loadSubagentDetail(activeSubagentId);
+      const nowMs = Date.now();
+      const statusChanged = prevStatus !== item.status;
+      if (statusChanged || nowMs - lastSubagentDetailFetchAt >= SUBAGENT_DETAIL_THROTTLE_MS) {
+        loadSubagentDetail(activeSubagentId);
+      }
     }
   }
 
@@ -4363,6 +4607,18 @@
     }
     if (subagentsSectionHead) subagentsSectionHead.hidden = false;
     updateSubagentsHeaderState();
+    const sig = subagents
+      .map(
+        (s) =>
+          `${s.subagent_id}|${s.status}|${s.turns}|${s.tool_count}|${s.elapsed_seconds}|${s.current_step || ""}|${s.result_preview || ""}|${s.error || ""}`
+      )
+      .join(";;");
+    if (sig === lastSubagentsSignature && subagentsListEl.children.length === subagents.length) {
+      syncSubagentsPolling();
+      syncSubagentsIdleTimer();
+      return;
+    }
+    lastSubagentsSignature = sig;
     subagentsListEl.innerHTML = "";
     subagents.forEach((item) => {
       const card = document.createElement("div");
@@ -4442,10 +4698,17 @@
   }
 
   async function refreshSubagents() {
+    if (subagentWakeTimer) {
+      clearTimeout(subagentWakeTimer);
+      subagentWakeTimer = null;
+    }
     if (!activeSessionId) {
       renderSubagents([]);
       return;
     }
+    const hadRunningBefore = subagents.some(
+      (item) => item.status === "running" || item.status === "pending"
+    );
     try {
       const response = await fetch(`/api/subagents?session_id=${encodeURIComponent(activeSessionId)}`);
       const payload = await readJson(response);
@@ -4453,13 +4716,22 @@
       const items = payload.subagents || [];
       renderSubagents(items);
       if (activeSubagentId && subagentModal && !subagentModal.hidden) {
-        loadSubagentDetail(activeSubagentId);
+        const nowMs = Date.now();
+        if (nowMs - lastSubagentDetailFetchAt >= SUBAGENT_DETAIL_THROTTLE_MS) {
+          loadSubagentDetail(activeSubagentId);
+        }
       }
-      await syncActiveSessionWakeState();
-      if (items.some((item) => item.status === "completed" || item.status === "failed")) {
-        setTimeout(() => {
-          syncActiveSessionWakeState();
-        }, 500);
+      // 仅当服务端 task_id 发生变化（如后台子 Agent 完成触发了新续跑任务）才全量拉取 /api/state，避免每 2 秒传输数 MB 会话记录。
+      const serverTaskId = payload.task_id || null;
+      if (serverTaskId && serverTaskId !== taskId) {
+        await syncActiveSessionWakeState();
+        return;
+      }
+      const hasRunningNow = items.some(
+        (item) => item.status === "running" || item.status === "pending"
+      );
+      if (hadRunningBefore && !hasRunningNow && items.some((item) => item.status === "completed" || item.status === "failed")) {
+        subagentWakeTimer = setTimeout(refreshSubagents, 450);
       }
     } catch (_err) {
       // 忽略静默轮询失败
@@ -4484,6 +4756,7 @@
       toolCards.clear();
       thinkingCards.clear();
       renderedSteerIds.clear();
+      renderedCompactionKeys.clear();
       messagesEl.innerHTML = "";
       if (state.session && state.session.workspace) {
         applyWorkspaceValue(state.session.workspace);
@@ -4607,6 +4880,7 @@
 
   async function loadSubagentDetail(subagentId) {
     if (!subagentId || !subagentModalBody) return;
+    lastSubagentDetailFetchAt = Date.now();
     try {
       const query = activeSessionId ? `?session_id=${encodeURIComponent(activeSessionId)}` : "";
       const response = await fetch(`/api/subagents/${encodeURIComponent(subagentId)}${query}`);
@@ -4661,6 +4935,7 @@
       if (jobsSectionHead) jobsSectionHead.hidden = false;
       if (jobsEmptyHint) jobsEmptyHint.hidden = false;
       jobsListEl.hidden = true;
+      lastJobsSignature = "";
       jobsListEl.innerHTML = "";
       if (jobsCountBadge) {
         jobsCountBadge.className = "gateway-badge direct";
@@ -4676,6 +4951,15 @@
       jobsCountBadge.className = `gateway-badge${runningCount ? " connected" : " direct"}`;
       jobsCountBadge.textContent = runningCount ? `运行中 ${runningCount}` : `共 ${backgroundJobs.length}`;
     }
+    const sig = backgroundJobs
+      .slice(0, 8)
+      .map((j) => `${j.job_id}|${j.status}|${j.elapsed_seconds ?? 0}`)
+      .join(";;");
+    if (sig === lastJobsSignature && jobsListEl.children.length === Math.min(backgroundJobs.length, 8)) {
+      syncJobsPolling();
+      return;
+    }
+    lastJobsSignature = sig;
     jobsListEl.innerHTML = "";
     backgroundJobs.slice(0, 8).forEach((job) => {
       const card = document.createElement("div");
@@ -4835,9 +5119,57 @@
     }
   }
 
+  async function runManualCompact(extraInstructions = "") {
+    if (manualCompacting) return;
+    if (running) {
+      showToast("任务运行中暂不支持手动 /compact，请等待本轮结束或先停止任务", { variant: "warn" });
+      return;
+    }
+    if (!activeSessionId) {
+      showToast("当前暂无对话历史可压缩", { variant: "info" });
+      return;
+    }
+    manualCompacting = true;
+    submitting = true;
+    setRunning(false);
+    inputEl.value = "";
+    closeSlashMenu();
+    autoSize();
+    showToast("正在由思考摘要模型压缩上下文…", { variant: "info" });
+    try {
+      const response = await fetch(`/api/sessions/${encodeURIComponent(activeSessionId)}/compact`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ instructions: extraInstructions || null }),
+      });
+      const payload = await readJson(response);
+      if (!response.ok) {
+        throw new Error(payload.detail || `上下文压缩失败（HTTP ${response.status}）`);
+      }
+      if (payload.compaction) addCompactionCard(payload.compaction);
+      if (payload.context_usage) applyContextUsage(payload.context_usage);
+      sessionDrafts.delete(draftKeyForSession(activeSessionId));
+      refreshSessions();
+      showToast("上下文已全量压缩并开启新接力起点", { variant: "success" });
+    } catch (err) {
+      addNotice("failed", err.message);
+      showToast(err.message, { variant: "error" });
+    } finally {
+      manualCompacting = false;
+      submitting = false;
+      setRunning(running);
+      inputEl.focus({ preventScroll: true });
+    }
+  }
+
   async function submitTask() {
     if (submitting || uploadingCount > 0) return;
     const prompt = inputEl.value.trim();
+    const compactMatch = prompt.match(/^\/compact(?:\s+([\s\S]*))?$/i);
+    if (compactMatch) {
+      await runManualCompact((compactMatch[1] || "").trim());
+      return;
+    }
     const workspace = workspaceInput ? workspaceInput.value.trim() : "";
     const readyAttachments = pendingAttachments.filter((att) => att && att.id && !att.uploading);
     if (!prompt && !readyAttachments.length) {
@@ -4879,7 +5211,8 @@
       const sentAttachments = Array.isArray(payload.attachments) && payload.attachments.length
         ? payload.attachments
         : readyAttachments;
-      addUserMessage(prompt, null, sentAttachments);
+      const userEl = addUserMessage(prompt, null, sentAttachments);
+      if (userEl && payload.task_id) userEl.dataset.taskId = payload.task_id;
       sessionDrafts.delete(draftKeyForSession(activeSessionId));
       inputEl.value = "";
       closeSlashMenu();
@@ -4958,6 +5291,7 @@
       toolCards.clear();
       thinkingCards.clear();
       renderedSteerIds.clear();
+      renderedCompactionKeys.clear();
       updateToolCount(0);
       setStatus("idle");
       setRunning(false);
@@ -5100,6 +5434,23 @@
         for (const s of targets) {
           await reconnectMcpServer(s.server_id);
         }
+      });
+    }
+    if (compactionConfigForm) {
+      compactionConfigForm.addEventListener("submit", saveCompactionConfigForm);
+    }
+    if (compactionEnabledInput) compactionEnabledInput.addEventListener("change", syncCompactionPreview);
+    if (compactionModeRatio) compactionModeRatio.addEventListener("change", syncCompactionPreview);
+    if (compactionModeTokens) compactionModeTokens.addEventListener("change", syncCompactionPreview);
+    if (compactionRatioInput) compactionRatioInput.addEventListener("input", syncCompactionPreview);
+    if (compactionTokensInput) compactionTokensInput.addEventListener("input", syncCompactionPreview);
+    if (compactionTokenPresets) {
+      compactionTokenPresets.querySelectorAll(".compaction-preset-btn[data-tokens]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          if (compactionModeTokens) compactionModeTokens.checked = true;
+          if (compactionTokensInput) compactionTokensInput.value = btn.dataset.tokens || "512000";
+          syncCompactionPreview();
+        });
       });
     }
     if (workspaceChip) {

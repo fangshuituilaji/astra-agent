@@ -126,6 +126,7 @@ class AgentTestCase(unittest.IsolatedAsyncioTestCase):
                 "stop_command",
                 "run_subagent",
                 "subagent_status",
+                "stop_subagent",
                 "load_skill",
                 "read_skill_resource",
             ],

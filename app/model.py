@@ -18,6 +18,7 @@ from openai import (
     RateLimitError,
 )
 
+from app.compaction import COMPACTION_SYSTEM_PROMPT
 from app.config import Settings
 from app.schemas import ToolCallRequest
 
@@ -27,6 +28,8 @@ logger = logging.getLogger("myagent.model")
 MODEL_TIMEOUT_SECONDS = 120.0
 SUMMARY_TIMEOUT_SECONDS = 60.0
 TITLE_TIMEOUT_SECONDS = 15.0
+COMPACTION_TIMEOUT_SECONDS = 120.0
+COMPACTION_MAX_OUTPUT_TOKENS = 4096
 TITLE_MAX_CHARS = 20
 
 SUMMARY_SYSTEM_PROMPT = (
@@ -164,6 +167,13 @@ class ModelClient(Protocol):
     ) -> ModelReply: ...
 
     async def summarize(self, text: str, max_chars: int) -> str: ...
+
+    async def compact_history(
+        self,
+        text: str,
+        *,
+        extra_instructions: str | None = None,
+    ) -> str: ...
 
 
 def _is_deepseek_model(endpoint: EndpointConfig) -> bool:
@@ -516,6 +526,49 @@ class OpenAICompatClient:
             raise ModelError("标题模型没有返回结果。")
         raw = response.choices[0].message.content or ""
         return clean_session_title(raw, max_chars=max_chars)
+
+    async def compact_history(
+        self,
+        text: str,
+        *,
+        extra_instructions: str | None = None,
+    ) -> str:
+        """直调当前会话的思考摘要模型生成全量上下文接力提示词；失败或超上限直接报错。"""
+        user_content = (text or "").strip()
+        if not user_content:
+            raise ModelError("上下文压缩失败：没有可压缩的对话内容。")
+        extra = (extra_instructions or "").strip()
+        if extra and extra not in user_content:
+            user_content = f"{user_content}\n\n=== 本次压缩额外要求 ===\n{extra}"
+        messages = [
+            {"role": "system", "content": COMPACTION_SYSTEM_PROMPT},
+            {"role": "user", "content": user_content},
+        ]
+        try:
+            response = await self._create_auxiliary_completion(
+                messages,
+                compact_max_tokens=COMPACTION_MAX_OUTPUT_TOKENS,
+                timeout=COMPACTION_TIMEOUT_SECONDS,
+            )
+        except Exception as exc:  # noqa: BLE001 - 严格遵循 Q3=B，失败直接报错终止，不做截断回退
+            raw_msg = str(exc or "").lower()
+            if any(
+                kw in raw_msg
+                for kw in ("context", "maximum", "too long", "token", "length")
+            ):
+                hint = "摘要模型超出上下文上限"
+            else:
+                hint = self._translate_error(exc, self._summary_endpoint.source).message
+            raise ModelError(
+                f"上下文压缩失败（摘要模型 {self._summary_endpoint.model}：{hint}）。"
+            ) from exc
+
+        if not response.choices:
+            raise ModelError("上下文压缩失败：摘要模型未返回有效结果。")
+        content = (response.choices[0].message.content or "").strip()
+        if not content:
+            raise ModelError("上下文压缩失败：摘要模型返回了空接力内容。")
+        return content
 
     def _translate_error(self, exc: Exception, source: str = "direct") -> ModelError:
         if isinstance(exc, ModelError):

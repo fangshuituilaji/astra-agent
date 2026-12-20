@@ -56,6 +56,7 @@ class Session:
     subagents: list[dict[str, Any]] = field(default_factory=list)
     last_usage: dict[str, Any] | None = None
     tool_count: int = 0
+    compaction_epoch: int = 0
     created_at: str = field(default_factory=utc_now_iso)
     updated_at: str = field(default_factory=utc_now_iso)
     _on_change: Callable[[Session], None] | None = field(
@@ -84,7 +85,7 @@ class Session:
             "message_count": len(self.transcript),
         }
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, *, deepcopy_fields: bool = True) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "id": self.id,
             "title": self.title,
@@ -93,17 +94,25 @@ class Session:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "tool_count": self.tool_count,
-            "messages": copy.deepcopy(self.messages),
-            "transcript": copy.deepcopy(self.transcript),
-            "subagents": copy.deepcopy(self.subagents),
+            "messages": copy.deepcopy(self.messages) if deepcopy_fields else self.messages,
+            "transcript": copy.deepcopy(self.transcript) if deepcopy_fields else self.transcript,
+            "subagents": copy.deepcopy(self.subagents) if deepcopy_fields else self.subagents,
         }
         if self.system_prompt:
             payload["system_prompt"] = self.system_prompt
             payload["system_prompt_workspace"] = self.system_prompt_workspace
         if self.model_selection:
-            payload["model_selection"] = copy.deepcopy(self.model_selection)
+            payload["model_selection"] = (
+                copy.deepcopy(self.model_selection)
+                if deepcopy_fields
+                else self.model_selection
+            )
         if self.last_usage:
-            payload["last_usage"] = copy.deepcopy(self.last_usage)
+            payload["last_usage"] = (
+                copy.deepcopy(self.last_usage) if deepcopy_fields else self.last_usage
+            )
+        if self.compaction_epoch > 0:
+            payload["compaction_epoch"] = int(self.compaction_epoch)
         return payload
 
     @classmethod
@@ -138,6 +147,12 @@ class Session:
             if isinstance(raw_model_selection, dict)
             else None
         )
+        raw_epoch = data.get("compaction_epoch")
+        compaction_epoch = (
+            raw_epoch
+            if isinstance(raw_epoch, int) and not isinstance(raw_epoch, bool) and raw_epoch >= 0
+            else 0
+        )
         return cls(
             id=str(data.get("id") or uuid4().hex),
             title=title,
@@ -151,6 +166,7 @@ class Session:
             subagents=subagents,
             last_usage=last_usage,
             tool_count=tool_count,
+            compaction_epoch=compaction_epoch,
             created_at=created_at,
             updated_at=updated_at,
         )
@@ -168,6 +184,7 @@ class Session:
         self.subagents.clear()
         self.last_usage = None
         self.tool_count = 0
+        self.compaction_epoch = 0
         now = utc_now_iso()
         self.created_at = now
         self.updated_at = now
@@ -177,6 +194,7 @@ class Session:
         usage: dict[str, Any] | None,
         *,
         model: str = "",
+        persist: bool = True,
     ) -> None:
         """持久化最近一轮模型返回的 Token 与缓存命中统计。"""
         if not isinstance(usage, dict):
@@ -211,9 +229,12 @@ class Session:
             "model": model or "",
             "message_count": len(self.messages),
         }
-        self.save()
+        if persist:
+            self.save()
 
-    def upsert_subagent(self, record: dict[str, Any]) -> None:
+    def upsert_subagent(
+        self, record: dict[str, Any], *, persist: bool = True
+    ) -> None:
         subagent_id = str(record.get("subagent_id") or "")
         if not subagent_id:
             return
@@ -221,10 +242,12 @@ class Session:
         for index, existing in enumerate(self.subagents):
             if existing.get("subagent_id") == subagent_id:
                 self.subagents[index] = copied
-                self.save()
+                if persist:
+                    self.save()
                 return
         self.subagents.append(copied)
-        self.save()
+        if persist:
+            self.save()
 
     def record_user(
         self,
@@ -299,6 +322,8 @@ class Session:
         index: int,
         summary: str,
         status: str,
+        *,
+        persist: bool = True,
     ) -> None:
         item = self._find_thinking(thinking_id)
         if item is None:
@@ -308,11 +333,13 @@ class Session:
             if record.get("index") == index:
                 record["summary"] = summary
                 record["status"] = status
-                self.save()
+                if persist:
+                    self.save()
                 return
         summaries.append({"index": index, "summary": summary, "status": status})
         summaries.sort(key=lambda record: record.get("index", 0))
-        self.save()
+        if persist:
+            self.save()
 
     def finish_thinking(
         self,
@@ -342,6 +369,44 @@ class Session:
             }
         )
         self.save()
+
+    def record_compaction(
+        self,
+        *,
+        task_id: str | None = None,
+        before_tokens: int,
+        after_tokens: int,
+        freed_percent: float,
+        compressed_message_count: int,
+        summary: str,
+        summary_model: str = "",
+        trigger: str = "auto",
+        before_task_id: str | None = None,
+    ) -> dict[str, Any]:
+        record: dict[str, Any] = {
+            "kind": "compaction",
+            "task_id": task_id or "",
+            "trigger": trigger,
+            "before_tokens": int(before_tokens),
+            "after_tokens": int(after_tokens),
+            "freed_percent": float(freed_percent),
+            "compressed_message_count": int(compressed_message_count),
+            "summary": summary,
+            "summary_model": summary_model or "",
+            "epoch": int(self.compaction_epoch),
+            "timestamp": utc_now_iso(),
+        }
+        if before_task_id:
+            insert_at = len(self.transcript)
+            for idx, item in enumerate(self.transcript):
+                if item.get("kind") == "user" and item.get("task_id") == before_task_id:
+                    insert_at = idx
+                    break
+            self.transcript.insert(insert_at, record)
+        else:
+            self.transcript.append(record)
+        self.save()
+        return record
 
     def record_tool_started(
         self,
@@ -399,6 +464,8 @@ class Session:
         data: dict[str, Any],
         error: dict[str, str] | None,
         duration_ms: int,
+        *,
+        persist: bool = True,
     ) -> None:
         record = {
             "kind": "tool",
@@ -416,10 +483,12 @@ class Session:
             item = self.transcript[index]
             if item.get("kind") == "tool" and item.get("tool_call_id") == tool_call_id:
                 self.transcript[index] = record
-                self.save()
+                if persist:
+                    self.save()
                 return
         self.transcript.append(record)
-        self.save()
+        if persist:
+            self.save()
 
 
 @dataclass
@@ -587,7 +656,8 @@ class TaskManager:
         target = session or self.session
         if not target.has_content:
             return
-        record = target.to_dict()
+        # 落盘到 JSON 字符串时不修改对象，跳过千万级字段 deepcopy；纯内存快照仍保留深拷贝隔离。
+        record = target.to_dict(deepcopy_fields=(self.store is None))
         self._summaries[target.id] = target.summary()
         if self.store is not None:
             self.store.save_record(record)

@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from app import __version__
-from app.agent import AgentRunner
+from app.agent import AgentRunner, build_system_prompt
 from app.attachments import (
     MAX_IMAGE_BYTES,
     AttachmentError,
@@ -26,6 +26,15 @@ from app.attachments import (
     detect_image_info,
 )
 from app.background_jobs import BackgroundJobManager
+from app.compaction import (
+    build_handover_messages,
+    calculate_compaction_threshold,
+    compute_compaction_metrics,
+    load_compaction_config,
+    minimum_valid_fixed_tokens,
+    save_compaction_config,
+    serialize_history_for_compaction,
+)
 from app.config import (
     PROJECT_ROOT,
     RESOURCE_ROOT,
@@ -38,16 +47,21 @@ from app.config import (
     user_mcp_config_file,
     user_sessions_dir,
 )
-from app.context_usage import build_context_usage_snapshot
+from app.context_usage import (
+    build_context_usage_snapshot,
+    estimate_system_baseline_tokens,
+)
 from app.mcp import McpManager
 from app.model import ModelClient, ModelError
 from app.model_manager import ModelManager, ModelSelection
 from app.schemas import (
+    CompactionConfigPayload,
     McpImportRequest,
     McpPromptGetRequest,
     McpServerPayload,
     McpServerToggleRequest,
     ModelSelectionRequest,
+    SessionCompactRequest,
     SessionRenameRequest,
     SkillToggleRequest,
     TaskCreateRequest,
@@ -327,9 +341,15 @@ def create_app(
             active_registry = task_registries[current_task_info["task_id"]]
         if active_registry is None:
             active_registry = resolved_mcp_manager.augment_registry(tool_registry)
+        ws_skills = _resolve_skills_workspace(session_obj=session_obj)
+        sys_prompt = session_obj.system_prompt or build_system_prompt(
+            ws_skills,
+            resolved_model_manager.describe_available_models(),
+            available_skills=resolved_skill_manager.prompt_index(ws_skills),
+        )
         context_usage = build_context_usage_snapshot(
             messages=session_obj.messages,
-            system_prompt=session_obj.system_prompt,
+            system_prompt=sys_prompt,
             tool_definitions=active_registry.definitions(),
             last_usage=session_obj.last_usage,
             context_window=context_window,
@@ -343,6 +363,7 @@ def create_app(
                 "version": __version__,
                 **models_info,
                 "context_usage": context_usage,
+                "compaction_config": load_compaction_config(config_file=resolved_config_file),
                 "tools": active_registry.describe(),
                 "skills": resolved_skill_manager.list_skills(
                     _resolve_skills_workspace(session_obj=session_obj)
@@ -775,8 +796,11 @@ def create_app(
                 )
         else:
             target_session = task_manager.session
+        current_task = task_manager.get_session_task(target_session.id)
         return {
             "subagents": subagent_manager.list_for_session(target_session),
+            "task_id": current_task.id if current_task is not None else None,
+            "task_status": current_task.state.value if current_task is not None else None,
         }
 
     @app.get("/api/subagents/{subagent_id}")
@@ -821,6 +845,151 @@ def create_app(
         return {
             "session": summary,
             **task_manager.list_sessions_payload(),
+        }
+
+    @app.get("/api/compaction/config")
+    async def get_compaction_config() -> dict[str, Any]:
+        return {
+            "compaction_config": load_compaction_config(config_file=resolved_config_file)
+        }
+
+    @app.put("/api/compaction/config")
+    async def update_compaction_config(payload: CompactionConfigPayload) -> Any:
+        if payload.mode == "ratio" and not (10 <= payload.ratio_percent <= 95):
+            return JSONResponse(
+                status_code=422,
+                content=_error_detail("窗口比例必须在 10% 到 95% 之间。"),
+            )
+        ws_skills = _resolve_skills_workspace(session_obj=task_manager.session)
+        active_registry = resolved_mcp_manager.augment_registry(tool_registry)
+        sys_prompt = task_manager.session.system_prompt or build_system_prompt(
+            ws_skills,
+            resolved_model_manager.describe_available_models(),
+            available_skills=resolved_skill_manager.prompt_index(ws_skills),
+        )
+        baseline = estimate_system_baseline_tokens(sys_prompt, active_registry.definitions())
+        min_required = minimum_valid_fixed_tokens(baseline)
+        sel = _session_selection(task_manager.session)
+        context_window, _src = resolved_model_manager.active_context_window(selection=sel)
+        if payload.enabled:
+            if payload.mode == "tokens" and payload.max_tokens < min_required:
+                return JSONResponse(
+                    status_code=422,
+                    content=_error_detail(
+                        f"固定压缩阈值（{payload.max_tokens} tokens）过低：当前系统提示词与工具定义本身已占约 "
+                        f"{baseline} tokens，请至少设为 {min_required} 以上（推荐 32K–512K）。"
+                    ),
+                )
+            if payload.mode == "ratio":
+                effective = calculate_compaction_threshold(context_window, payload.model_dump())
+                if effective < min_required:
+                    return JSONResponse(
+                        status_code=422,
+                        content=_error_detail(
+                            f"窗口比例 {payload.ratio_percent}%（约 {effective} tokens）低于最小安全阈值 "
+                            f"{min_required} tokens（基础系统与工具占用约 {baseline} tokens），请调高比例。"
+                        ),
+                    )
+        saved = save_compaction_config(
+            payload.model_dump(),
+            config_file=resolved_config_file,
+        )
+        return {"compaction_config": saved}
+
+    @app.post("/api/sessions/{session_id}/compact")
+    async def compact_session(
+        session_id: str,
+        payload: SessionCompactRequest | None = Body(default=None),
+    ) -> Any:
+        session_obj = task_manager.get_session_by_id(session_id)
+        if session_obj is None:
+            return JSONResponse(status_code=404, content=_error_detail(f"会话不存在：{session_id}"))
+        if task_manager.is_session_running(session_obj.id):
+            return JSONResponse(
+                status_code=409,
+                content=_error_detail("任务运行中暂不支持手动 /compact，请等待本轮结束或先停止任务。"),
+            )
+        if not session_obj.messages:
+            return JSONResponse(
+                status_code=422,
+                content=_error_detail("当前会话暂无可压缩的对话历史。"),
+            )
+
+        sel = _session_selection(session_obj)
+        active_model = app.state.model
+        if active_model is None:
+            await _ensure_models_initialized()
+            sel = _session_selection(session_obj)
+            try:
+                active_model = resolved_model_manager.build_client(selection=sel)
+            except ModelError as exc:
+                return JSONResponse(status_code=503, content=_error_detail(exc.message))
+
+        compact_fn = getattr(active_model, "compact_history", None)
+        if not callable(compact_fn):
+            return JSONResponse(
+                status_code=422,
+                content=_error_detail("当前模型客户端不支持上下文压缩。"),
+            )
+
+        extra_instructions = (payload.instructions if payload is not None else None) or None
+        prior_messages = list(session_obj.messages)
+        payload_text = serialize_history_for_compaction(
+            prior_messages,
+            extra_instructions=extra_instructions,
+        )
+        if not payload_text:
+            return JSONResponse(
+                status_code=422,
+                content=_error_detail("当前会话暂无可压缩的对话内容。"),
+            )
+
+        try:
+            summary_text = await compact_fn(
+                payload_text,
+                extra_instructions=extra_instructions,
+            )
+        except ModelError as exc:
+            return JSONResponse(status_code=422, content=_error_detail(exc.message))
+
+        models_info = resolved_model_manager.models_payload(selection=sel)
+        context_window, context_window_source = resolved_model_manager.active_context_window(
+            selection=sel
+        )
+        active_registry = resolved_mcp_manager.augment_registry(tool_registry)
+        system_prompt = session_obj.system_prompt or ""
+        new_messages = build_handover_messages(summary_text, continue_mode=False)
+        meta, after_snap = compute_compaction_metrics(
+            before_messages=prior_messages,
+            after_messages=new_messages,
+            system_prompt=system_prompt,
+            tool_definitions=active_registry.definitions(),
+            before_last_usage=session_obj.last_usage,
+            context_window=context_window,
+            context_window_source=context_window_source,
+            model=models_info.get("model") or "",
+            model_display=models_info.get("model_display") or "",
+            summary_text=summary_text,
+        )
+        session_obj.messages = new_messages
+        session_obj.last_usage = None
+        session_obj.compaction_epoch = (
+            int(getattr(session_obj, "compaction_epoch", 0) or 0) + 1
+        )
+        summary_display = resolved_model_manager.active_summary_display(selection=sel)
+        comp_record = session_obj.record_compaction(
+            before_tokens=meta["before_tokens"],
+            after_tokens=meta["after_tokens"],
+            freed_percent=meta["freed_percent"],
+            compressed_message_count=meta["compressed_message_count"],
+            summary=summary_text,
+            summary_model=summary_display,
+            trigger="manual",
+        )
+        return {
+            "compaction": comp_record,
+            "context_usage": after_snap,
+            "session": session_obj.summary(),
         }
 
     @app.delete("/api/sessions/{session_id}")
@@ -983,6 +1152,8 @@ def create_app(
             context_window_source=context_window_source,
             model_label=resolved_model_manager.active_model_label(selection=task_selection),
             model_display=resolved_model_manager.active_model_display(selection=task_selection),
+            compaction_config=load_compaction_config(config_file=resolved_config_file),
+            summary_model_display=resolved_model_manager.active_summary_display(selection=task_selection),
         )
         task_manager.start_runner(task, runner.run())
         return {
@@ -1162,7 +1333,7 @@ def create_app(
             task = await task_manager.stop_task(task_id)
         except TaskNotFoundError as exc:
             return JSONResponse(status_code=404, content=_error_detail(str(exc)))
-        await subagent_manager.stop_for_task(task.id)
+        await subagent_manager.stop_for_session(task.session_id)
         return {
             "task_id": task.id,
             "status": task.state.value,

@@ -216,6 +216,21 @@ def _extract_measured_total(last_usage: dict[str, Any] | None) -> int | None:
     return combined if combined > 0 else None
 
 
+def estimate_system_baseline_tokens(
+    system_prompt: str | None = None,
+    tool_definitions: list[dict[str, Any]] | None = None,
+) -> int:
+    """估算系统提示词与工具定义占用的基础 Token 基准。"""
+    est_sys = estimate_text_tokens(system_prompt or "")
+    if tool_definitions:
+        try:
+            tools_json = json.dumps(tool_definitions, ensure_ascii=False)
+        except (TypeError, ValueError):
+            tools_json = str(tool_definitions)
+        est_sys += estimate_text_tokens(tools_json)
+    return est_sys
+
+
 def build_context_usage_snapshot(
     *,
     messages: list[dict[str, Any]] | None = None,
@@ -251,6 +266,7 @@ def build_context_usage_snapshot(
         elif isinstance(raw_prompt, (int, float)) and raw_prompt > 0 and cached_tokens > 0:
             cache_hit_rate = round(cached_tokens / float(raw_prompt), 4)
 
+    est_sys = estimate_system_baseline_tokens(system_prompt, tool_definitions)
     if not msgs and delta <= 0:
         return {
             "used_tokens": 0,
@@ -262,6 +278,7 @@ def build_context_usage_snapshot(
             "level": "safe",
             "used_source": "empty",
             "streaming": bool(streaming),
+            "baseline_tokens": est_sys,
             "breakdown": {"system": 0, "history": 0, "tools": 0},
             "cached_tokens": 0,
             "cache_hit_rate": 0.0,
@@ -269,14 +286,6 @@ def build_context_usage_snapshot(
             "model": model,
             "model_display": model_display or model,
         }
-
-    est_sys = estimate_text_tokens(system_prompt or "")
-    if tool_definitions:
-        try:
-            tools_json = json.dumps(tool_definitions, ensure_ascii=False)
-        except (TypeError, ValueError):
-            tools_json = str(tool_definitions)
-        est_sys += estimate_text_tokens(tools_json)
 
     est_hist = delta
     est_tool = 0
@@ -324,6 +333,7 @@ def build_context_usage_snapshot(
         "level": level,
         "used_source": used_source,
         "streaming": bool(streaming),
+        "baseline_tokens": est_sys,
         "breakdown": breakdown,
         "cached_tokens": cached_tokens,
         "cache_hit_rate": cache_hit_rate,

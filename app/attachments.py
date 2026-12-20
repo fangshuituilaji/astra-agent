@@ -13,6 +13,8 @@ from typing import Any
 from urllib.parse import unquote
 from uuid import uuid4
 
+from app.sessions import atomic_write_bytes, atomic_write_text
+
 
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_ATTACHMENTS_PER_MESSAGE = 6
@@ -212,23 +214,11 @@ class AttachmentStore:
             **info.to_dict(),
             "ext": ext,
         }
-        tmp_blob = self.attachments_dir / f".{attachment_id}.{os.getpid()}.blob.tmp"
-        tmp_meta = self.attachments_dir / f".{attachment_id}.{os.getpid()}.meta.tmp"
-        try:
-            tmp_blob.write_bytes(data)
-            os.replace(tmp_blob, blob_path)
-            tmp_meta.write_text(
-                json.dumps(meta_payload, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-            os.replace(tmp_meta, meta_path)
-        finally:
-            for tmp in (tmp_blob, tmp_meta):
-                if tmp.exists():
-                    try:
-                        tmp.unlink()
-                    except OSError:
-                        pass
+        atomic_write_bytes(blob_path, data)
+        atomic_write_text(
+            meta_path,
+            json.dumps(meta_payload, ensure_ascii=False, indent=2),
+        )
         return info
 
     def save_file(

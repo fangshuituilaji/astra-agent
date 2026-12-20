@@ -10,7 +10,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+
+from app.sessions import atomic_write_text
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -101,18 +102,8 @@ def update_user_config(
             merged.pop(key, None)
         else:
             merged[key] = value
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.parent / f".{target.name}.{os.getpid()}.{uuid4().hex}.tmp"
     serialized = json.dumps(merged, ensure_ascii=False, indent=2)
-    try:
-        tmp.write_text(serialized, encoding="utf-8")
-        os.replace(tmp, target)
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
+    atomic_write_text(target, serialized)
     return merged
 
 

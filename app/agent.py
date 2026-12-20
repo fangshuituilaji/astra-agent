@@ -10,8 +10,16 @@ import logging
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, TypeVar
 from uuid import uuid4
 
-from app.context_usage import DEFAULT_CONTEXT_WINDOW, build_context_usage_snapshot
 from app.attachments import snapshot_markdown_workspace_images
+from app.compaction import (
+    build_handover_messages,
+    compute_compaction_metrics,
+    is_handover_prefix_only,
+    normalize_compaction_config,
+    serialize_history_for_compaction,
+    should_compact_context,
+)
+from app.context_usage import DEFAULT_CONTEXT_WINDOW, build_context_usage_snapshot
 from app.model import ModelClient, ModelError
 from app.schemas import TaskState, ToolCallRequest
 from app.sessions import normalize_workspace_key
@@ -60,7 +68,9 @@ def build_system_prompt(
         "3. 普通短命令直接调用 run_command 执行；对于模型训练、长编译、持续构建等长时间运行的指令，"
         "使用 run_command(background=true) 在后台启动，并用 command_status 追踪日志进度或用 stop_command 终止；不要执行需要交互输入的命令。\n"
         "4. 当任务可以拆分、并行调研或需要不同专长模型协作时，你可以自主调用 run_subagent 派发子 Agent，"
-        "并按需通过 model 和 reasoning_effort 参数为子 Agent 定义模型（留空则沿用当前主模型），用 subagent_status 查询后台子 Agent 进展。"
+        "并按需通过 model 和 reasoning_effort 参数为子 Agent 定义模型（留空则沿用当前主模型），"
+        "用 subagent_status 查询后台子 Agent 进展，用 stop_subagent 立即停止指定或全部运行中的子 Agent。"
+        "设 background=true 派发后，子 Agent 会在完成或失败时自动通过通知唤醒主 Agent 汇总结果，无需循环轮询 subagent_status（若无其他即时步骤可先简洁回复并结束本轮）。"
         "子 Agent 具备与你相同的本地文件/命令工具能力，其进展会实时显示在「任务」视图中（只读不可被用户修改，也不调用思考摘要模型）。\n"
         "5. 每次工具调用后，根据返回结果决定下一步：继续调用工具，或给出最终回复。\n"
         "6. 工具失败时说明可读原因，并根据错误决定重试、调整方案或结束任务。\n"
@@ -125,6 +135,8 @@ class AgentRunner:
         context_window_source: str = "default",
         model_label: str = "",
         model_display: str = "",
+        compaction_config: dict[str, Any] | None = None,
+        summary_model_display: str = "",
     ) -> None:
         self.task = task
         self.session = session
@@ -147,6 +159,8 @@ class AgentRunner:
         self._context_window_source = context_window_source or "default"
         self._model_label = model_label or ""
         self._model_display = model_display or model_label or ""
+        self._compaction_config = normalize_compaction_config(compaction_config)
+        self._summary_model_display = summary_model_display or ""
         self._thinking: ThinkingTracker | None = None
         self._title_task: asyncio.Task[None] | None = None
         self._active_stream: tuple[str, list[str]] | None = None
@@ -168,6 +182,108 @@ class AgentRunner:
     def _supports_content_delta(cls, stream_fn: Any) -> bool:
         return cls._supports_stream_param(stream_fn, "on_content_delta")
 
+    def _current_cache_key(self) -> str:
+        epoch = int(getattr(self.session, "compaction_epoch", 0) or 0)
+        return (
+            f"myagent-{self.session.id}-c{epoch}"
+            if epoch > 0
+            else f"myagent-{self.session.id}"
+        )
+
+    async def _maybe_compact(
+        self,
+        *,
+        pending_user_message: dict[str, Any] | None = None,
+        continue_mode: bool = False,
+    ) -> bool:
+        """若当前上下文已达到阈值，则用思考摘要模型全量压缩并在同会话无缝接力。"""
+        prior_messages = list(self.session.messages)
+        if not prior_messages or is_handover_prefix_only(prior_messages):
+            return False
+
+        system_prompt = self.session.system_prompt or self._resolve_system_prompt()
+        tool_defs = self.registry.definitions()
+        probe_messages = (
+            prior_messages + [pending_user_message]
+            if pending_user_message is not None
+            else prior_messages
+        )
+        snap = build_context_usage_snapshot(
+            messages=probe_messages,
+            system_prompt=system_prompt,
+            tool_definitions=tool_defs,
+            last_usage=self.session.last_usage,
+            context_window=self._context_window,
+            context_window_source=self._context_window_source,
+            model=self._model_label,
+            model_display=self._model_display,
+            streaming=True,
+        )
+        triggered, threshold = should_compact_context(
+            int(snap.get("used_tokens") or 0),
+            self._context_window,
+            self._compaction_config,
+        )
+        if not triggered:
+            return False
+
+        compact_fn = getattr(self.model, "compact_history", None)
+        if not callable(compact_fn):
+            raise ModelError("当前模型客户端不支持上下文自动压缩。")
+
+        payload_text = serialize_history_for_compaction(prior_messages)
+        if not payload_text:
+            return False
+
+        logger.info(
+            "触发上下文全量压缩 task=%s session=%s used=%s threshold=%s",
+            self.task.id,
+            self.session.id,
+            snap.get("used_tokens"),
+            threshold,
+        )
+        summary_text = await self._await_or_stop(compact_fn(payload_text))
+        handover = build_handover_messages(summary_text, continue_mode=continue_mode)
+        new_messages = (
+            handover + [pending_user_message]
+            if pending_user_message is not None
+            else handover
+        )
+        meta, _after_snap = compute_compaction_metrics(
+            before_messages=prior_messages,
+            after_messages=new_messages,
+            system_prompt=system_prompt,
+            tool_definitions=tool_defs,
+            before_last_usage=self.session.last_usage,
+            context_window=self._context_window,
+            context_window_source=self._context_window_source,
+            model=self._model_label,
+            model_display=self._model_display,
+            summary_text=summary_text,
+        )
+        self.session.messages = new_messages
+        self.session.last_usage = None
+        self.session.compaction_epoch = (
+            int(getattr(self.session, "compaction_epoch", 0) or 0) + 1
+        )
+        comp_record = self.session.record_compaction(
+            task_id=self.task.id,
+            before_tokens=meta["before_tokens"],
+            after_tokens=meta["after_tokens"],
+            freed_percent=meta["freed_percent"],
+            compressed_message_count=meta["compressed_message_count"],
+            summary=summary_text,
+            summary_model=self._summary_model_display,
+            trigger="auto",
+            before_task_id=self.task.id if pending_user_message is not None else None,
+        )
+        event_payload = dict(comp_record)
+        if pending_user_message is not None:
+            event_payload["before_task_id"] = self.task.id
+        await self.task.publish("context.compacted", event_payload)
+        await self._publish_context_usage(streaming=True)
+        return True
+
     async def run(self) -> None:
         task = self.task
         logger.info("任务开始 task=%s workspace=%s", task.id, task.workspace)
@@ -178,11 +294,24 @@ class AgentRunner:
         }
         if task.attachments:
             user_message["attachments"] = copy.deepcopy(task.attachments)
-        self.session.messages.append(user_message)
-        self.session.save()
-        await self._publish_context_usage(streaming=True)
         self._maybe_start_title_generation()
         try:
+            self._raise_if_stopped()
+            compacted_pre_turn = False
+            try:
+                compacted_pre_turn = await self._maybe_compact(
+                    pending_user_message=user_message,
+                    continue_mode=False,
+                )
+            except TaskSteered:
+                self.session.messages.append(user_message)
+                self.session.save()
+                await self._apply_pending_steers()
+                compacted_pre_turn = True
+            if not compacted_pre_turn:
+                self.session.messages.append(user_message)
+                self.session.save()
+                await self._publish_context_usage(streaming=True)
             while True:
                 self._raise_if_stopped()
                 if self.task.steer_requested:
@@ -220,7 +349,7 @@ class AgentRunner:
 
                 stream_kwargs: dict[str, Any] = {}
                 if self._supports_stream_param(self.model.stream, "cache_key"):
-                    stream_kwargs["cache_key"] = f"myagent-{self.session.id}"
+                    stream_kwargs["cache_key"] = self._current_cache_key()
                 if self._supports_content_delta(self.model.stream):
                     stream_coro = self.model.stream(
                         self._chat_messages(),
@@ -268,6 +397,18 @@ class AgentRunner:
                             extra_images=steered.extra_images
                         )
                         continue
+                    self._raise_if_stopped()
+                    if self.task.steer_requested:
+                        await self._apply_pending_steers()
+                        continue
+                    try:
+                        await self._maybe_compact(
+                            pending_user_message=None,
+                            continue_mode=True,
+                        )
+                    except TaskSteered:
+                        await self._apply_pending_steers()
+                        continue
                     continue
 
                 self._active_stream = None
@@ -312,7 +453,7 @@ class AgentRunner:
                 )
                 return
         except TaskStopped:
-            await self._safe_stop_subagents()
+            await self._safe_stop_subagents(stop_session=True)
             await self._finalize_partial_stream()
             await self._safe_cancel_thinking()
             await self._safe_cancel_title()
@@ -345,7 +486,7 @@ class AgentRunner:
                 {"message": exc.message},
             )
         except asyncio.CancelledError:
-            await self._safe_stop_subagents()
+            await self._safe_stop_subagents(stop_session=True)
             await self._finalize_partial_stream()
             await self._safe_cancel_thinking()
             await self._safe_cancel_title()
@@ -363,7 +504,12 @@ class AgentRunner:
             )
             raise
         except Exception as exc:  # noqa: BLE001 - 任务边界必须兜底，服务不能退出
-            logger.warning("任务异常 task=%s type=%s", task.id, type(exc).__name__)
+            logger.warning(
+                "任务异常 task=%s type=%s",
+                task.id,
+                type(exc).__name__,
+                exc_info=True,
+            )
             await self._safe_stop_subagents()
             await self._finalize_partial_stream()
             await self._safe_cancel_thinking()
@@ -673,7 +819,7 @@ class AgentRunner:
         if reasoning_content is not None:
             assistant_message["reasoning_content"] = reasoning_content
         self.session.messages.append(assistant_message)
-        self.session.record_usage(usage, model=self._model_label)
+        self.session.record_usage(usage, model=self._model_label, persist=False)
         self.session.save()
         await self._publish_context_usage(streaming=True)
 
@@ -843,6 +989,7 @@ class AgentRunner:
                 result.data,
                 error,
                 result.duration_ms,
+                persist=False,
             )
             await task.publish(
                 "tool.finished",
@@ -935,6 +1082,7 @@ class AgentRunner:
             result.data,
             error,
             result.duration_ms,
+            persist=False,
         )
         await task.publish(
             "tool.finished",
@@ -1129,12 +1277,15 @@ class AgentRunner:
         except asyncio.CancelledError:
             pass
 
-    async def _safe_stop_subagents(self) -> None:
+    async def _safe_stop_subagents(self, *, stop_session: bool = False) -> None:
         manager = self.subagent_manager
         if manager is None:
             return
         try:
-            await manager.stop_for_task(self.task.id)
+            if stop_session and self.session.id:
+                await manager.stop_for_session(self.session.id)
+            else:
+                await manager.stop_for_task(self.task.id)
         except (asyncio.CancelledError, Exception):  # noqa: BLE001
             pass
 

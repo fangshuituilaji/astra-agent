@@ -222,7 +222,9 @@ class ThinkingTracker:
             "summary": "",
             "status": "pending",
         }
-        self.session.update_thinking_summary(self.thinking_id, index, "", "pending")
+        self.session.update_thinking_summary(
+            self.thinking_id, index, "", "pending", persist=False
+        )
         task = asyncio.create_task(
             self._run_summary(index, chunk),
             name=f"summary-{self.thinking_id}-{index}",

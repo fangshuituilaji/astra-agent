@@ -174,11 +174,18 @@ async def run_command(params: RunCommandArgs, ctx: ToolContext) -> dict:
                 "当前环境未启用后台任务管理器，无法后台启动命令。",
                 {"command": command},
             )
+        on_started_cb = (
+            (lambda started_job: ctx.task.register_background_job(started_job.job_id))
+            if ctx.task is not None
+            and callable(getattr(ctx.task, "register_background_job", None))
+            else None
+        )
         try:
             job = await ctx.job_manager.start(
                 command=command,
                 workspace=root,
                 initial_wait=params.initial_wait_seconds,
+                on_started=on_started_cb,
             )
         except RuntimeError as exc:
             raise ToolError("background_limit", str(exc), {"command": command}) from exc

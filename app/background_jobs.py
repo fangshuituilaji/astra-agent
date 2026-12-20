@@ -9,7 +9,7 @@ import logging
 import os
 from pathlib import Path
 import time
-from typing import Any
+from typing import Any, Callable
 from uuid import uuid4
 
 from app.events import utc_now_iso
@@ -86,6 +86,8 @@ class BackgroundJobManager:
         command: str,
         workspace: str,
         initial_wait: float = 1.0,
+        *,
+        on_started: Callable[[BackgroundJob], None] | None = None,
     ) -> BackgroundJob:
         if self._running_count() >= MAX_CONCURRENT_JOBS:
             raise RuntimeError(
@@ -113,6 +115,8 @@ class BackgroundJobManager:
             _process=process,
         )
         self._jobs[job_id] = job
+        if on_started is not None:
+            on_started(job)
         job._monitor_task = asyncio.create_task(
             self._monitor_job(job), name=f"myagent-bg-{job_id}"
         )

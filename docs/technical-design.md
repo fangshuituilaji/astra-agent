@@ -1,6 +1,6 @@
 # MyAgent 技术文档
 
-> 当前基线版本：`v0.8.0`（开发中，对应 [产品总览](./product-overview.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
+> 当前基线版本：**`v0.9.0`（开发中**，对应 [产品总览](./product-overview.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)）
 >
 > 写作约定：本文件仅保留**全局架构与跨模块契约**（技术栈、目录树、API/SSE 总表、数据格式、环境变量、安全边界与构建命令）；**各单功能的实现逻辑（对应代码锚点、自然语言流程图与论文式伪代码）统一维护在 [需求卡片/已实现需求/_索引.md](./需求卡片/已实现需求/_索引.md)**，不再在此处重复展开。已有内容使用正常字重；当前版本新增的全局架构/契约使用**粗体**标注，发布后转为正常字重。
 
@@ -49,10 +49,11 @@ FastAPI（app/main.py）
 ```text
 myagent/
 ├─ app/
-│  ├─ __init__.py             # 版本号 __version__（当前 0.8.0）
+│  ├─ __init__.py             # 版本号 __version__（**当前 0.9.0**）
 │  ├─ main.py                 # FastAPI 入口、防缓存静态服务、REST API 与 SSE
-│  ├─ config.py               # 环境变量、~/.myagent 路径分层（含全局 Skills 与 mcp.json 路径）、config.json 与旧配置迁移
-│  ├─ context_usage.py        # 上下文窗口解析、Token 估算与校准快照
+│  ├─ config.py               # 环境变量、~/.myagent 路径分层（含全局 Skills 与 mcp.json 路径）、config.json（**含上下文压缩设置**）与旧配置迁移
+│  ├─ context_usage.py        # 上下文窗口解析、Token 估算与校准快照（**含系统基础占用估算**）
+│  ├─ **compaction.py**       # **半窗/固定阈值上下文全量压缩、去系统提示词序列化与接力构造**
 │  ├─ attachments.py          # 图片魔数校验、宽高解析与不可变附件存储
 │  ├─ background_jobs.py      # 后台长耗时命令与落盘日志管理
 │  ├─ skills.py           # Skills 发现、frontmatter 解析、启停持久化与根目录边界校验
@@ -79,7 +80,7 @@ myagent/
 │  ├─ version-control.md      # 版本控制文档
 │  ├─ testing.md              # 测试规范与聚焦模块映射
 │  └─ 需求卡片/                # _模板.md / 已实现需求/（含 _索引.md 与 6 分类） / 待实现需求/
-├─ tests/                     # 18 个聚焦测试模块 + support/fake_openai_server.py + support/fake_mcp_server.py
+├─ tests/                     # **19 个聚焦测试模块** + support/fake_openai_server.py + support/fake_mcp_server.py
 └─ requirements.txt / requirements-build.txt / .env.example / AGENTS.md / README.md
 ```
 
@@ -90,7 +91,9 @@ myagent/
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `GET` | `/`、`/static/{path}` | 注入 12 位 SHA256 `?v=<hash>` 的首页与 `no-store` 静态资源 |
-| `GET` | `/api/state` | 指定（可选 `?session_id=`）或当前会话、并发摘要、模型与 `context_usage` 快照 |
+| `GET` | `/api/state` | 指定（可选 `?session_id=`）或当前会话、并发摘要、模型与 `context_usage`/**`compaction_config`** 快照 |
+| **`GET` / `PUT`** | **`/api/compaction/config`** | **读取与持久化上下文自动压缩开关及阈值（按比例或固定 Token，校验基础占用下限）** |
+| **`POST`** | **`/api/sessions/{session_id}/compact`** | **同会话手动执行 `/compact` 全量上下文压缩（运行中 `409`，空/失败 `422`）** |
 | `GET` | `/api/models` | 可用模型目录（`?refresh=1` 强刷）与目标会话模型选择 |
 | `PATCH` | `/api/models/selection` | 按 `session_id` 切换主模型、effort 与摘要模型（运行中 `409`，非法 `422`） |
 | `POST` / `GET` | `/api/attachments`、`/api/attachments/{attachment_id}` | 上传（魔数校验、10 MB）与读取持久化图片附件 |
@@ -109,14 +112,14 @@ myagent/
 
 统一包含 `type`、`task_id`、`timestamp`、`data` 与递增 `id`：
 - 任务生命周期：`task.state`、`task.steered`、`task.completed`、`task.failed`、`task.stopped`
-- 会话与上下文：`session.title_updated`、`context.usage`
+- 会话与上下文：`session.title_updated`、`context.usage`、**`context.compacted`**
 - 思考流：`model.thinking.started`、`model.thinking.delta`、`model.thinking.summary`、`model.thinking.finished`
 - 正文流：`model.message.started`、`model.message.delta`、`model.message`
 - 工具与子 Agent：`tool.started`、`tool.finished`、`subagent.started`、`subagent.updated`、`subagent.finished`
 
 ## 5. 核心数据格式与状态机
 
-- **会话 JSON**（`~/.myagent/sessions/<session_id>.json`）：含 `version`、`id`（正则 `^[A-Za-z0-9_-]{8,64}$`）、`title`、`title_source`（`draft`/`pending`/`auto`/`fallback`/`user`）、`workspace`、`created_at`/`updated_at`、`tool_count`、`system_prompt`/`system_prompt_workspace`、`model_selection`、`last_usage`、`messages`、`transcript`、`subagents`。
+- **会话 JSON**（`~/.myagent/sessions/<session_id>.json`）：含 `version`、`id`（正则 `^[A-Za-z0-9_-]{8,64}$`）、`title`、`title_source`（`draft`/`pending`/`auto`/`fallback`/`user`）、`workspace`、`created_at`/`updated_at`、`tool_count`、`system_prompt`/`system_prompt_workspace`、`model_selection`、`last_usage`、**`compaction_epoch`**、`messages`、`transcript`、`subagents`。
 - **内置工具统一返回**：`{"ok": true|false, "data": {}, "error": null|{"code": ..., "message": ...}, "duration_ms": 12}`（主工具含 `read_file`、`write_file`、`list_files`、`run_command`、`command_status`、`stop_command`、`run_subagent`、`subagent_status`、`load_skill`、`read_skill_resource`，及按任务快照挂载的 `mcp__*` / `mcp_list_resources` / `mcp_read_resource`；子 Agent 挂载基础 6 工具与有效 MCP 工具/资源快照，不含递归与 Skills 工具）。
 - **任务状态机**（终态不可逆，停止操作幂等）：`pending → running → completed | failed | stopped`。
 

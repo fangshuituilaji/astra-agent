@@ -331,6 +331,7 @@
       <button class="tools-tab-btn active" id="toolsTabBtnBuiltin" type="button" role="tab" aria-selected="true" data-tools-tab="builtin">内置工具</button>
       <button class="tools-tab-btn" id="toolsTabBtnSkills" type="button" role="tab" aria-selected="false" data-tools-tab="skills">Skills <span class="tools-tab-badge" id="skillsTabCount">0</span></button>
       <button class="tools-tab-btn" id="toolsTabBtnMcp" type="button" role="tab" aria-selected="false" data-tools-tab="mcp">MCP <span class="tools-tab-badge" id="mcpTabCount" hidden>0</span></button>
+      <button class="tools-tab-btn" id="toolsTabBtnCompaction" type="button" role="tab" aria-selected="false" data-tools-tab="compaction">上下文压缩</button>
     </div>
     <div class="tools-modal-body">
       <div class="tools-tab-panel" id="toolsTabBuiltin" data-tools-panel="builtin">
@@ -462,6 +463,59 @@
 
         <div class="mcp-empty" id="mcpEmptyHint" hidden>尚未配置任何 MCP Server。点击上方「+ 添加 MCP」或「导入 JSON」即可接入外部工具与资源。</div>
         <div class="mcp-server-list" id="mcpServerList"></div>
+      </div>
+
+      <div class="tools-tab-panel" id="toolsTabCompaction" data-tools-panel="compaction" hidden>
+        <form class="compaction-panel" id="compactionConfigForm" novalidate>
+          <div class="compaction-hero">
+            <div class="compaction-hero-copy">
+              <div class="tools-modal-label">半窗自动全量压缩与接力重置</div>
+              <p class="compaction-desc">达到阈值或输入 <code>/compact</code> 时，仅把真实对话、用户原话与工具输入输出交由「思考摘要模型」浓缩为接力提示词（不传系统提示词），在当前会话内无缝开启新起点。若摘要模型超出上限或报错，将直接停止任务以保护原上下文。</p>
+            </div>
+            <label class="mcp-switch-label compaction-toggle" title="启用/关闭自动上下文压缩">
+              <input type="checkbox" id="compactionEnabledInput" checked>
+              <span id="compactionEnabledLabel">已开启</span>
+            </label>
+          </div>
+
+          <div class="compaction-mode-card">
+            <label class="compaction-mode-option">
+              <input type="radio" name="compactionMode" id="compactionModeRatio" value="ratio" checked>
+              <div class="compaction-mode-body">
+                <div class="compaction-mode-title">按模型上下文窗口比例（推荐 · 默认 50%）</div>
+                <div class="compaction-input-row">
+                  <input type="number" id="compactionRatioInput" min="10" max="95" step="1" value="50">
+                  <span class="compaction-unit">%（范围 10% – 95%）</span>
+                </div>
+              </div>
+            </label>
+
+            <label class="compaction-mode-option">
+              <input type="radio" name="compactionMode" id="compactionModeTokens" value="tokens">
+              <div class="compaction-mode-body">
+                <div class="compaction-mode-title">按固定 Token 长度上限（如 1M 模型常用 512K）</div>
+                <div class="compaction-input-row">
+                  <input type="number" id="compactionTokensInput" min="8192" max="10000000" step="1" value="512000">
+                  <span class="compaction-unit">tokens</span>
+                </div>
+                <div class="compaction-presets" id="compactionTokenPresets">
+                  <button type="button" class="compaction-preset-btn" data-tokens="16000">16K</button>
+                  <button type="button" class="compaction-preset-btn" data-tokens="64000">64K</button>
+                  <button type="button" class="compaction-preset-btn" data-tokens="128000">128K</button>
+                  <button type="button" class="compaction-preset-btn" data-tokens="256000">256K</button>
+                  <button type="button" class="compaction-preset-btn" data-tokens="512000">512K</button>
+                </div>
+              </div>
+            </label>
+          </div>
+
+          <div class="compaction-preview" id="compactionPreviewText">当前模型生效阈值：约 64K tokens</div>
+          <div class="mcp-form-error" id="compactionConfigError" hidden></div>
+          <div class="compaction-foot">
+            <span class="compaction-slash-tip">快捷指令：在输入框键入 <code>/compact</code> 可随时手动压缩</span>
+            <button class="mcp-action-btn primary" id="compactionSaveBtn" type="submit">保存设置</button>
+          </div>
+        </form>
       </div>
     </div>
   </div>

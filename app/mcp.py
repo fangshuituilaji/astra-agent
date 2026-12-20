@@ -23,6 +23,7 @@ import httpx
 from app import __version__
 from app.config import user_mcp_config_file
 from app.events import utc_now_iso
+from app.sessions import atomic_write_text
 from app.tools.base import ToolError
 from app.tools.commands import _windows_no_window_kwargs, terminate_process
 from app.tools.registry import ToolRegistry, clone_with_specs
@@ -446,21 +447,13 @@ class McpConfigStore:
 
     def save(self, mcp_servers: Mapping[str, Mapping[str, Any]]) -> None:
         target = self.config_file
-        target.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "mcpServers": {
                 str(k): copy.deepcopy(dict(v)) for k, v in mcp_servers.items()
             }
         }
-        tmp = target.parent / f".{target.name}.{os.getpid()}.{uuid4().hex}.tmp"
         serialized = json.dumps(payload, ensure_ascii=False, indent=2)
-        try:
-            tmp.write_text(serialized, encoding="utf-8")
-            os.replace(tmp, target)
-        finally:
-            if tmp.exists():
-                with contextlib.suppress(OSError):
-                    tmp.unlink()
+        atomic_write_text(target, serialized)
 
 
 class _SseEventParser:

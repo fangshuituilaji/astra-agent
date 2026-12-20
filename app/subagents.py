@@ -34,6 +34,7 @@ T = TypeVar("T")
 MAX_CONCURRENT_SUBAGENTS = 8
 MAX_SUBAGENT_WAIT_SECONDS = 60.0
 STREAM_PUBLISH_INTERVAL_SECONDS = 0.25
+SUBAGENT_PERSIST_INTERVAL_SECONDS = 2.0
 SUBAGENT_FINISHED_TTL_SECONDS = 300.0
 
 SubAgentModelFactory = Callable[
@@ -160,12 +161,18 @@ def sanitize_loaded_subagents(records: list[dict[str, Any]]) -> list[dict[str, A
 
 @dataclass
 class _SubAgentToolTask:
-    """为子 Agent 工具调用提供独立的前台子进程句柄与停止信号。"""
+    """为子 Agent 工具调用提供独立的前台子进程、后台任务登记与停止信号。"""
 
     id: str
     workspace: str
     stop_event: asyncio.Event
     current_process: asyncio.subprocess.Process | None = None
+    background_job_ids: list[str] = field(default_factory=list)
+
+    def register_background_job(self, job_id: str) -> None:
+        cleaned = (job_id or "").strip()
+        if cleaned and cleaned not in self.background_job_ids:
+            self.background_job_ids.append(cleaned)
 
 
 @dataclass
@@ -202,6 +209,9 @@ class SubAgentRecord:
     _runner_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _tool_task: _SubAgentToolTask | None = field(default=None, repr=False)
     _registry: ToolRegistry | None = field(default=None, repr=False)
+    _stop_reason: str | None = field(default=None, repr=False)
+    _last_persisted_monotonic: float = field(default=0.0, repr=False)
+    _stopped_job_ids: list[str] = field(default_factory=list, repr=False)
 
     @property
     def is_terminal(self) -> bool:
@@ -220,7 +230,9 @@ class SubAgentRecord:
         )
         return round(max(0.0, end - self._started_monotonic), 1)
 
-    def request_stop(self) -> None:
+    def request_stop(self, reason: str | None = None) -> None:
+        if reason and not self._stop_reason:
+            self._stop_reason = reason
         self._stop_event.set()
 
     def summary_snapshot(self) -> dict[str, Any]:
@@ -289,10 +301,11 @@ class SubAgentManager:
         ) = None
 
     def build_registry(self, registry_override: ToolRegistry | None = None) -> ToolRegistry:
-        """构建子 Agent 本次运行使用的工具快照（禁止递归及 Skills 读取工具）。"""
+        """构建子 Agent 本次运行使用的工具快照（禁止递归、停用控制及 Skills 读取工具）。"""
         forbidden = (
             "run_subagent",
             "subagent_status",
+            "stop_subagent",
             "load_skill",
             "read_skill_resource",
         )
@@ -303,6 +316,22 @@ class SubAgentManager:
                 self.base_registry, exclude_names=forbidden
             )
         return self.base_registry.clone(exclude_names=forbidden)
+
+    def _persist_subagent(
+        self,
+        session: "Session",
+        record: SubAgentRecord,
+        *,
+        force: bool = False,
+    ) -> None:
+        """写入内存会话快照，并按节流间隔或关键状态切换落盘，减少大历史会话卡顿。"""
+        now = time.monotonic()
+        should_persist = force or (
+            (now - record._last_persisted_monotonic) >= SUBAGENT_PERSIST_INTERVAL_SECONDS
+        )
+        session.upsert_subagent(record.to_persisted_dict(), persist=should_persist)
+        if should_persist:
+            record._last_persisted_monotonic = now
 
     def _running_count(self) -> int:
         return sum(
@@ -406,7 +435,7 @@ class SubAgentManager:
         )
         record._registry = self.build_registry(registry)
         self._records[subagent_id] = record
-        session.upsert_subagent(record.to_persisted_dict())
+        self._persist_subagent(session, record, force=True)
         record._runner_task = asyncio.create_task(
             self._run_subagent(record, parent_task, session, client),
             name=f"myagent-subagent-{subagent_id}",
@@ -441,13 +470,19 @@ class SubAgentManager:
                 pass
         return record
 
-    async def stop_subagent(self, subagent_id: str) -> SubAgentRecord | None:
+    async def stop_subagent(
+        self,
+        subagent_id: str,
+        *,
+        reason: str | None = None,
+        stop_jobs: bool = True,
+    ) -> SubAgentRecord | None:
         record = self._records.get((subagent_id or "").strip())
         if record is None:
             return None
         if record.is_terminal:
             return record
-        record.request_stop()
+        record.request_stop(reason=reason)
         if (
             record._tool_task is not None
             and record._tool_task.current_process is not None
@@ -464,9 +499,32 @@ class SubAgentManager:
                 runner.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await runner
+        if (
+            stop_jobs
+            and self.job_manager is not None
+            and record._tool_task is not None
+            and record._tool_task.background_job_ids
+        ):
+            for job_id in list(record._tool_task.background_job_ids):
+                job = self.job_manager.get(job_id)
+                if job is None or job.status != "running":
+                    continue
+                with contextlib.suppress(Exception):
+                    stopped_job = await self.job_manager.stop(job_id)
+                    if (
+                        stopped_job.status != "running"
+                        and job_id not in record._stopped_job_ids
+                    ):
+                        record._stopped_job_ids.append(job_id)
         return record
 
-    async def stop_for_task(self, parent_task_id: str) -> None:
+    async def stop_for_task(
+        self,
+        parent_task_id: str,
+        *,
+        reason: str | None = "子 Agent 已随主任务停止。",
+        stop_jobs: bool = True,
+    ) -> None:
         targets = [
             item.subagent_id
             for item in self._records.values()
@@ -475,9 +533,38 @@ class SubAgentManager:
         if not targets:
             return
         await asyncio.gather(
-            *(self.stop_subagent(sub_id) for sub_id in targets),
+            *(
+                self.stop_subagent(sub_id, reason=reason, stop_jobs=stop_jobs)
+                for sub_id in targets
+            ),
             return_exceptions=True,
         )
+
+    async def stop_for_session(
+        self,
+        session_id: str,
+        *,
+        reason: str | None = "子 Agent 已停止。",
+        stop_jobs: bool = True,
+    ) -> list[SubAgentRecord]:
+        cleaned = (session_id or "").strip()
+        if not cleaned:
+            return []
+        targets = [
+            item.subagent_id
+            for item in self._records.values()
+            if item.session_id == cleaned and not item.is_terminal
+        ]
+        if not targets:
+            return []
+        results = await asyncio.gather(
+            *(
+                self.stop_subagent(sub_id, reason=reason, stop_jobs=stop_jobs)
+                for sub_id in targets
+            ),
+            return_exceptions=True,
+        )
+        return [item for item in results if isinstance(item, SubAgentRecord)]
 
     async def stop_all(self) -> None:
         targets = [
@@ -488,7 +575,7 @@ class SubAgentManager:
         if not targets:
             return
         await asyncio.gather(
-            *(self.stop_subagent(sub_id) for sub_id in targets),
+            *(self.stop_subagent(sub_id, stop_jobs=True) for sub_id in targets),
             return_exceptions=True,
         )
 
@@ -632,7 +719,10 @@ class SubAgentManager:
         if future in done:
             return future.result()
 
-        record.request_stop()
+        if parent_stop in done:
+            record.request_stop(reason="子 Agent 已随主任务停止。")
+        else:
+            record.request_stop()
         raise SubAgentStopped()
 
     def _close_running_entries(self, record: SubAgentRecord, reason: str) -> None:
@@ -654,7 +744,7 @@ class SubAgentManager:
         record.started_at = utc_now_iso()
         record._started_monotonic = time.monotonic()
         record.current_step = "正在分析子任务…"
-        session.upsert_subagent(record.to_persisted_dict())
+        self._persist_subagent(session, record, force=False)
         await self._publish_update(parent_task, record, "subagent.started")
 
         messages: list[dict[str, Any]] = [
@@ -844,26 +934,34 @@ class SubAgentManager:
                 record.current_step = "已完成"
                 record.finished_at = utc_now_iso()
                 record._finished_monotonic = time.monotonic()
-                session.upsert_subagent(record.to_persisted_dict())
+                self._persist_subagent(session, record, force=True)
                 await self._notify_background_finished(record, parent_task, session)
                 await self._publish_update(parent_task, record, "subagent.finished")
                 return
         except (SubAgentStopped, asyncio.CancelledError):
-            self._close_running_entries(record, "子 Agent 已停止。")
+            stop_message = (
+                record._stop_reason
+                or (
+                    "子 Agent 已随主任务停止。"
+                    if parent_task.stop_requested
+                    else "子 Agent 已停止。"
+                )
+            )
+            self._close_running_entries(record, stop_message)
             record.status = "stopped"
             record.current_step = "已停止"
-            record.error = "子 Agent 已停止。"
+            record.error = stop_message
             record.finished_at = utc_now_iso()
             record._finished_monotonic = time.monotonic()
             record.transcript.append(
                 {
                     "kind": "notice",
                     "status": "stopped",
-                    "message": "子 Agent 已随主任务停止。",
+                    "message": stop_message,
                     "timestamp": utc_now_iso(),
                 }
             )
-            session.upsert_subagent(record.to_persisted_dict())
+            self._persist_subagent(session, record, force=True)
             await self._notify_background_finished(record, parent_task, session)
             await self._publish_update(parent_task, record, "subagent.finished")
         except ModelError as exc:
@@ -881,7 +979,7 @@ class SubAgentManager:
                     "timestamp": utc_now_iso(),
                 }
             )
-            session.upsert_subagent(record.to_persisted_dict())
+            self._persist_subagent(session, record, force=True)
             await self._notify_background_finished(record, parent_task, session)
             await self._publish_update(parent_task, record, "subagent.finished")
         except Exception as exc:  # noqa: BLE001 - 子 Agent 边界兜底，绝不拖垮主进程
@@ -903,7 +1001,7 @@ class SubAgentManager:
                     "timestamp": utc_now_iso(),
                 }
             )
-            session.upsert_subagent(record.to_persisted_dict())
+            self._persist_subagent(session, record, force=True)
             await self._notify_background_finished(record, parent_task, session)
             await self._publish_update(parent_task, record, "subagent.finished")
         finally:
@@ -952,7 +1050,7 @@ class SubAgentManager:
         record.transcript.append(entry)
         record.tool_count += 1
         record.current_step = _tool_step_label(call.name, display_arguments)
-        session.upsert_subagent(record.to_persisted_dict())
+        self._persist_subagent(session, record, force=False)
         await self._publish_update(parent_task, record, "subagent.updated")
 
         active_registry = record._registry or self.base_registry
@@ -979,7 +1077,7 @@ class SubAgentManager:
         record.current_step = (
             f"已完成 {call.name}" if result.ok else f"{call.name} 执行失败"
         )
-        session.upsert_subagent(record.to_persisted_dict())
+        self._persist_subagent(session, record, force=False)
         await self._publish_update(parent_task, record, "subagent.updated")
 
         messages.append(

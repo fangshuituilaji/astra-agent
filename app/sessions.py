@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import copy
+import errno
 import json
 import logging
 import os
 import re
+import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from uuid import uuid4
 
 
@@ -16,6 +18,88 @@ logger = logging.getLogger("myagent.sessions")
 
 SESSION_SCHEMA_VERSION = 1
 _SAFE_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+_RETRYABLE_WINERRORS = frozenset({5, 32})
+_ATOMIC_REPLACE_MAX_ATTEMPTS = 10
+
+
+def _is_retryable_os_error(exc: OSError) -> bool:
+    """判断是否为 Windows 上常见的瞬时文件占用错误（Defender / 索引器 / 并发读）。"""
+    if isinstance(exc, PermissionError):
+        return True
+    if getattr(exc, "winerror", None) in _RETRYABLE_WINERRORS:
+        return True
+    return getattr(exc, "errno", None) in (errno.EACCES, errno.EPERM)
+
+
+def _backoff_sleep(attempt: int) -> None:
+    delay = min(0.015 * (1.4**attempt), 0.12)
+    time.sleep(delay)
+
+
+def replace_with_retry(
+    src: Path,
+    dst: Path,
+    *,
+    max_attempts: int = _ATOMIC_REPLACE_MAX_ATTEMPTS,
+) -> None:
+    """带瞬时权限占用重试的原子替换，缓解 Windows 下 PermissionError。"""
+    attempts = max(1, int(max_attempts))
+    for attempt in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except OSError as exc:
+            if not _is_retryable_os_error(exc) or attempt + 1 >= attempts:
+                raise
+            _backoff_sleep(attempt)
+
+
+def _atomic_write(
+    target: Path,
+    writer: Callable[[Path], None],
+    *,
+    max_attempts: int = _ATOMIC_REPLACE_MAX_ATTEMPTS,
+) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.parent / f".{target.name}.{os.getpid()}.{uuid4().hex}.tmp"
+    try:
+        writer(tmp)
+        replace_with_retry(tmp, target, max_attempts=max_attempts)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def atomic_write_text(
+    target: Path,
+    content: str,
+    *,
+    encoding: str = "utf-8",
+    max_attempts: int = _ATOMIC_REPLACE_MAX_ATTEMPTS,
+) -> None:
+    """先写入唯一临时文件，再带重试原子替换目标文本文件。"""
+    _atomic_write(
+        target,
+        lambda tmp: tmp.write_text(content, encoding=encoding),
+        max_attempts=max_attempts,
+    )
+
+
+def atomic_write_bytes(
+    target: Path,
+    content: bytes,
+    *,
+    max_attempts: int = _ATOMIC_REPLACE_MAX_ATTEMPTS,
+) -> None:
+    """先写入唯一临时文件，再带重试原子替换目标二进制文件。"""
+    _atomic_write(
+        target,
+        lambda tmp: tmp.write_bytes(content),
+        max_attempts=max_attempts,
+    )
 
 
 def is_valid_session_id(session_id: str) -> bool:
@@ -171,22 +255,13 @@ class SessionStore:
     def save_record(self, payload: dict[str, Any]) -> Path:
         session_id = str(payload.get("id") or "")
         target = self._path_for(session_id)
-        self.sessions_dir.mkdir(parents=True, exist_ok=True)
         record = {
             "version": SESSION_SCHEMA_VERSION,
             **payload,
         }
-        tmp = self.sessions_dir / f".{session_id}.{os.getpid()}.{uuid4().hex}.tmp"
-        serialized = json.dumps(record, ensure_ascii=False, indent=2)
-        try:
-            tmp.write_text(serialized, encoding="utf-8")
-            os.replace(tmp, target)
-        finally:
-            if tmp.exists():
-                try:
-                    tmp.unlink()
-                except OSError:
-                    pass
+        # 使用紧凑 JSON 减少大历史会话体积与序列化/落盘耗时。
+        serialized = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
+        atomic_write_text(target, serialized)
         return target
 
     def load_record(self, session_id: str) -> dict[str, Any] | None:
@@ -230,9 +305,22 @@ class SessionStore:
         return records
 
     def _read_file(self, path: Path) -> dict[str, Any] | None:
+        raw: str | None = None
+        for attempt in range(6):
+            try:
+                raw = path.read_text(encoding="utf-8")
+                break
+            except OSError as exc:
+                if _is_retryable_os_error(exc) and attempt + 1 < 6:
+                    _backoff_sleep(attempt)
+                    continue
+                logger.warning("跳过损坏的会话文件：%s", path.name)
+                return None
+        if raw is None:
+            return None
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            data = json.loads(raw)
+        except ValueError:
             logger.warning("跳过损坏的会话文件：%s", path.name)
             return None
         if not isinstance(data, dict):

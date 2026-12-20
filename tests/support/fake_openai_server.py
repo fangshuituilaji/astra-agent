@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 MODEL_NAME = "fake-deepseek"
 SUMMARY_MARKER = "思考摘要器"
 TITLE_MARKER = "会话标题生成器"
+COMPACTION_MARKER = "上下文全量交接器"
 SUBAGENT_MARKER = "你是 MyAgent 派发的子 Agent"
 
 FAKE_MAGPIE_MODELS = [
@@ -276,6 +277,19 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(400, "title generation must disable thinking")
                 return
             self.write_json(title_response(self.last_user_text(messages)))
+            return
+        if COMPACTION_MARKER in system_text:
+            user_input = self.last_user_text(messages)
+            has_sys_leak = "工作目录安全边界" in user_input
+            summary_reply = (
+                "## 一、用户想要什么（核心目标与历次原话诉求）\n"
+                "- 延续并落实用户在上一阶段提出的全部目标与约束。\n"
+                "## 二、已完成动作与确定性结论\n"
+                f"- 已整理前序历史与工具结果（输入约 {len(user_input)} 字，含系统提示词泄露={has_sys_leak}）。\n"
+                "## 三、接手后下一步\n"
+                "- 按新起点直接响应后续任务。"
+            )
+            self.write_json(text_response(summary_reply))
             return
 
         prompts = []
