@@ -623,6 +623,7 @@ class StdioMcpTransport(_BaseMcpTransport):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 **_windows_no_window_kwargs(),
+                **({"start_new_session": True} if os.name != "nt" else {}),
             )
         except OSError as exc:
             detail = self._sanitize(exc.strerror or str(exc) or type(exc).__name__)
@@ -795,14 +796,17 @@ class StdioMcpTransport(_BaseMcpTransport):
                 with contextlib.suppress(Exception):
                     proc.stdin.close()
             if proc.returncode is None:
-                try:
+                with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(proc.wait(), timeout=0.25)
-                except asyncio.TimeoutError:
-                    await terminate_process(proc)
-        for task in (self._stdout_task, self._stderr_task):
-            if task is not None and not task.done():
+            await terminate_process(proc)
+        tasks = [
+            task
+            for task in (self._stdout_task, self._stderr_task)
+            if task is not None
+        ]
+        for task in tasks:
+            if not task.done():
                 task.cancel()
-        tasks = [t for t in (self._stdout_task, self._stderr_task) if t is not None]
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._stdout_task = None

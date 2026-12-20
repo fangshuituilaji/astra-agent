@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import copy
 import ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -34,6 +35,7 @@ from app.main import create_app
 from app.mcp import McpManager
 from app.model import ModelReply
 from app.schemas import ToolCallRequest
+from app.mcp import McpError, McpTransportError, McpServerSupervisor, StdioMcpTransport
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -107,6 +109,21 @@ def kill_pid(pid: int) -> None:
             os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
+
+
+def posix_process_exists(pid: int) -> bool:
+    """macOS 上不把僵尸进程误判为仍在运行。"""
+    status = subprocess.run(
+        ["ps", "-o", "stat=", "-p", str(pid)],
+        capture_output=True,
+        text=True,
+        timeout=2,
+        check=False,
+    )
+    if status.returncode != 0:
+        return False
+    state = status.stdout.strip()
+    return bool(state) and not state.startswith("Z")
 
 
 def unused_local_port() -> int:
@@ -2289,6 +2306,286 @@ class McpAgentSubagentInterruptAndShutdownTests(McpTestBase):
             time.sleep(0.05)
         for pid in recorded_pids:
             self.assertFalse(is_pid_alive(pid), f"服务关闭后残留 stdio 子进程 PID={pid}")
+
+
+class McpStdioProcessTreeTests(unittest.IsolatedAsyncioTestCase):
+    """C3：真实派生子进程、独立进程组、重连/关闭及管道请求有界收口。"""
+
+    TREE_LAUNCHER = """\
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+launcher_file, child_file, server_file, fake_server_file = sys.argv[1:5]
+child_code = (
+    'import os, subprocess, sys, time; from pathlib import Path; '
+    'Path(sys.argv[1]).write_text(str(os.getpid()), encoding="utf-8"); '
+    'subprocess.Popen([sys.executable, "-u", sys.argv[3], '
+    '"--pid-file", sys.argv[2], "--server-name", "tree"], '
+    'stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr); '
+    'time.sleep(120)'
+)
+Path(launcher_file).write_text(str(os.getpid()), encoding='utf-8')
+subprocess.Popen(
+    [sys.executable, '-u', '-c', child_code, child_file, server_file, fake_server_file],
+    stdin=sys.stdin,
+    stdout=sys.stdout,
+    stderr=sys.stderr,
+)
+time.sleep(120)
+"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name).resolve()
+        self._pids: set[int] = set()
+        self._transports: list[StdioMcpTransport] = []
+        self._supervisors: list[McpServerSupervisor] = []
+
+    def tearDown(self) -> None:
+        asyncio.run(self._cleanup())
+        self._tmp.cleanup()
+
+    async def _cleanup(self) -> None:
+        for pid_file in self.root.glob("*.pid"):
+            with contextlib.suppress(ValueError, OSError):
+                pid = int(pid_file.read_text(encoding="utf-8").strip())
+                if pid > 0:
+                    self._pids.add(pid)
+        for supervisor in self._supervisors:
+            with contextlib.suppress(Exception):
+                await supervisor.stop()
+        for transport in self._transports:
+            with contextlib.suppress(Exception):
+                await transport.close()
+        self._collect_tree_pids()
+        for pid in self._pids:
+            kill_pid(pid)
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and any(
+            posix_process_exists(pid) for pid in self._pids
+        ):
+            await asyncio.sleep(0.05)
+
+    def _collect_tree_pids(self) -> None:
+        for pid_file in self.root.glob("*.pid"):
+            with contextlib.suppress(ValueError, OSError):
+                pid = int(pid_file.read_text(encoding="utf-8").strip())
+                if pid > 0:
+                    self._pids.add(pid)
+
+    def _transport(self) -> StdioMcpTransport:
+        transport = StdioMcpTransport(
+            command=sys.executable,
+            args=("-u", "-c", self.TREE_LAUNCHER,
+                  str(self.root / "launcher.pid"), str(self.root / "child.pid"),
+                  str(self.root / "grandchild.pid"), str(FAKE_MCP_SERVER)),
+            env={},
+            cwd=None,
+        )
+        self._transports.append(transport)
+        return transport
+
+    async def _ready_tree(self) -> tuple[StdioMcpTransport, list[int]]:
+        transport = self._transport()
+        await transport.connect(timeout=5)
+        await asyncio.sleep(0.1)
+        process = transport._process
+        self.assertIsNotNone(process)
+        assert process is not None
+        self._pids.add(process.pid)
+        deadline = time.monotonic() + 10
+        pids: list[int] = []
+        while time.monotonic() < deadline:
+            self._collect_tree_pids()
+            pids = [process.pid]
+            for name in ("child.pid", "grandchild.pid"):
+                path = self.root / name
+                if not path.exists():
+                    pids = []
+                    break
+                with contextlib.suppress(ValueError):
+                    pids.append(int(path.read_text(encoding="utf-8").strip()))
+            if len(pids) == 3 and len(set(pids)) == 3 and all(
+                posix_process_exists(pid) for pid in pids
+            ):
+                self._pids.update(pids)
+                return transport, pids
+            await asyncio.sleep(0.05)
+        self.fail(f"真实 MCP 进程树未按时启动：launcher={process.pid}, files={list(self.root.glob('*.pid'))}")
+
+    async def _assert_tree_gone(self, pids: list[int]) -> None:
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            if not any(posix_process_exists(pid) for pid in pids):
+                break
+            await asyncio.sleep(0.05)
+        for pid in pids:
+            self.assertFalse(posix_process_exists(pid), f"进程树残留 PID={pid}")
+
+    async def _assert_close_finishes(
+        self, transport: StdioMcpTransport, pids: list[int]
+    ) -> None:
+        process = transport._process
+        stdout_task = transport._stdout_task
+        stderr_task = transport._stderr_task
+        await asyncio.wait_for(transport.close(), timeout=8)
+        self.assertFalse(transport.is_alive())
+        self.assertIsNone(transport._process)
+        self.assertEqual(transport._pending, {})
+        for task in (stdout_task, stderr_task):
+            if task is not None:
+                self.assertTrue(task.done(), "close 后 stdout/stderr 读取协程必须有界结束")
+        await self._assert_tree_gone(pids)
+
+    async def test_posix_real_process_tree_close_and_reconnect_are_isolated_and_bounded(self) -> None:
+        first, first_pids = await self._ready_tree()
+        first_process = first._process
+        assert first_process is not None
+        self.assertEqual(os.getpgid(first_process.pid), first_process.pid,
+                         "MCP 启动器必须创建独立 POSIX 进程组")
+        self.assertNotEqual(os.getpgrp(), first_process.pid)
+        for pid in first_pids[1:]:
+            self.assertEqual(os.getpgid(pid), first_process.pid,
+                             "派生子进程必须继承启动器进程组")
+
+        await self._assert_close_finishes(first, first_pids)
+        first._process = None
+        (self.root / "launcher.pid").unlink()
+        (self.root / "child.pid").unlink()
+        (self.root / "grandchild.pid").unlink()
+
+        second, second_pids = await self._ready_tree()
+        second_process = second._process
+        assert second_process is not None
+        self.assertNotEqual(second_process.pid, first_process.pid)
+        self.assertNotEqual(os.getpgid(second_process.pid), first_process.pid)
+        self.assertFalse(posix_process_exists(first_process.pid))
+        await self._assert_close_finishes(second, second_pids)
+
+    async def test_pending_request_fails_and_stream_tasks_finish_on_close(self) -> None:
+        transport = self._transport()
+        await transport.connect(timeout=5)
+        await transport.request("initialize", {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": {"name": "MyAgent", "version": "test"},
+        }, timeout=2)
+        await transport.send_notification("notifications/initialized", None)
+        process = transport._process
+        assert process is not None
+        self._pids.add(process.pid)
+        pending = asyncio.create_task(transport.request("tools/call", {"name": "slow_sleep", "arguments": {"seconds": 120}}, timeout=30))
+        await asyncio.sleep(0.1)
+        self.assertTrue(transport._pending)
+        await self._assert_close_finishes(transport, sorted(self._pids))
+        with self.assertRaises(McpTransportError) as raised:
+            await asyncio.wait_for(pending, timeout=1)
+        self.assertEqual(raised.exception.code, "mcp_closed")
+
+    async def test_supervisor_health_reconnect_and_disable_leave_no_tree(self) -> None:
+        def entry() -> dict:
+            return {
+                "transport": "stdio", "command": sys.executable,
+                "args": ["-u", "-c", self.TREE_LAUNCHER,
+                         str(self.root / "launcher.pid"), str(self.root / "child.pid"),
+                         str(self.root / "grandchild.pid"), str(FAKE_MCP_SERVER)],
+                "enabled": True, "timeout_seconds": 2,
+            }
+
+        supervisor = McpServerSupervisor(
+            raw_entry=entry(), server_id="tree", probe_interval_seconds=0.05
+        )
+        self._supervisors.append(supervisor)
+        supervisor.start()
+        deadline = time.monotonic() + 5
+        while supervisor.status != "connected" and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        self.assertEqual(supervisor.status, "connected", supervisor.error)
+        self._collect_tree_pids()
+        old_pids = sorted(self._pids)
+        self.assertEqual(len(old_pids), 3)
+
+        await supervisor.reconnect_now()
+        self.assertEqual(supervisor.status, "connected", supervisor.error)
+        await self._assert_tree_gone(old_pids)
+        self._collect_tree_pids()
+        new_pids = sorted(self._pids - set(old_pids))
+        self.assertEqual(len(new_pids), 3)
+        self.assertNotEqual(old_pids[0], new_pids[0])
+
+        await supervisor.stop()
+        await self._assert_tree_gone(new_pids)
+        self.assertEqual(supervisor.status, "disabled")
+        starts_before = len(list(self.root.glob("*.pid")))
+        await asyncio.sleep(0.25)
+        self.assertEqual(len(list(self.root.glob("*.pid"))), starts_before)
+        self.assertEqual(supervisor.status, "disabled")
+
+    async def test_windows_stdio_creation_flag_and_taskkill_tree_are_preserved(self) -> None:
+        from app.tools import commands
+
+        calls: list[tuple[tuple, dict]] = []
+
+        class FakeProcess:
+            pid = 43210
+            returncode = None
+
+            def __init__(self) -> None:
+                self.stdin = mock.Mock()
+                self.stdout = asyncio.StreamReader()
+                self.stderr = asyncio.StreamReader()
+                self.stdout.feed_eof()
+                self.stderr.feed_eof()
+
+            async def wait(self):
+                self.returncode = 0
+                return 0
+
+            async def read_stdout(self):
+                return await self.stdout.read()
+
+            async def read_stderr(self):
+                return await self.stderr.read()
+
+        async def fake_spawn(*args, **kwargs):
+            calls.append((args, dict(kwargs)))
+            return FakeProcess()
+
+        with (
+            mock.patch("app.mcp.os.name", "nt"),
+            mock.patch("subprocess.CREATE_NO_WINDOW", 0x08000000, create=True),
+            mock.patch("asyncio.create_subprocess_exec", side_effect=fake_spawn),
+        ):
+            transport = self._transport()
+            self._transports.append(transport)
+            await transport.connect(timeout=1)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][1].get("creationflags"), 0x08000000)
+            self.assertNotIn("start_new_session", calls[0][1])
+            await asyncio.wait_for(transport.close(), timeout=2)
+
+        killer_calls: list[tuple[tuple, dict]] = []
+
+        class Killer(FakeProcess):
+            pid = 43211
+
+        async def fake_killer(*args, **kwargs):
+            killer_calls.append((args, dict(kwargs)))
+            return Killer()
+
+        target = FakeProcess()
+        with (
+            mock.patch("app.tools.commands.os.name", "nt"),
+            mock.patch("subprocess.CREATE_NO_WINDOW", 0x08000000, create=True),
+            mock.patch("app.tools.commands.asyncio.create_subprocess_exec", side_effect=fake_killer),
+        ):
+            await commands.terminate_process(target)
+        self.assertEqual(len(killer_calls), 1)
+        self.assertEqual(killer_calls[0][0], ("taskkill", "/F", "/T", "/PID", "43210"))
+        self.assertEqual(killer_calls[0][1].get("creationflags"), 0x08000000)
 
 
 class McpFrontendStaticStructureTests(McpTestBase):
