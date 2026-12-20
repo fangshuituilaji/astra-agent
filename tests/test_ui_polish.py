@@ -118,9 +118,9 @@ class UiPolishStaticTests(unittest.TestCase):
         self.assertIn('canvas.getContext("2d")', app_js)
         self.assertIn("metrics.actualBoundingBoxAscent", app_js)
         self.assertIn("metrics.actualBoundingBoxDescent", app_js)
-        self.assertIn("metrics.fontBoundingBoxAscent", app_js)
-        self.assertIn("fontAscent - (ascent - descent) / 2", app_js)
-        self.assertIn("textRect.top + textCenterOffset", app_js)
+        self.assertIn("vertical-align:baseline", app_js)
+        self.assertIn("probe.getBoundingClientRect().top", app_js)
+        self.assertIn("baseline - (ascent - descent) / 2", app_js)
         self.assertIn("avatar.style.transform = `translateY", app_js)
         self.assertIn("document.fonts.ready.then(syncAgentBrandAlignment)", app_js)
 

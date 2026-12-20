@@ -2409,13 +2409,16 @@
       const metrics = context.measureText(name.textContent || "");
       const ascent = Number(metrics.actualBoundingBoxAscent);
       const descent = Number(metrics.actualBoundingBoxDescent);
-      const fontAscent = Number(metrics.fontBoundingBoxAscent);
-      const hasInkBounds = Number.isFinite(ascent) && Number.isFinite(descent)
-        && Number.isFinite(fontAscent) && fontAscent > 0 && ascent + descent > 0;
-      const textCenterOffset = hasInkBounds
-        ? fontAscent - (ascent - descent) / 2
-        : textRect.height / 2;
-      const textCenter = textRect.top + textCenterOffset;
+      const hasInkBounds = Number.isFinite(ascent) && Number.isFinite(descent) && ascent + descent > 0;
+      let textCenter = textRect.top + textRect.height / 2;
+      if (hasInkBounds) {
+        const probe = document.createElement("span");
+        probe.style.cssText = "display:inline-block;width:0;height:0;vertical-align:baseline;";
+        name.appendChild(probe);
+        const baseline = probe.getBoundingClientRect().top;
+        probe.remove();
+        if (Number.isFinite(baseline)) textCenter = baseline - (ascent - descent) / 2;
+      }
       const delta = textCenter - (avatarRect.top + avatarRect.height / 2);
       if (Math.abs(delta) >= 0.1) avatar.style.transform = `translateY(${delta.toFixed(2)}px)`;
     });
