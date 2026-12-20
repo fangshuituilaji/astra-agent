@@ -6,6 +6,8 @@
   const inputEl = $("input");
   const composerWrap = document.querySelector(".composer-wrap");
   const scrollBottomBtn = $("scrollBottomBtn");
+  const backToChatBtn = $("backToChatBtn");
+  const taskReturnWrap = $("taskReturnWrap");
   const sendBtn = $("send");
   const stopBtn = $("stop");
   const workspaceInput = $("workspace");
@@ -606,6 +608,18 @@
     scrollBottomBtn.classList.toggle("visible", shouldShow);
     scrollBottomBtn.setAttribute("aria-hidden", shouldShow ? "false" : "true");
     scrollBottomBtn.tabIndex = shouldShow ? 0 : -1;
+  }
+
+  function syncTaskReturnBtn() {
+    if (!backToChatBtn || !taskReturnWrap) return;
+    const shouldShow = activeView === "tasks";
+    if (!shouldShow && document.activeElement === backToChatBtn && typeof backToChatBtn.blur === "function") {
+      backToChatBtn.blur();
+    }
+    taskReturnWrap.classList.toggle("visible", shouldShow);
+    taskReturnWrap.setAttribute("aria-hidden", String(!shouldShow));
+    backToChatBtn.setAttribute("aria-hidden", String(!shouldShow));
+    backToChatBtn.tabIndex = shouldShow ? 0 : -1;
   }
 
   function handleMessagesScroll() {
@@ -2206,6 +2220,7 @@
       if (mainStage) mainStage.classList.remove("hero-mode");
       syncScrollBottomBtn();
     }
+    syncTaskReturnBtn();
     requestAnimationFrame(syncAllViewSwitchInks);
     if (activeView === "tasks") {
       refreshSessions();
@@ -5678,6 +5693,12 @@
         if (event.button === 0) event.preventDefault();
       });
       scrollBottomBtn.addEventListener("click", scrollToBottomNow);
+    }
+    if (backToChatBtn) {
+      backToChatBtn.addEventListener("mousedown", (event) => {
+        if (event.button === 0) event.preventDefault();
+      });
+      backToChatBtn.addEventListener("click", () => setActiveView("chat"));
     }
     if (subagentModalBody) subagentModalBody.addEventListener("click", handleDelegatedMarkdownImageClick);
     if (lightboxBackdrop) lightboxBackdrop.addEventListener("click", closeLightbox);
