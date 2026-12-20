@@ -589,7 +589,14 @@ def uninstall_application(
             _remove_owned_path(resolved_target / name)
         if defer_self_delete and os.name == "nt":
             # 延迟命令仅尝试移除空目录，任何无关文件都会使其失败。
-            cmd = f'timeout /t 2 /nobreak >nul & rmdir "{resolved_target}"'
+            self_delete = (
+                f'del /f /q "{self_exe}" & '
+                if self_exe is not None
+                and self_exe.parent == resolved_target
+                and self_exe.name.lower() == UNINSTALLER_EXE_NAME.lower()
+                else ""
+            )
+            cmd = f'timeout /t 2 /nobreak >nul & {self_delete}rmdir "{resolved_target}"'
             subprocess.Popen(
                 ["cmd.exe", "/c", cmd],
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

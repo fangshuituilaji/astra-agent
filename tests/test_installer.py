@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from tools import build_desktop
 from tools.build_installer import PAYLOAD_ZIP, create_payload_zip
 from tools.installer_app import (
     META_FILE_NAME,
+    UNINSTALLER_EXE_NAME,
     ensure_user_home_initialized,
     install_application,
     read_install_registry,
@@ -416,6 +419,81 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(legacy_exe.read_bytes(), b"unknown-program")
         self.assertEqual(old_root_exe.read_bytes(), b"unknown-root-program")
         self.assertFalse((install_dir / META_FILE_NAME).exists())
+
+    def test_defer_self_delete_removes_only_uninstaller_and_keeps_unrelated_file(self):
+        install_dir, _ = self._make_valid_install()
+        keep_file = install_dir / "keep.txt"
+        keep_file.write_text("用户自有文件", encoding="utf-8")
+        self_exe = install_dir / UNINSTALLER_EXE_NAME
+
+        with mock.patch(
+            "tools.installer_app.os", SimpleNamespace(name="nt", environ=os.environ)
+        ), mock.patch.object(
+            sys, "frozen", True, create=True
+        ), mock.patch.object(
+            Path, "home", return_value=self.root / "fake_home"
+        ), mock.patch.object(
+            sys, "executable", str(self_exe)
+        ), mock.patch(
+            "tools.installer_app.subprocess.Popen"
+        ) as popen:
+            uninstall_application(
+                install_dir,
+                registry_subkey=None,
+                desktop_lnk=self._isolated_shortcut_paths()[0],
+                start_menu_folder=self._isolated_shortcut_paths()[1],
+                stop_running=False,
+                defer_self_delete=True,
+            )
+
+        popen.assert_called_once()
+        command = popen.call_args.args[0]
+        delayed_command = command[-1]
+        self.assertIn(str(self_exe), delayed_command)
+        self.assertLess(delayed_command.index("del "), delayed_command.index("rmdir "))
+        self.assertNotIn("rmdir /s", delayed_command)
+        self.assertNotIn("rmdir /q", delayed_command)
+        self.assertTrue(self_exe.is_file())
+        self.assertTrue(keep_file.is_file())
+        self.assertEqual(
+            {item.name for item in install_dir.iterdir()},
+            {"keep.txt", UNINSTALLER_EXE_NAME},
+        )
+
+        self_exe.unlink()
+        self.assertEqual({item.name for item in install_dir.iterdir()}, {"keep.txt"})
+
+    def test_defer_self_delete_schedules_exact_uninstaller_delete_before_empty_dir_rmdir(self):
+        install_dir, _ = self._make_valid_install()
+        self_exe = install_dir / UNINSTALLER_EXE_NAME
+
+        with mock.patch(
+            "tools.installer_app.os", SimpleNamespace(name="nt", environ=os.environ)
+        ), mock.patch.object(
+            sys, "frozen", True, create=True
+        ), mock.patch.object(
+            Path, "home", return_value=self.root / "fake_home"
+        ), mock.patch.object(
+            sys, "executable", str(self_exe)
+        ), mock.patch(
+            "tools.installer_app.subprocess.Popen"
+        ) as popen:
+            uninstall_application(
+                install_dir,
+                registry_subkey=None,
+                desktop_lnk=self._isolated_shortcut_paths()[0],
+                start_menu_folder=self._isolated_shortcut_paths()[1],
+                stop_running=False,
+                defer_self_delete=True,
+            )
+
+        delayed_command = popen.call_args.args[0][-1]
+        self.assertIn(f'del /f /q "{self_exe}"', delayed_command)
+        self.assertIn(f'rmdir "{install_dir}"', delayed_command)
+        self.assertLess(delayed_command.index("del /f /q"), delayed_command.index("rmdir "))
+        self.assertNotIn("/s", delayed_command)
+        self.assertNotIn("/q", delayed_command.split("rmdir", 1)[1])
+        self.assertEqual({item.name for item in install_dir.iterdir()}, {UNINSTALLER_EXE_NAME})
 
 
 if __name__ == "__main__":
