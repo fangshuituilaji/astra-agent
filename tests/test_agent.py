@@ -67,6 +67,17 @@ class FailingSummaryModel(ScriptedModel):
         raise ModelError("摘要失败。")
 
 
+class BlockingSummaryModel(ScriptedModel):
+    def __init__(self, replies):
+        super().__init__(replies)
+        self.summary_started = asyncio.Event()
+
+    async def summarize(self, text, max_chars):
+        self.summary_calls.append(text)
+        self.summary_started.set()
+        await asyncio.Event().wait()
+
+
 def tool_reply(call_id: str, name: str, arguments: dict[str, Any]) -> ModelReply:
     return ModelReply(
         content=None,
@@ -348,7 +359,7 @@ class AgentTestCase(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual(tool_ids, ["call_slow_1", "call_pending_2"])
 
-    async def test_long_reasoning_is_streamed_and_summarized(self):
+    async def test_long_reasoning_is_streamed_without_summary(self):
         reasoning = "我先检查目录结构，确认可以读取的文件。" * 40
         (Path(self.workspace) / "hello.txt").write_text("hello", encoding="utf-8")
         task, model = await self.run_with(
@@ -369,15 +380,15 @@ class AgentTestCase(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(task.state, TaskState.COMPLETED)
-        self.assertTrue(model.summary_calls)
+        self.assertEqual(model.summary_calls, [])
         event_types = [event.type for event in task.events]
         for event_type in (
             "model.thinking.started",
             "model.thinking.delta",
-            "model.thinking.summary",
             "model.thinking.finished",
         ):
             self.assertIn(event_type, event_types)
+        self.assertNotIn("model.thinking.summary", event_types)
 
         thinkings = [
             item
@@ -386,8 +397,13 @@ class AgentTestCase(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual(len(thinkings), 1)
         self.assertEqual(thinkings[0]["content"], reasoning)
-        self.assertEqual(thinkings[0]["summary_status"], "completed")
-        self.assertGreaterEqual(len(thinkings[0]["summaries"]), 2)
+        self.assertEqual(thinkings[0]["length"], len(reasoning))
+        deltas = "".join(
+            event.data["delta"]
+            for event in task.events
+            if event.type == "model.thinking.delta"
+        )
+        self.assertEqual(deltas, reasoning)
 
         second_messages = model.calls[1]["messages"]
         assistants = [
@@ -395,7 +411,7 @@ class AgentTestCase(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual(assistants[0]["reasoning_content"], reasoning)
 
-    async def test_short_reasoning_skips_summary_and_streams_original(self):
+    async def test_short_reasoning_is_streamed_as_original_without_summary(self):
         reasoning = "目录结构已经确认，接下来读取说明文件。"
         task, model = await self.run_with(
             [ModelReply(content="完成。", reasoning_content=reasoning)]
@@ -409,8 +425,8 @@ class AgentTestCase(unittest.IsolatedAsyncioTestCase):
             if item["kind"] == "thinking"
         ]
         self.assertEqual(len(thinkings), 1)
-        self.assertEqual(thinkings[0]["summary_status"], "skipped")
         self.assertEqual(thinkings[0]["length"], len(reasoning))
+        self.assertEqual(thinkings[0]["content"], reasoning)
 
         event_types = [event.type for event in task.events]
         self.assertIn("model.thinking.delta", event_types)
@@ -450,7 +466,7 @@ class AgentTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIn("reasoning_content", assistants[0])
         self.assertEqual(assistants[0]["reasoning_content"], "")
 
-    async def test_thinking_summary_failure_degrades_without_failing_task(self):
+    async def test_long_reasoning_finishes_without_summary_failure_path(self):
         task, runner = self.make_task()
         reasoning = "我先检查目录结构，确认可以读取的文件。" * 40
         runner.model = FailingSummaryModel(
@@ -459,16 +475,103 @@ class AgentTestCase(unittest.IsolatedAsyncioTestCase):
         await runner.run()
 
         self.assertEqual(task.state, TaskState.COMPLETED)
+        self.assertEqual(runner.model.summary_calls, [])
         thinkings = [
             item
             for item in self.manager.session.transcript
             if item["kind"] == "thinking"
         ]
-        self.assertEqual(thinkings[0]["summary_status"], "failed")
-        self.assertTrue(
-            all(record["status"] == "failed" for record in thinkings[0]["summaries"])
+        self.assertEqual(thinkings[0]["content"], reasoning)
+        event_types = [event.type for event in task.events]
+        self.assertNotIn("model.thinking.summary", event_types)
+        self.assertEqual(
+            "".join(
+                event.data["delta"]
+                for event in task.events
+                if event.type == "model.thinking.delta"
+            ),
+            reasoning,
         )
         self.assertEqual(task.events[-1].type, "task.completed")
+
+    async def test_task_completion_does_not_wait_for_summary_work(self):
+        first_task, first_runner = self.make_task()
+        reasoning = "不应等待摘要完成的思考原文。" * 80
+        model = BlockingSummaryModel(
+            [ModelReply(content="正文先完成。", reasoning_content=reasoning)]
+        )
+        first_runner.model = model
+        running = asyncio.create_task(first_runner.run())
+        try:
+            await asyncio.wait_for(running, timeout=2)
+        finally:
+            if not running.done():
+                running.cancel()
+                await asyncio.gather(running, return_exceptions=True)
+            try:
+                await asyncio.wait_for(model.summary_started.wait(), timeout=0.5)
+            except asyncio.TimeoutError:
+                pass
+
+        self.assertFalse(
+            model.summary_started.is_set(), "新实现不得启动任何摘要后台任务"
+        )
+        self.assertEqual(first_task.state, TaskState.COMPLETED)
+        self.assertEqual(first_task.events[-1].type, "task.completed")
+        finished_thinking = next(
+            event for event in first_task.events if event.type == "model.thinking.finished"
+        )
+        self.assertEqual(finished_thinking.data["status"], "completed")
+        self.assertEqual(model.summary_calls, [])
+        self.assertNotIn(
+            "model.thinking.summary", [event.type for event in first_task.events]
+        )
+        thinking = next(
+            item for item in self.manager.session.transcript if item["kind"] == "thinking"
+        )
+        self.assertEqual(thinking["content"], reasoning)
+
+        second_task, second_runner = self.make_task("继续正文")
+        second_runner.model = ScriptedModel([ModelReply(content="第二轮完成。")])
+        await second_runner.run()
+        self.assertEqual(second_task.state, TaskState.COMPLETED)
+        self.assertEqual(second_task.events[-1].type, "task.completed")
+
+    async def test_summary_task_cannot_delay_a_later_turn(self):
+        task, runner = self.make_task()
+        reasoning = "不应等待摘要完成的思考原文。" * 80
+        model = BlockingSummaryModel(
+            [
+                ModelReply(content="正文先完成。", reasoning_content=reasoning),
+                ModelReply(content="第二轮完成。"),
+            ]
+        )
+        runner.model = model
+        running = asyncio.create_task(runner.run())
+        try:
+            await asyncio.wait_for(running, timeout=2)
+        finally:
+            if not running.done():
+                running.cancel()
+                await asyncio.gather(running, return_exceptions=True)
+            try:
+                await asyncio.wait_for(model.summary_started.wait(), timeout=0.5)
+            except asyncio.TimeoutError:
+                pass
+
+        self.assertEqual(task.state, TaskState.COMPLETED)
+        self.assertEqual(task.events[-1].type, "task.completed")
+        finished_thinking = next(
+            event for event in task.events if event.type == "model.thinking.finished"
+        )
+        self.assertEqual(finished_thinking.data["status"], "completed")
+        self.assertEqual(model.summary_calls, [])
+        self.assertNotIn("model.thinking.summary", [event.type for event in task.events])
+        self.assertEqual(len(model.calls), 1)
+        thinking = next(
+            item for item in self.manager.session.transcript if item["kind"] == "thinking"
+        )
+        self.assertEqual(thinking["content"], reasoning)
 
 
 class TaskManagerTests(unittest.IsolatedAsyncioTestCase):

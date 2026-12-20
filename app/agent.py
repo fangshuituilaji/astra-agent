@@ -318,7 +318,7 @@ class AgentRunner:
                     await self._apply_pending_steers()
                 await self._apply_pending_notifications()
                 tracker = ThinkingTracker(
-                    task, self.session, self.model, self.thinking_config
+                    task, self.session, self.thinking_config
                 )
                 self._thinking = tracker
                 stream_message_id: str | None = None

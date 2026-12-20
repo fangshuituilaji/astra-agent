@@ -1113,7 +1113,7 @@ button { cursor: pointer; }
   gap: 10px;
 }
 .tool-main { align-items: center; }
-.thinking-main { align-items: flex-start; }
+.thinking-main { align-items: center; }
 
 .tool-badge {
   display: inline-flex;
@@ -1320,7 +1320,7 @@ button { cursor: pointer; }
 .thinking.status-running .thinking-badge {
   box-shadow: 0 0 0 3px rgba(155, 114, 203, 0.14);
 }
-.thinking-text { flex: 1; min-width: 0; color: #4b5563; font-size: 15px; line-height: 26px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.thinking-text { flex: 1; min-width: 0; color: #4b5563; font-size: 15px; line-height: 26px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .thinking-caret { margin-top: 6px; }
 
 .typing { display: inline-flex; gap: 5px; padding: 8px 0; }

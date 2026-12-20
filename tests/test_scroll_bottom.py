@@ -1375,6 +1375,14 @@ function makeLongTranscript(pairs = 6, extras = []) {
   return items.concat(extras);
 }
 
+function assertThinkingFolded(card, raw) {
+  assert.ok(card, "Thinking 卡片必须存在");
+  assert.strictEqual(card.classList.contains("open"), false, "Thinking 默认折叠");
+  const body = card.querySelector(".thinking-body");
+  assert.strictEqual(body.hidden, true, "Thinking 原文默认隐藏");
+  assert.strictEqual(body.textContent, raw, "Thinking 必须保存完整原文");
+}
+
 function clickElement(el) {
   assert.ok(el, "目标点击元素不存在");
   assert.ok(!el.disabled, "目标按钮处于禁用状态");
@@ -1453,6 +1461,8 @@ const helpers = {
   distanceToBottom,
   assertBtnHidden,
   assertBtnVisible,
+  assertThinkingFolded,
+  mockRoutes: payload.mockRoutes,
   selectionState,
   localStorageStub,
   sandbox,
@@ -1634,6 +1644,265 @@ class ScrollBottomStaticIntegrationTests(unittest.TestCase):
 
 @unittest.skipUnless(NODE_BIN, "未检测到 node，跳过前端状态机测试")
 class ScrollBottomStateMachineTests(unittest.TestCase):
+    def test_thinking_card_is_collapsed_and_expands_complete_original(self):
+        running_state = {
+            "task": {
+                "task_id": "task_thinking",
+                "status": "running",
+                "prompt": "检查思考展示",
+                "created_at": "2026-01-01T00:00:00Z",
+                "started_at": "2026-01-01T00:00:00Z",
+            },
+            "session": {
+                "id": "sess_thinking",
+                "title": "思考展示",
+                "has_content": True,
+                "workspace": "C:/demo/workspace",
+                "transcript": [],
+            }
+        }
+        run_app_js_scenario(
+            r"""
+            h.emitSse({
+              task_id: "task_thinking",
+              type: "model.thinking.started",
+              data: { thinking_id: "th_raw" },
+              timestamp: "2026-01-01T00:00:00Z",
+            });
+            const chunks = ["第一段原始思考。", "第二段原始思考。".repeat(40), "最后一段原文。"];
+            chunks.forEach((delta, index) => h.emitSse({
+              task_id: "task_thinking",
+              type: "model.thinking.delta",
+              data: { thinking_id: "th_raw", delta },
+              timestamp: `2026-01-01T00:00:0${index + 1}Z`,
+            }));
+            const card = h.doc.querySelector('.thinking[data-thinking-id="th_raw"]');
+            h.assert.ok(card, "流式思考应创建工具式 Thinking 卡片");
+            const body = card.querySelector(".thinking-body");
+            const head = card.querySelector(".thinking-head");
+            h.assertThinkingFolded(card, chunks.join(""));
+            h.assert.ok(!card.querySelector(".thinking-text").textContent.includes("第一段原始思考。"), "折叠行不得直接铺出思考原文");
+            h.assert.strictEqual(head.getAttribute("aria-expanded"), "false", "初始折叠状态应同步到无障碍属性");
+
+            h.clickElement(head);
+            h.assert.strictEqual(card.classList.contains("open"), true, "点击折叠行应展开");
+            h.assert.strictEqual(body.hidden, false, "展开后显示完整原文");
+            h.assert.strictEqual(head.getAttribute("aria-expanded"), "true", "展开状态应同步到无障碍属性");
+            h.assert.strictEqual(body.textContent, chunks.join(""), "展开内容不得截断或替换为摘要");
+
+            h.clickElement(head);
+            h.assert.strictEqual(card.classList.contains("open"), false, "再次点击应收起");
+            h.assert.strictEqual(body.hidden, true, "收起后重新隐藏原文");
+            h.assert.strictEqual(head.getAttribute("aria-expanded"), "false", "收起状态应同步到无障碍属性");
+
+            h.emitSse({
+              task_id: "task_thinking",
+              type: "model.thinking.finished",
+              data: {
+                thinking_id: "th_raw",
+                content: chunks.join(""),
+                length: chunks.join("").length,
+              },
+              timestamp: "2026-01-01T00:00:05Z",
+            });
+            h.assert.strictEqual(card.classList.contains("open"), false, "完成后仍保持默认折叠");
+            h.assert.strictEqual(body.textContent, chunks.join(""), "完成后保留完整原文");
+            h.clickElement(head);
+            h.assert.strictEqual(body.hidden, false, "完成后仍可展开完整原文");
+            """,
+            initial_state=running_state,
+        )
+
+    def test_historical_thinking_ignores_summaries_and_status(self):
+        raw = "历史原始思考第一段。" * 60 + "历史结尾。"
+        run_app_js_scenario(
+            r"""
+            const card = h.doc.querySelector('.thinking[data-thinking-id="th_history"]');
+            h.assert.ok(card, "历史 Thinking 应渲染卡片");
+            h.assertThinkingFolded(card, h.mockRoutes["GET /api/state"].session.transcript[0].content);
+            const cardText = card.textContent;
+            h.assert.ok(!cardText.includes("旧摘要一"), "历史摘要不得显示");
+            h.assert.ok(!cardText.includes("旧摘要二"), "历史摘要不得显示");
+            h.assert.ok(!cardText.includes("部分摘要缺失"), "不得显示摘要缺失状态");
+            h.assert.ok(!cardText.includes("摘要生成失败"), "不得显示摘要失败状态");
+            h.clickElement(card.querySelector(".thinking-head"));
+            h.assert.strictEqual(card.querySelector(".thinking-body").hidden, false, "历史 Thinking 点击可展开");
+            h.assert.strictEqual(card.querySelector(".thinking-body").textContent, h.mockRoutes["GET /api/state"].session.transcript[0].content, "历史展开只能显示原文");
+            """,
+            mock_routes={
+                "GET /api/state": {
+                    "model": "deepseek-chat",
+                    "model_display": "DeepSeek Chat",
+                    "main_source": "env",
+                    "selection": {"main_source": "env", "main_model": "deepseek-chat"},
+                    "models": [],
+                    "magpie": {"enabled": False, "connected": False, "model_count": 0},
+                    "context_usage": {"context_window": 128000, "total_tokens": 0, "breakdown": {}},
+                    "tools": [],
+                    "jobs": [],
+                    "subagents": [],
+                    "running_sessions": [],
+                    "workspace_groups": [],
+                    "default_workspace": "C:/demo/workspace",
+                    "workspace": "C:/demo/workspace",
+                    "task": None,
+                    "session": {
+                        "id": "sess_history",
+                        "title": "历史思考",
+                        "has_content": True,
+                        "workspace": "C:/demo/workspace",
+                        "transcript": [
+                            {
+                                "kind": "thinking",
+                                "thinking_id": "th_history",
+                                "content": raw,
+                                "length": len(raw),
+                                "summaries": [
+                                    {"index": 0, "summary": "旧摘要一", "status": "ready"},
+                                    {"index": 1, "summary": "旧摘要二", "status": "failed"},
+                                ],
+                                "summary_status": "partial",
+                            }
+                        ],
+                    },
+                },
+            },
+        )
+
+    def test_thinking_stop_and_late_summary_do_not_block_terminal_ui(self):
+        running_state = {
+            "task": {
+                "task_id": "task_thinking",
+                "status": "running",
+                "prompt": "检查停止收口",
+                "created_at": "2026-01-01T00:00:00Z",
+                "started_at": "2026-01-01T00:00:00Z",
+            },
+            "session": {
+                "id": "sess_thinking",
+                "title": "思考停止",
+                "has_content": True,
+                "workspace": "C:/demo/workspace",
+                "transcript": [],
+            }
+        }
+        run_app_js_scenario(
+            r"""
+            const raw = "停止时已接收的完整原文。".repeat(40);
+            h.emitSse({
+              task_id: "task_thinking",
+              type: "model.thinking.started",
+              data: { thinking_id: "th_stop" },
+              timestamp: "2026-01-01T00:00:00Z",
+            });
+            h.emitSse({
+              task_id: "task_thinking",
+              type: "model.thinking.delta",
+              data: { thinking_id: "th_stop", delta: raw },
+              timestamp: "2026-01-01T00:00:01Z",
+            });
+            h.emitSse({
+              task_id: "task_thinking",
+              type: "model.thinking.summary",
+              data: { thinking_id: "th_stop", chunk_index: 0, summary: "迟到摘要", status: "ready" },
+              timestamp: "2026-01-01T00:00:02Z",
+            });
+            h.emitSse({
+              task_id: "task_thinking",
+              type: "task.stopped",
+              data: { status: "stopped", message: "任务已停止。" },
+              timestamp: "2026-01-01T00:00:02Z",
+            });
+            const stoppedCard = h.doc.querySelector('.thinking[data-thinking-id="th_stop"]');
+            h.assert.ok(stoppedCard.classList.contains("status-stopped"), "停止后 Thinking 应立即进入最终状态");
+            h.assert.ok(!stoppedCard.textContent.includes("迟到摘要"), "迟到 summary 事件不得展示摘要");
+            h.clickElement(stoppedCard.querySelector(".thinking-head"));
+            h.assert.strictEqual(stoppedCard.querySelector(".thinking-body").textContent, raw, "停止后仍保留完整原文");
+            h.clickElement(stoppedCard.querySelector(".thinking-head"));
+
+            h.assert.strictEqual(h.doc.getElementById("scrollBottomBtn").getAttribute("aria-hidden"), "true", "任务结束不应被摘要等待阻塞");
+            """,
+            initial_state=running_state,
+        )
+
+    def test_thinking_failure_is_final_without_waiting(self):
+        run_app_js_scenario(
+            r"""
+            const card = h.doc.querySelector('.thinking[data-thinking-id="th_failed"]');
+            h.assert.ok(card.classList.contains("status-error"), "失败任务必须收口 Thinking 最终状态");
+            """,
+            initial_state={
+                "task": {
+                    "task_id": "task_thinking",
+                    "status": "failed",
+                    "prompt": "检查失败收口",
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "started_at": "2026-01-01T00:00:00Z",
+                },
+                "session": {
+                    "id": "sess_thinking",
+                    "title": "思考失败",
+                    "has_content": True,
+                    "workspace": "C:/demo/workspace",
+                    "transcript": [{
+                        "kind": "thinking",
+                        "thinking_id": "th_failed",
+                        "content": "失败前已接收的思考原文。",
+                        "status": "failed",
+                    }],
+                },
+            },
+        )
+
+    def test_task_completion_immediately_finalizes_running_thinking(self):
+        run_app_js_scenario(
+            r"""
+            const raw = "完成前已接收的思考原文。".repeat(30);
+            h.emitSse({
+              task_id: "task_thinking",
+              type: "model.thinking.started",
+              data: { thinking_id: "th_complete" },
+              timestamp: "2026-01-01T00:00:00Z",
+            });
+            h.emitSse({
+              task_id: "task_thinking",
+              type: "model.thinking.delta",
+              data: { thinking_id: "th_complete", delta: raw },
+              timestamp: "2026-01-01T00:00:01Z",
+            });
+            const card = h.doc.querySelector('.thinking[data-thinking-id="th_complete"]');
+            h.clickElement(card.querySelector(".thinking-head"));
+            h.emitSse({
+              task_id: "task_thinking",
+              type: "task.completed",
+              data: { status: "completed" },
+              timestamp: "2026-01-01T00:00:02Z",
+            });
+            h.assert.ok(card.classList.contains("status-success"), "完成任务必须立即给 Thinking 成功终态");
+            h.assert.ok(!card.classList.contains("status-running"), "完成任务不得保留 Thinking 运行态");
+            h.assert.strictEqual(card.querySelector(".thinking-body").textContent, raw, "完成后保留原文");
+            h.assert.strictEqual(card.querySelector(".thinking-body").hidden, true, "完成后恢复默认折叠");
+            h.clickElement(card.querySelector(".thinking-head"));
+            h.assert.strictEqual(card.querySelector(".thinking-body").hidden, false, "完成后仍可展开原文");
+            """,
+            initial_state={
+                "task": {
+                    "task_id": "task_thinking",
+                    "status": "running",
+                    "prompt": "检查完成收口",
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "started_at": "2026-01-01T00:00:00Z",
+                },
+                "session": {
+                    "id": "sess_thinking",
+                    "title": "思考完成",
+                    "has_content": True,
+                    "workspace": "C:/demo/workspace",
+                    "transcript": [],
+                },
+            },
+        )
+
     def test_select_session_restores_original_workspace_spelling(self):
         run_app_js_scenario(
             r"""

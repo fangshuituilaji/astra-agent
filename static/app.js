@@ -2936,21 +2936,6 @@
     });
   }
 
-  function thinkingSummaryText(wrapper) {
-    const summaries = wrapper._summaries || new Map();
-    const ordered = [...summaries.values()].sort(
-      (a, b) => (a.index || 0) - (b.index || 0),
-    );
-    const ready = ordered.filter((item) => item.status === "ready" && item.summary);
-    const failed = ordered.filter((item) => item.status === "failed");
-    if (ready.length && failed.length) {
-      return `${ready.map((item) => item.summary).join(" ")}（部分摘要缺失）`;
-    }
-    if (ready.length) return ready.map((item) => item.summary).join(" ");
-    if (failed.length) return "摘要生成失败，点击展开原文";
-    return "";
-  }
-
   function setThinkingText(wrapper, text) {
     const target = wrapper.querySelector(".thinking-text");
     if (target) target.textContent = text;
@@ -2974,17 +2959,31 @@
         </div>
       </div>
       <div class="step-body-wrap"><div class="step-body-inner"><div class="thinking-body" hidden></div></div></div>`;
-    wrapper._summaries = new Map();
-    wrapper._hasSummary = false;
     const head = wrapper.querySelector(".thinking-head");
+    head.setAttribute("role", "button");
+    head.setAttribute("tabindex", "0");
+    head.setAttribute("aria-expanded", "false");
+    const body = wrapper.querySelector(".thinking-body");
+    const caret = wrapper.querySelector(".thinking-caret");
     head.addEventListener("click", () => {
-      const body = wrapper.querySelector(".thinking-body");
       if (!body || !body.textContent.trim()) return;
       const willOpen = !wrapper.classList.contains("open");
-      body.hidden = false;
+      body.hidden = !willOpen;
       wrapper.classList.toggle("open", willOpen);
+      head.setAttribute("aria-expanded", String(willOpen));
       syncScrollBottomBtn();
     });
+    wrapper._setThinkingBody = (content) => {
+      body.textContent = content || "";
+      body.hidden = true;
+      const expandable = Boolean(body.textContent.trim());
+      caret.hidden = !expandable;
+      head.classList.toggle("expandable", expandable);
+      head.setAttribute("role", "button");
+      head.setAttribute("tabindex", "0");
+      head.setAttribute("aria-expanded", "false");
+      wrapper.classList.remove("open");
+    };
     messagesEl.appendChild(wrapper);
     thinkingCards.set(id, wrapper);
     scrollBottom(wasNearBottom);
@@ -2993,27 +2992,18 @@
 
   function appendThinkingDelta(id, delta) {
     const wrapper = thinkingCards.get(id);
-    if (!wrapper || !delta || wrapper._hasSummary) return;
+    if (!wrapper || !delta) return;
     const wasFollowing = shouldStickToBottom();
-    const text = wrapper.querySelector(".thinking-text");
-    if (text.textContent === "思考中…") text.textContent = "";
-    text.textContent += delta;
+    const body = wrapper.querySelector(".thinking-body");
+    body.textContent += delta;
+    if (body.textContent.trim()) {
+      wrapper.querySelector(".thinking-caret").hidden = false;
+      wrapper.querySelector(".thinking-head").classList.add("expandable");
+      wrapper.querySelector(".thinking-head").setAttribute("role", "button");
+      wrapper.querySelector(".thinking-head").setAttribute("tabindex", "0");
+    }
     streamingDeltaChars += delta.length;
     renderContextRing();
-    scrollBottom(wasFollowing);
-  }
-
-  function setThinkingSummary(id, data) {
-    const wrapper = thinkingCards.get(id);
-    if (!wrapper) return;
-    const wasFollowing = shouldStickToBottom();
-    wrapper._summaries.set(data.chunk_index, {
-      index: data.chunk_index,
-      summary: data.summary || "",
-      status: data.status || "failed",
-    });
-    wrapper._hasSummary = true;
-    setThinkingText(wrapper, thinkingSummaryText(wrapper) || "思考中…");
     scrollBottom(wasFollowing);
   }
 
@@ -3021,12 +3011,9 @@
     const wasFollowing = shouldStickToBottom();
     let wrapper = thinkingCards.get(id);
     if (!wrapper) wrapper = addThinkingCard({ thinking_id: id });
-    const status = data.summary_status || "completed";
+    const status = data.status || (data.summary_status === "stopped" ? "stopped" : "completed");
     const content = data.content || "";
     const text = wrapper.querySelector(".thinking-text");
-    const body = wrapper.querySelector(".thinking-body");
-    const caret = wrapper.querySelector(".thinking-caret");
-    const head = wrapper.querySelector(".thinking-head");
 
     if (status === "stopped") {
       applyStepStatus(wrapper, "stopped", animateFlip);
@@ -3036,55 +3023,40 @@
       applyStepStatus(wrapper, "success", animateFlip);
     }
 
-    if (status === "skipped") {
-      // 短思考：摘要位置直接展示真正的思考内容，不折叠、不生成摘要。
-      text.textContent = content || "思考完成。";
-      body.hidden = true;
-      body.textContent = "";
-      caret.hidden = true;
-      head.classList.remove("expandable");
-    } else {
-      let label = thinkingSummaryText(wrapper);
-      if (status === "stopped") {
-        label = label ? `${label}（已停止）` : "思考已停止";
-      }
-      text.textContent = label || "点击展开思考原文";
-      body.textContent = content;
-      body.hidden = !content;
-      wrapper.classList.remove("open");
-      caret.hidden = !content;
-      head.classList.toggle("expandable", Boolean(content));
-    }
+    text.textContent = status === "stopped" ? "思考已停止" : status === "failed" ? "思考中断" : "思考完成";
+    wrapper._setThinkingBody(content);
     thinkingCards.delete(id);
     scrollBottom(wasFollowing);
   }
 
   function renderThinkingItem(item) {
     const wrapper = addThinkingCard({ thinking_id: item.thinking_id });
-    wrapper._summaries = new Map(
-      (item.summaries || []).map((record) => [record.index, record]),
-    );
-    wrapper._hasSummary = (item.summaries || []).some(
-      (record) => record.status === "ready" || record.status === "failed",
-    );
-    if (item.summary_status === "streaming") {
-      const label = thinkingSummaryText(wrapper);
-      setThinkingText(wrapper, label || item.content || "思考中…");
+    if (item.status === "streaming" || item.summary_status === "streaming") {
+      wrapper._setThinkingBody(item.content || "");
+      setThinkingText(wrapper, "思考中…");
       return;
     }
-    finishThinkingCard(item.thinking_id, item, false);
+    finishThinkingCard(item.thinking_id, {
+      content: item.content || "",
+      status: item.status || (item.summary_status === "stopped" ? "stopped" : "completed"),
+    }, false);
   }
 
   function markThinkingStopped(targetStatus = "stopped") {
     thinkingCards.forEach((wrapper) => {
-      applyStepStatus(wrapper, targetStatus === "error" ? "error" : "stopped", true);
+      applyStepStatus(
+        wrapper,
+        targetStatus === "error" ? "error" : targetStatus === "completed" ? "success" : "stopped",
+        true,
+      );
       const text = wrapper.querySelector(".thinking-text");
       if (!text) return;
-      if (!text.textContent || text.textContent === "思考中…") {
-        text.textContent = targetStatus === "error" ? "思考中断" : "思考已停止";
-      } else if (!text.textContent.endsWith("（已停止）")) {
-        text.textContent += targetStatus === "error" ? "（中断）" : "（已停止）";
-      }
+      text.textContent = targetStatus === "error" ? "思考中断" : targetStatus === "completed" ? "思考完成" : "思考已停止";
+      const head = wrapper.querySelector(".thinking-head");
+      const body = wrapper.querySelector(".thinking-body");
+      if (body) body.hidden = true;
+      wrapper.classList.remove("open");
+      head.setAttribute("aria-expanded", "false");
     });
   }
 
@@ -3163,10 +3135,6 @@
       case "model.thinking.delta": {
         clearTyping();
         appendThinkingDelta(data.thinking_id, data.delta || "");
-        break;
-      }
-      case "model.thinking.summary": {
-        setThinkingSummary(data.thinking_id, data);
         break;
       }
       case "model.thinking.finished": {
@@ -3255,6 +3223,7 @@
         break;
       }
       case "task.completed": {
+        markThinkingStopped("completed");
         finishRun("completed", data, event.task_id);
         break;
       }

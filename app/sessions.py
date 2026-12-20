@@ -163,8 +163,11 @@ def sanitize_loaded_transcript(transcript: list[dict[str, Any]]) -> list[dict[st
         if item.get("kind") == "tool" and item.get("status") == "running":
             item["status"] = "stopped"
             item["error"] = {"code": "stopped", "message": "上次运行已中断。"}
-        elif item.get("kind") == "thinking" and item.get("summary_status") == "streaming":
-            item["summary_status"] = "stopped"
+        elif item.get("kind") == "thinking":
+            item.pop("summaries", None)
+            item.pop("summary_status", None)
+            if item.get("status") == "streaming":
+                item["status"] = "stopped"
         cleaned.append(item)
     return cleaned
 
