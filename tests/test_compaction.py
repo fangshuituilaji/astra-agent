@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 
 from app.agent import AgentRunner
 from app.compaction import (
+    COMPACTION_SYSTEM_PROMPT,
     DEFAULT_COMPACTION_CONFIG,
     calculate_compaction_threshold,
     normalize_compaction_config,
@@ -26,7 +27,14 @@ from app.compaction import (
 )
 from app.config import Settings, user_config_file
 from app.main import create_app
-from app.model import ModelError, ModelReply, OpenAICompatClient
+from app.model import (
+    COMPACTION_MAX_OUTPUT_TOKENS,
+    COMPACTION_TIMEOUT_SECONDS,
+    EndpointConfig,
+    ModelError,
+    ModelReply,
+    OpenAICompatClient,
+)
 from app.model_manager import ModelManager, ModelSelection
 from app.schemas import ToolCallRequest
 from app.sessions import SessionStore
@@ -403,7 +411,7 @@ class CompactionAgentLoopTests(unittest.TestCase):
 
 
 class StrictSummaryFailureAndHttpApiTests(unittest.TestCase):
-    """规则 5 & 6：直调真实 summary_model、Q3=B 超限报错即停、弹窗配置接口与 /compact API。"""
+    """规则 5 & 6：直调真实压缩模型、失败即停、弹窗配置接口与 /compact API。"""
 
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -422,7 +430,7 @@ class StrictSummaryFailureAndHttpApiTests(unittest.TestCase):
             os.environ["MYAGENT_HOME"] = self._old_home
         self._tmp.cleanup()
 
-    def test_summary_model_routing_and_q3_strict_failure_stops_session(self) -> None:
+    def test_compaction_model_routing_and_q3_strict_failure_stops_session(self) -> None:
         recorded_requests: list[dict[str, Any]] = []
         fail_summary = {"flag": False}
 
@@ -436,7 +444,7 @@ class StrictSummaryFailureAndHttpApiTests(unittest.TestCase):
                 }
             if path == "/v1/chat/completions" and isinstance(body, dict):
                 recorded_requests.append(body)
-                if body.get("model") == "small/summary-32k":
+                if body.get("model") == "small/compaction-32k":
                     if fail_summary["flag"]:
                         return 400, {
                             "error": {
@@ -457,16 +465,23 @@ class StrictSummaryFailureAndHttpApiTests(unittest.TestCase):
             return 404, {"error": {"message": "not found"}}
 
         server, _th, base_url = _build_local_openai_server(_handler)
-        # 使用真实 EndpointConfig 构建带自定义 summary_model 的 OpenAICompatClient
+            # 使用真实 EndpointConfig 构建带独立压缩端点与标题端点的 OpenAICompatClient
         try:
             from app.model import EndpointConfig
 
-            main_ep = EndpointConfig(source="env", api_key="k", base_url=base_url, model="big/main-1m")
-            sum_ep = EndpointConfig(source="env", api_key="k", base_url=base_url, model="small/summary-32k")
-            real_client = OpenAICompatClient(main_ep, summary_endpoint=sum_ep)
+            main_ep = EndpointConfig(source="direct", api_key="k", base_url=base_url, model="big/main-1m")
+            compaction_ep = EndpointConfig(
+                source="direct", api_key="k", base_url=base_url, model="small/compaction-32k"
+            )
+            title_ep = EndpointConfig(
+                source="direct", api_key="k", base_url="http://127.0.0.1:9/v1", model="small/title-32k"
+            )
+            real_client = OpenAICompatClient(
+                main_ep, compaction_endpoint=compaction_ep, title_endpoint=title_ep
+            )
 
             async def _run_cases():
-                # 1) 成功直调 summary_model，不带 tools，仅传序列化历史
+                # 1) 成功直调压缩模型，不带 tools，仅传序列化历史
                 res = await real_client.compact_history("[用户原话]：保留接口契约")
                 self.assertIn("保持主干不动", res)
 
@@ -478,11 +493,16 @@ class StrictSummaryFailureAndHttpApiTests(unittest.TestCase):
                 await real_client.aclose()
 
             asyncio.run(_run_cases())
-            # 检查两次都只发给了 small/summary-32k，绝没发给 big/main-1m，且都没带 tools
-            self.assertEqual([r["model"] for r in recorded_requests], ["small/summary-32k", "small/summary-32k"])
+            # 两次都只发往压缩端点，不读取标题端点，且请求符合交接约束
+            self.assertEqual(
+                [r["model"] for r in recorded_requests],
+                ["small/compaction-32k", "small/compaction-32k"],
+            )
             for r in recorded_requests:
                 self.assertNotIn("tools", r)
-                self.assertIn("上下文全量交接", r["messages"][0]["content"])
+                self.assertEqual(r["messages"][0], {"role": "system", "content": COMPACTION_SYSTEM_PROMPT})
+                self.assertEqual(r["messages"][1]["role"], "user")
+                self.assertEqual(r["max_tokens"], COMPACTION_MAX_OUTPUT_TOKENS)
         finally:
             server.shutdown()
             server.server_close()
@@ -620,6 +640,10 @@ class StrictSummaryFailureAndHttpApiTests(unittest.TestCase):
             comp_data = comp_resp.json()
             self.assertEqual(comp_data["compaction"]["trigger"], "manual")
             self.assertEqual(comp_data["session"]["id"], empty_sid)
+            self.assertEqual(
+                comp_data["compaction"]["summary_model"],
+                "跟随主模型（deepseek-chat · 直连配置）",
+            )
             self.assertIn("context_usage", comp_data)
             self.assertEqual(len(summary_calls), 1)
             self.assertIn("重点记住测试开关", summary_calls[0])
@@ -682,6 +706,383 @@ class StrictSummaryFailureAndHttpApiTests(unittest.TestCase):
                     break
                 time.sleep(0.05)
             self.assertEqual(len(summary_calls), calls_before)
+
+
+class CompactionModelRoutingTests(unittest.TestCase):
+    """真实双网关路由：压缩与标题各自独立，自动/手动压缩均不读取标题端点。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.home = self.root / "home"
+        self.workspace = self.root / "ws"
+        self.home.mkdir()
+        self.workspace.mkdir()
+        self._old_home = os.environ.get("MYAGENT_HOME")
+        os.environ["MYAGENT_HOME"] = str(self.home)
+        self.main_requests: list[dict[str, Any]] = []
+        self.compaction_requests: list[dict[str, Any]] = []
+        self.title_requests: list[dict[str, Any]] = []
+        self.fail_compaction = False
+        self.compaction_delay = 0.0
+        self.main_server = self._start_gateway(self._main_handler)
+        self.compaction_server = self._start_gateway(self._compaction_handler)
+        self.title_server = self._start_gateway(self._title_handler)
+
+    def tearDown(self) -> None:
+        for server in (self.main_server, self.compaction_server, self.title_server):
+            server.shutdown()
+            server.server_close()
+        if self._old_home is None:
+            os.environ.pop("MYAGENT_HOME", None)
+        else:
+            os.environ["MYAGENT_HOME"] = self._old_home
+        self._tmp.cleanup()
+
+    @staticmethod
+    def _gateway_url(server: ThreadingHTTPServer) -> str:
+        return f"http://127.0.0.1:{server.server_address[1]}/v1"
+
+    def _start_gateway(self, handler_fn) -> ThreadingHTTPServer:
+        owner = self
+
+        class _Handler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+            def do_GET(self) -> None:
+                if self.path.rstrip("/").endswith("/models"):
+                    self._send_json(
+                        {
+                            "object": "list",
+                            "data": [
+                                {
+                                    "id": f"{owner._server_label(self.server)}/model",
+                                    "type": "model",
+                                    "owned_by": owner._server_label(self.server),
+                                    "reasoning": False,
+                                    "tool_call": True,
+                                }
+                            ],
+                        }
+                    )
+                    return
+                self.send_error(404)
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or "0")
+                body = json.loads(self.rfile.read(length) or b"{}")
+                response = handler_fn(self, body)
+                if response is not None:
+                    status, payload = response
+                    self._send_json(payload, status)
+
+            def _send_json(self, payload: dict[str, Any], status: int = 200) -> None:
+                encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        server.server_label = "gateway"
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        return server
+
+    @staticmethod
+    def _server_label(server: ThreadingHTTPServer) -> str:
+        return getattr(server, "server_label")
+
+    def _main_handler(self, handler: BaseHTTPRequestHandler, body: dict[str, Any]):
+        self.main_requests.append(body)
+        if self.fail_compaction:
+            return 400, {
+                "error": {
+                    "message": "This model's maximum context length is 32000 tokens.",
+                    "type": "invalid_request_error",
+                }
+            }
+        if body.get("stream"):
+            handler.send_response(200)
+            handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            handler.end_headers()
+            chunks = [
+                {
+                    "id": "main-1",
+                    "object": "chat.completion.chunk",
+                    "created": 0,
+                    "model": body.get("model"),
+                    "choices": [{"index": 0, "delta": {"role": "assistant", "content": "主模型回答"}, "finish_reason": None}],
+                },
+                {
+                    "id": "main-1",
+                    "object": "chat.completion.chunk",
+                    "created": 0,
+                    "model": body.get("model"),
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 14000, "completion_tokens": 20, "total_tokens": 14020},
+                },
+            ]
+            for chunk in chunks:
+                raw = f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n".encode("utf-8")
+                handler.wfile.write(raw)
+            handler.wfile.write(b"data: [DONE]\n\n")
+            handler.wfile.flush()
+            return None
+        return 200, {
+            "choices": [{"message": {"role": "assistant", "content": "主模型回答"}, "finish_reason": "stop"}]
+        }
+
+    def _compaction_handler(self, handler: BaseHTTPRequestHandler, body: dict[str, Any]):
+        self.compaction_requests.append(body)
+        if self.compaction_delay:
+            time.sleep(self.compaction_delay)
+        if self.fail_compaction:
+            return 400, {
+                "error": {
+                    "message": "This model's maximum context length is 32000 tokens.",
+                    "type": "invalid_request_error",
+                }
+            }
+        return 200, {
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": "## 一、用户想要什么\n保留用户原话并继续推进当前任务\n## 二、已完成\n已确认全部约束",
+                    },
+                    "finish_reason": "stop",
+                }
+            ]
+        }
+
+    def _title_handler(self, handler: BaseHTTPRequestHandler, body: dict[str, Any]):
+        self.title_requests.append(body)
+        return 200, {
+            "choices": [{"message": {"role": "assistant", "content": "标题端点应答"}, "finish_reason": "stop"}]
+        }
+
+    def _settings(self) -> Settings:
+        return Settings(
+            api_key="direct-key",
+            base_url=self._gateway_url(self.main_server),
+            model="direct/main-model",
+            magpie_enabled=True,
+            magpie_base_url=self._gateway_url(self.compaction_server),
+            magpie_api_key="compaction-key",
+            magpie_gateway_file=str(self.root / "missing-gateway.json"),
+        )
+
+    def _patch_selection(self, client: TestClient, *, follow: bool = False) -> None:
+        response = client.patch(
+            "/api/models/selection",
+            json={
+                "main_source": "direct",
+                "main_model": "direct/main-model",
+                "compaction_mode": "follow" if follow else "custom",
+                "compaction_source": None if follow else "magpie",
+                "compaction_model": None if follow else "compaction/model",
+                "title_mode": "custom",
+                "title_source": "direct",
+                "title_model": "direct/main-model",
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertEqual(payload["compaction_follows_main"], follow)
+        self.assertEqual(payload["compaction_model"], "direct/main-model" if follow else "compaction/model")
+        self.assertEqual(payload["title_model"], "direct/main-model")
+        saved = client.put(
+            "/api/compaction/config",
+            json={"enabled": True, "mode": "tokens", "ratio_percent": 50, "max_tokens": 10000},
+        )
+        self.assertEqual(saved.status_code, 200, saved.text)
+
+    def _create_and_wait(self, client: TestClient, *, new_session: bool = True):
+        created = client.post(
+            "/api/tasks",
+            json={
+                "prompt": "请完整保留这条用户原话，并继续完成当前任务。",
+                "workspace": str(self.workspace),
+                "new_session": new_session,
+            },
+        )
+        self.assertEqual(created.status_code, 202, created.text)
+        task_id = created.json()["task_id"]
+        session_id = created.json()["session"]["id"]
+        for _ in range(100):
+            state = client.get(f"/api/state?session_id={session_id}").json()
+            if not state["running"]:
+                break
+            time.sleep(0.02)
+        self.assertFalse(state["running"])
+        self.assertIsNotNone(state["task"])
+        self.assertNotEqual(state["task"]["status"], "failed", state["task"])
+        return task_id, session_id
+
+    def _assert_compaction_request(self, request: dict[str, Any], model: str) -> None:
+        self.assertEqual(request["model"], model)
+        self.assertEqual(
+            request["messages"][0],
+            {"role": "system", "content": COMPACTION_SYSTEM_PROMPT},
+        )
+        self.assertEqual(request["messages"][1]["role"], "user")
+        self.assertIn("请完整保留这条用户原话，并继续完成当前任务。", request["messages"][1]["content"])
+        self.assertNotIn("你是 MyAgent", json.dumps(request["messages"], ensure_ascii=False))
+        self.assertNotIn("tools", request)
+        self.assertEqual(request["max_tokens"], COMPACTION_MAX_OUTPUT_TOKENS)
+
+    def test_auto_and_manual_compaction_use_compaction_endpoint_only(self) -> None:
+        self.main_server.server_label = "main"
+        self.compaction_server.server_label = "compaction"
+        self.title_server.server_label = "title"
+        app = create_app(
+            settings=self._settings(),
+            default_workspace=self.workspace,
+            config_file=self.root / "config.json",
+        )
+        with TestClient(app) as client:
+            self._patch_selection(client)
+            self._create_and_wait(client)
+            self.assertEqual(self.compaction_requests, [])
+            self.assertEqual(self.title_requests, [])
+            self.assertTrue(
+                any(request.get("stream") is True for request in self.main_requests),
+                self.main_requests,
+            )
+
+            task_id, session_id = self._create_and_wait(client, new_session=False)
+            self.assertEqual(len(self.compaction_requests), 1)
+            self._assert_compaction_request(self.compaction_requests[0], "compaction/model")
+            self.assertEqual(self.title_requests, [])
+            main_models = [request.get("model") for request in self.main_requests]
+            self.assertNotIn("compaction/model", main_models)
+            self.assertNotIn("title/model", main_models)
+
+            manual = client.post(f"/api/sessions/{session_id}/compact", json={"instructions": "保留压缩模型约束"})
+            self.assertEqual(manual.status_code, 200, manual.text)
+            self.assertEqual(len(self.compaction_requests), 2)
+            self._assert_compaction_request(self.compaction_requests[1], "compaction/model")
+            self.assertIn("保留压缩模型约束", self.compaction_requests[1]["messages"][1]["content"])
+            self.assertEqual(manual.json()["compaction"]["summary_model"], "compaction/model")
+            self.assertEqual(self.title_requests, [])
+            stored = SessionStore(self.home / "sessions").load_record(session_id)
+            self.assertIsNotNone(stored)
+            auto_records = [
+                item
+                for item in stored["transcript"]
+                if item.get("kind") == "compaction" and item.get("trigger") == "auto"
+            ]
+            self.assertEqual(len(auto_records), 1)
+            self.assertEqual(auto_records[0]["summary_model"], "compaction/model")
+
+            self.fail_compaction = True
+            prior_messages = json.loads(json.dumps(stored["messages"]))
+            failed = client.post(f"/api/sessions/{session_id}/compact", json={})
+            self.assertEqual(failed.status_code, 422)
+            self.assertIn("上下文压缩失败", failed.json()["detail"])
+            after = SessionStore(self.home / "sessions").load_record(session_id)
+            self.assertEqual(after["messages"], prior_messages)
+            self.assertEqual(self.title_requests, [])
+
+    def test_follow_compaction_uses_main_gateway_and_not_title_gateway(self) -> None:
+        self.main_server.server_label = "main"
+        self.compaction_server.server_label = "unused-compaction"
+        self.title_server.server_label = "title"
+        app = create_app(
+            settings=self._settings(),
+            default_workspace=self.workspace,
+            config_file=self.root / "config.json",
+        )
+        with TestClient(app) as client:
+            self._patch_selection(client, follow=True)
+            self._create_and_wait(client)
+            _, session_id = self._create_and_wait(client, new_session=False)
+            follow_compactions = [
+                request
+                for request in self.main_requests
+                if not request.get("stream")
+                and request.get("messages", [{}])[0].get("content") == COMPACTION_SYSTEM_PROMPT
+            ]
+            self.assertEqual(len(follow_compactions), 1)
+            self.assertEqual(follow_compactions[0]["messages"][0]["content"], COMPACTION_SYSTEM_PROMPT)
+            self._assert_compaction_request(follow_compactions[0], "direct/main-model")
+            self.assertEqual(follow_compactions[0]["max_tokens"], COMPACTION_MAX_OUTPUT_TOKENS)
+            self.assertEqual(len(self.compaction_requests), 0)
+            self.assertEqual(self.title_requests, [])
+
+            prior_messages = json.loads(
+                json.dumps(SessionStore(self.home / "sessions").load_record(session_id)["messages"])
+            )
+            self.fail_compaction = True
+            failed = client.post(f"/api/sessions/{session_id}/compact", json={})
+            self.assertEqual(failed.status_code, 422)
+            self.assertIn("上下文压缩失败", failed.json()["detail"])
+            self.assertEqual(
+                SessionStore(self.home / "sessions").load_record(session_id)["messages"],
+                prior_messages,
+            )
+            self.fail_compaction = False
+
+            manual = client.post(f"/api/sessions/{session_id}/compact", json={})
+            self.assertEqual(manual.status_code, 200, manual.text)
+            self.assertEqual(len(follow_compactions), 1)
+            manual_compaction = self.main_requests[-1]
+            self._assert_compaction_request(manual_compaction, "direct/main-model")
+            self.assertEqual(manual.json()["compaction"]["summary_model"], "跟随主模型（direct/main-model · 直连配置）")
+            self.assertEqual(self.title_requests, [])
+
+    def test_compaction_timeout_raises_model_error_without_title_fallback(self) -> None:
+        from unittest.mock import patch
+
+        self.main_server.server_label = "main"
+        self.compaction_server.server_label = "compaction"
+        self.title_server.server_label = "title"
+        self.compaction_delay = 0.08
+        app = create_app(
+            settings=self._settings(),
+            default_workspace=self.workspace,
+            config_file=self.root / "config.json",
+        )
+        with TestClient(app) as client:
+            self._patch_selection(client)
+            self._create_and_wait(client)
+            session_id = client.get("/api/state").json()["session"]["id"]
+            prior_messages = json.loads(
+                json.dumps(SessionStore(self.home / "sessions").load_record(session_id)["messages"])
+            )
+            client_model = app.state.model_manager.build_client()
+            self.assertIs(client_model, app.state.model_manager.build_client())
+            real_client = OpenAICompatClient(
+                main_endpoint=client_model._main_endpoint,
+                compaction_endpoint=client_model._compaction_endpoint,
+                title_endpoint=client_model._title_endpoint,
+            )
+            self.addCleanup(lambda: asyncio.run(real_client.aclose()))
+            original_create = client_model._create_auxiliary_completion
+
+            def _short_timeout_create(endpoint, model_client, messages, compact_max_tokens, timeout=None):
+                return original_create(
+                    endpoint,
+                    model_client,
+                    messages,
+                    compact_max_tokens,
+                    timeout=0.01,
+                )
+
+            with patch.object(real_client, "_create_auxiliary_completion", _short_timeout_create):
+                with self.assertRaises(ModelError) as caught:
+                    asyncio.run(real_client.compact_history("[用户原话]：触发压缩超时"))
+            self.assertIn("上下文压缩失败", caught.exception.message)
+            self.assertIn("超时", caught.exception.message)
+            self.assertEqual(
+                SessionStore(self.home / "sessions").load_record(session_id)["messages"],
+                prior_messages,
+            )
+            self.assertGreaterEqual(len(self.compaction_requests), 1)
+            self.assertEqual(self.title_requests, [])
 
 
 if __name__ == "__main__":
