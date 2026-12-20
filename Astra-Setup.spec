@@ -1,11 +1,11 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller 打包配置：生成单文件图形化安装包 dist/MyAgent-Setup.exe。"""
+"""PyInstaller 打包配置：生成单文件图形化安装包 dist/Astra-Setup.exe。"""
 
 import os
 
 
 project_root = SPECPATH  # noqa: F821 - PyInstaller 注入
-payload_zip = os.path.join(project_root, "build", "installer_payload", "MyAgent-payload.zip")
+payload_zip = os.path.join(project_root, "build", "installer_payload", "Astra-payload.zip")
 icon_file = os.path.join(project_root, "assets", "icon.ico")
 
 datas = [
@@ -33,7 +33,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="MyAgent-Setup",
+    name="Astra-Setup",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

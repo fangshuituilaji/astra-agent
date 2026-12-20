@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller 打包配置：生成 macOS arm64 MyAgent.app。"""
+"""PyInstaller 打包配置：生成 macOS arm64 Astra.app。"""
 
 import os
 import sys
@@ -46,7 +46,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="MyAgent",
+    name="Astra",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -62,12 +62,12 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,
-    name="MyAgent",
+    name="Astra",
 )
 
 app = BUNDLE(
     coll,
-    name="MyAgent.app",
+    name="Astra.app",
     icon=os.path.join(project_root, "assets", "icon.icns"),
-    bundle_identifier="com.myagent.desktop",
+    bundle_identifier="com.astra.desktop",
 )

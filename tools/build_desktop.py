@@ -9,9 +9,9 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DIST_DIR = ROOT / "dist" / "MyAgent"
-EXE_PATH = DIST_DIR / "MyAgent.exe"
-APP_PATH = ROOT / "dist" / "MyAgent.app"
+DIST_DIR = ROOT / "dist" / "Astra"
+EXE_PATH = DIST_DIR / "Astra.exe"
+APP_PATH = ROOT / "dist" / "Astra.app"
 ENV_FILES = (".env.example",)
 FORBIDDEN_ENV_FILES = (".env",)
 SENSITIVE_FILE_NAMES = frozenset({".env", "config.json", "mcp.json"})
@@ -92,7 +92,7 @@ def sync_dist_env_files(root: Path = ROOT, dist_dir: Path = DIST_DIR) -> None:
 
 def build() -> Path:
     ensure_icon()
-    spec_path = ROOT / ("MyAgent-macOS.spec" if sys.platform == "darwin" else "MyAgent.spec")
+    spec_path = ROOT / ("Astra-macOS.spec" if sys.platform == "darwin" else "Astra.spec")
     subprocess.run(
         [
             sys.executable,
@@ -115,7 +115,7 @@ def build() -> Path:
     if not EXE_PATH.is_file():
         raise SystemExit(f"未找到构建产物：{EXE_PATH}")
     sync_dist_env_files()
-    _validate_static_assets(ROOT / "static", DIST_DIR / "_internal" / "static")
+    _validate_static_assets(ROOT / "static", EXE_PATH.parent / "_internal" / "static")
     return EXE_PATH
 
 

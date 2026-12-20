@@ -1,9 +1,9 @@
 """按当前操作系统构建安装产物：Windows Setup.exe 或 macOS arm64 DMG。
 
 流程：
-1. 先调用 tools/build_desktop.py 生成绿色版 dist/MyAgent/MyAgent.exe；
-2. 将 dist/MyAgent/ 压缩为不含 .env（绝不泄露真实密钥）的 payload zip；
-3. 调用 PyInstaller 打包 MyAgent-Setup.spec 生成单文件 dist/MyAgent-Setup.exe。
+1. 先调用 tools/build_desktop.py 生成绿色版 dist/Astra/Astra.exe；
+2. 将 dist/Astra/ 压缩为不含 .env（绝不泄露真实密钥）的 payload zip；
+3. 调用 PyInstaller 打包 Astra-Setup.spec 生成单文件 dist/Astra-Setup.exe。
 """
 
 from __future__ import annotations
@@ -21,16 +21,16 @@ from tools import build_desktop  # noqa: E402
 
 
 PAYLOAD_DIR = ROOT / "build" / "installer_payload"
-PAYLOAD_ZIP = PAYLOAD_DIR / "MyAgent-payload.zip"
-INSTALLER_EXE = ROOT / "dist" / "MyAgent-Setup.exe"
-APP_PATH = ROOT / "dist" / "MyAgent.app"
-DMG_PATH = ROOT / "dist" / "MyAgent-macOS-arm64.dmg"
+PAYLOAD_ZIP = PAYLOAD_DIR / "Astra-payload.zip"
+INSTALLER_EXE = ROOT / "dist" / "Astra-Setup.exe"
+APP_PATH = ROOT / "dist" / "Astra.app"
+DMG_PATH = ROOT / "dist" / "Astra-macOS-arm64.dmg"
 
 
 def create_payload_zip(dist_dir: Path = build_desktop.DIST_DIR, output_zip: Path = PAYLOAD_ZIP) -> Path:
-    """将 dist/MyAgent 目录打包为安装包载荷，排除任意层级的敏感文件与用户数据。"""
-    if not (dist_dir / "MyAgent.exe").is_file():
-        raise FileNotFoundError(f"未找到桌面版程序：{dist_dir / 'MyAgent.exe'}")
+    """将 dist/Astra 目录打包为安装包载荷，排除任意层级的敏感文件与用户数据。"""
+    if not (dist_dir / "Astra.exe").is_file():
+        raise FileNotFoundError(f"未找到桌面版程序：{dist_dir / 'Astra.exe'}")
     output_zip.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(output_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
         for item in sorted(dist_dir.rglob("*")):
@@ -54,7 +54,7 @@ def _build_macos_dmg(rebuild_desktop: bool = True) -> Path:
             "hdiutil",
             "create",
             "-volname",
-            "MyAgent",
+            "Astra",
             "-srcfolder",
             str(APP_PATH),
             "-ov",
@@ -84,7 +84,7 @@ def build(rebuild_desktop: bool = True) -> Path:
             "PyInstaller",
             "--noconfirm",
             "--clean",
-            str(ROOT / "MyAgent-Setup.spec"),
+            str(ROOT / "Astra-Setup.spec"),
         ],
         cwd=ROOT,
         check=True,
