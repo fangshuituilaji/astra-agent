@@ -19,7 +19,7 @@ from app.context_usage import (
 )
 
 
-logger = logging.getLogger("myagent.magpie")
+logger = logging.getLogger("astra.magpie")
 
 DEFAULT_MAGPIE_TIMEOUT_SECONDS = 3.0
 DEFAULT_MAGPIE_API_KEY = "magpie"
@@ -294,7 +294,7 @@ async def fetch_magpie_catalog(
             base_url=gateway.base_url,
             addr=gateway.addr,
             version=gateway.version,
-            error="Magpie 网关要求鉴权，请在 ~/.myagent/.env 中设置 MAGPIE_API_KEY。",
+            error="Magpie 网关要求鉴权，请在 ~/.astra/.env 中设置 MAGPIE_API_KEY。",
         )
     if response.status_code != 200:
         return MagpieCatalog(

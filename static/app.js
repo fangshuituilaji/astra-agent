@@ -2408,7 +2408,7 @@
   }
 
   function renderAssistantMarkdown(target, text, imageSnapshots = null) {
-    const renderer = window.MyAgentMarkdown;
+    const renderer = window.AstraMarkdown;
     if (renderer && typeof renderer.renderMarkdown === "function") {
       target.className = "text markdown";
       if (!target.dataset.imgBust) {
@@ -3567,7 +3567,7 @@
       configBanner.hidden = false;
       configBanner.textContent = data.config_error;
       securityNote.classList.add("warn");
-      securityNote.textContent = "当前没有可用的模型连接，暂无法提交任务。请启动本地 Magpie 后在对话区模型菜单点击刷新，或在 ~/.myagent/.env 中配置直连参数。";
+      securityNote.textContent = "当前没有可用的模型连接，暂无法提交任务。请启动本地 Magpie 后在对话区模型菜单点击刷新，或在 ~/.astra/.env 中配置直连参数。";
     } else {
       configBanner.hidden = true;
       configBanner.textContent = "";

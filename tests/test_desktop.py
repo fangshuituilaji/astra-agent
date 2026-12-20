@@ -197,7 +197,7 @@ class DesktopUtilsTests(unittest.TestCase):
         root = Path(tempfile.gettempdir()) / "myagent-desktop-test"
         paths = desktop_paths(root)
         self.assertEqual(paths.config_file, root / "config.json")
-        self.assertEqual(paths.log_file, root / "logs" / "myagent.log")
+        self.assertEqual(paths.log_file, root / "logs" / "astra.log")
         self.assertEqual(paths.webview_storage, root / "webview")
         self.assertEqual(paths.resolved_env_file, root / ".env")
         self.assertEqual(paths.resolved_sessions_dir, root / "sessions")
@@ -211,7 +211,7 @@ class DesktopUtilsTests(unittest.TestCase):
             expected = (Path(tmp) / ".astra").resolve()
             self.assertEqual(paths.data_dir, expected)
             self.assertEqual(paths.config_file, expected / "config.json")
-            self.assertEqual(paths.log_file, expected / "logs" / "myagent.log")
+            self.assertEqual(paths.log_file, expected / "logs" / "astra.log")
             self.assertEqual(paths.webview_storage, expected / "webview")
             self.assertEqual(paths.resolved_env_file, expected / ".env")
             self.assertEqual(paths.resolved_sessions_dir, expected / "sessions")
@@ -383,7 +383,7 @@ class DesktopBridgeTests(unittest.TestCase):
             )
         windows.assert_called_once_with("Astra", "任务完成", "completed")
         macos.assert_not_called()
-        self.assertEqual(created, [("myagent-notify", ("Astra", "任务完成", "completed"))])
+        self.assertEqual(created, [("astra-notify", ("Astra", "任务完成", "completed"))])
 
     def test_choose_workspace_saves_path_and_updates_default(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -484,7 +484,7 @@ class DesktopMainTests(unittest.TestCase):
         self.paths = DesktopPaths(
             data_dir=self.root / "data",
             config_file=self.root / "data" / "config.json",
-            log_file=self.root / "data" / "logs" / "myagent.log",
+            log_file=self.root / "data" / "logs" / "astra.log",
             webview_storage=self.root / "data" / "webview",
         )
         self.settings = Settings(host="127.0.0.1", port=0)
@@ -627,7 +627,7 @@ class DesktopMainTests(unittest.TestCase):
         self.assertEqual(target_directories, legacy_directories)
         self.assertIn(
             "桌面服务已就绪",
-            (expected / "logs" / "myagent.log").read_text(encoding="utf-8"),
+            (expected / "logs" / "astra.log").read_text(encoding="utf-8"),
         )
 
     def test_main_uses_existing_astra_home_without_merging_legacy_data(self):

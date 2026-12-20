@@ -167,7 +167,7 @@ class AttachmentInfo:
 
 
 class AttachmentStore:
-    """将用户上传或 read_file 读取的图片持久化在 ~/.myagent/attachments/。"""
+    """将用户上传或 read_file 读取的图片持久化在 ~/.astra/attachments/。"""
 
     def __init__(self, attachments_dir: Path) -> None:
         self.attachments_dir = Path(attachments_dir).resolve()

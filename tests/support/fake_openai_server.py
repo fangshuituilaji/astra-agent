@@ -19,7 +19,7 @@ MODEL_NAME = "fake-deepseek"
 SUMMARY_MARKER = "思考摘要器"
 TITLE_MARKER = "会话标题生成器"
 COMPACTION_MARKER = "上下文全量交接器"
-SUBAGENT_MARKER = "你是 MyAgent 派发的子 Agent"
+SUBAGENT_MARKER = "你是 Astra 派发的子 Agent"
 
 FAKE_MAGPIE_MODELS = [
     {

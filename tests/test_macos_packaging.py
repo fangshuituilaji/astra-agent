@@ -205,7 +205,7 @@ class NativePackagingContractTests(unittest.TestCase):
             "mcp.json",
             "sessions/session.json",
             "attachments/image.png",
-            "logs/myagent.log",
+            "logs/astra.log",
             "webview/storage.json",
         )
         for sensitive_path in sensitive_relative_paths:

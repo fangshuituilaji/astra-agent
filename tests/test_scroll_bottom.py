@@ -1375,7 +1375,7 @@ sandbox.globalThis = sandbox;
 
 // 加载真实的 static/markdown.js 到同一 window 沙箱中
 const markdownMod = require(payload.markdownPath);
-sandbox.MyAgentMarkdown = markdownMod;
+sandbox.AstraMarkdown = markdownMod;
 
 vm.createContext(sandbox);
 

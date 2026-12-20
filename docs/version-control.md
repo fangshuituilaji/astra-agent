@@ -1,4 +1,4 @@
-# MyAgent 版本控制文档
+# Astra 版本控制文档
 
 > 当前最新发布版本：`v0.8.0`（当前迭代版本：`v0.10.0` 开发中，对应 `app/__init__.py`；`v0.9.0` 已并入本轮统一验收）
 
@@ -46,12 +46,13 @@
 ### v0.10.0（2026-12-20 · 开发中）
 
 完成同一套源码的 macOS/Windows 桌面运行与高优先级安全、稳定性修复：
-- **双平台桌面与安装产物**：Windows 继续 `edgechromium`/WebView2，macOS 使用 Cocoa/WKWebView；提供 Mac arm64 `dist/MyAgent.app` 与 `dist/MyAgent-macOS-arm64.dmg`，保留 Windows 绿色目录与 `MyAgent-Setup.exe`；macOS 支持零新增依赖系统通知，静态资源 SHA256 与零敏感内容规则覆盖两平台。
+- **双平台桌面与安装产物**：Windows 继续 `edgechromium`/WebView2，macOS 使用 Cocoa/WKWebView；提供 Mac arm64 `dist/Astra.app` 与 `dist/Astra-macOS-arm64.dmg`，以及 Windows `dist/Astra/Astra.exe` 与 `Astra-Setup.exe`；macOS 支持零新增依赖系统通知，静态资源 SHA256 与零敏感内容规则覆盖两平台。
 - **进程树完整清理**：前台命令、后台 job 与 MCP stdio 在 POSIX 使用独立进程组，停止、超时、插话、重连和退出时整组终止并有界收口，Windows `CREATE_NO_WINDOW` 与 `taskkill /F /T` 保持不变。
 - **跨平台路径分类**：Windows 盘符/UNC 按 Windows 语义统一斜杠与大小写，POSIX 保留大小写，前后端分组、最近目录与高亮规则一致。
-- **安装与卸载安全**：卸载前验证 MyAgent 安装身份与危险路径，按固定所有权清单清理并保留无关文件，限制快捷方式和 `.myagent` 删除边界，Windows 延迟自卸载只删除自身并仅移除空目录；安装/升级不再覆盖无法识别的旧程序。
+- **安装与卸载安全**：卸载前验证 Astra（并兼容旧 MyAgent）安装身份与危险路径，按固定所有权清单清理并保留无关文件，限制快捷方式和 `.astra`/旧 `.myagent` 删除边界，Windows 延迟自卸载只删除自身并仅移除空目录；安装/升级不再覆盖无法识别的旧程序。
 - **Thinking 与双辅助模型**：删除思考摘要、分段调度与摘要事件，Thinking 默认折叠且可展开完整原文；压缩模型和标题模型均可独立跟随主模型或自定义，旧 `summary_*` 只迁移为压缩选择，标题选择默认跟随主模型。
 - **标准 Mac 图标**：使用系统 `iconutil` 从标准 iconset 生成完整 Retina ICNS，修复 Dock/Finder 空白图标。
+- **Astra 品牌迁移**：产品名由 MyAgent 统一改为 Astra，默认用户目录迁移为 `~/.astra` 并兼容旧 `~/.myagent`，环境变量以 `ASTRA_*` 为主并兼容 `MYAGENT_*`；构建产物统一为 `Astra.exe`/`Astra-Setup.exe`、`Astra.app`/`Astra-macOS-arm64.dmg`，安装升级兼容旧 MyAgent 元数据、快捷方式与注册表；GitHub 仓库更名为 `astra-agent`。
 
 ---
 

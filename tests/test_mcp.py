@@ -710,7 +710,7 @@ class McpTestBase(unittest.TestCase):
         )
         self._env_patch = mock.patch.dict(
             os.environ,
-            {"MYAGENT_HOME": str(self.home_dir)},
+            {"ASTRA_HOME": str(self.home_dir)},
             clear=False,
         )
         self._env_patch.start()
@@ -792,15 +792,16 @@ class McpTestBase(unittest.TestCase):
 class McpConfigAndSecretSecurityTests(McpTestBase):
     """规则 1：仅全局配置、工作区 .mcp.json 反例、标准字段与环境变量展开、密钥脱敏。"""
 
-    def test_user_mcp_config_file_isolated_by_myagent_home(self) -> None:
+    def test_user_mcp_config_file_isolated_by_astra_home(self) -> None:
         self.assertEqual(user_mcp_config_file(), (self.home_dir / "mcp.json").resolve())
         explicit = self.root / "explicit_home"
         self.assertEqual(user_mcp_config_file(explicit), explicit / "mcp.json")
         with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ASTRA_HOME", None)
             os.environ.pop("MYAGENT_HOME", None)
             self.assertEqual(
                 user_mcp_config_file(),
-                (Path.home() / ".myagent" / "mcp.json").resolve(),
+                (Path.home() / ".astra" / "mcp.json").resolve(),
             )
 
     def test_workspace_dot_mcp_json_is_strictly_ignored(self) -> None:
@@ -2471,7 +2472,7 @@ time.sleep(120)
         await transport.request("initialize", {
             "protocolVersion": "2025-03-26",
             "capabilities": {},
-            "clientInfo": {"name": "MyAgent", "version": "test"},
+            "clientInfo": {"name": "Astra", "version": "test"},
         }, timeout=2)
         await transport.send_notification("notifications/initialized", None)
         process = transport._process

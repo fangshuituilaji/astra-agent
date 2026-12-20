@@ -1123,6 +1123,6 @@
     module.exports = api;
   }
   if (globalScope) {
-    globalScope.MyAgentMarkdown = api;
+    globalScope.AstraMarkdown = api;
   }
 })(typeof window !== "undefined" ? window : globalThis);

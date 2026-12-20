@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     from app.tools.registry import ToolSpec
 
 
-logger = logging.getLogger("myagent.mcp")
+logger = logging.getLogger("astra.mcp")
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
 DEFAULT_MCP_TIMEOUT_SECONDS = 60.0
@@ -413,7 +413,7 @@ def serialize_server_entry(config: McpServerConfig) -> dict[str, Any]:
 
 
 class McpConfigStore:
-    """仅读写全局 ~/.myagent/mcp.json（受 MYAGENT_HOME 隔离），绝不扫描项目目录。"""
+    """仅读写全局 ~/.astra/mcp.json（支持 ASTRA_HOME 隔离），绝不扫描项目目录。"""
 
     def __init__(self, config_file: Path | None = None) -> None:
         self._explicit_config_file = (
@@ -1297,7 +1297,7 @@ async def _handshake_and_discover(
         {
             "protocolVersion": MCP_PROTOCOL_VERSION,
             "capabilities": {},
-            "clientInfo": {"name": "MyAgent", "version": __version__},
+            "clientInfo": {"name": "Astra", "version": __version__},
         },
         timeout=init_timeout,
     )
@@ -1786,7 +1786,7 @@ class McpServerSupervisor:
 
 
 class McpManager:
-    """管理全局 ~/.myagent/mcp.json 中所有 MCP Server 的生命周期、工具映射与调用路由。"""
+    """管理全局 ~/.astra/mcp.json 中所有 MCP Server 的生命周期、工具映射与调用路由。"""
 
     def __init__(
         self,

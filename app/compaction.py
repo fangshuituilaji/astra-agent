@@ -88,7 +88,7 @@ def normalize_compaction_config(raw: Any) -> dict[str, Any]:
 
 
 def load_compaction_config(config_file: Path | None = None) -> dict[str, Any]:
-    """从 ~/.myagent/config.json 读取上下文压缩配置。"""
+    """从 ~/.astra/config.json 读取上下文压缩配置。"""
     cfg = load_user_config(config_file=config_file)
     return normalize_compaction_config(cfg.get(COMPACTION_CONFIG_KEY))
 
@@ -97,7 +97,7 @@ def save_compaction_config(
     raw: Mapping[str, Any],
     config_file: Path | None = None,
 ) -> dict[str, Any]:
-    """校验并原子写入上下文压缩配置到 ~/.myagent/config.json。"""
+    """校验并原子写入上下文压缩配置到 ~/.astra/config.json。"""
     normalized = normalize_compaction_config(raw)
     update_user_config({COMPACTION_CONFIG_KEY: normalized}, config_file=config_file)
     return normalized

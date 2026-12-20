@@ -1,23 +1,23 @@
-# MyAgent
+# Astra
 
-本地运行的个人 Agent Harness。用自然语言提交任务，MyAgent 通过 DeepSeek 决策，在当前工作目录内读取/写入文件、执行命令，并实时展示每一步思考、工具调用与结果。
+本地运行的个人 Agent Harness。用自然语言提交任务，Astra 通过 DeepSeek 决策，在当前工作目录内读取/写入文件、执行命令，并实时展示每一步思考、工具调用与结果。
 
 ## 功能
 
 - 本地 Magpie 多模型网关自动对接（读取 `~/.config/magpie/gateway.json` 拉取已注册模型，同时兼容 DeepSeek 官方 `.env` 直连配置如 `deepseek-flash` 作为回退）。
-- 独立主对话模型、按模型思考强度（Thinking effort）、压缩模型与标题模型切换：两个辅助模型均可分别选择跟随主模型或自定义，选择按会话持久化至 `~/.myagent/config.json`，重启自动恢复。
+- 独立主对话模型、按模型思考强度（Thinking effort）、压缩模型与标题模型切换：两个辅助模型均可分别选择跟随主模型或自定义，选择按会话持久化至 `~/.astra/config.json`，重启自动恢复。
 - AI 正文流式实时输出与离线安全 Markdown 渲染：逐块推送正文增量并按帧渲染排版，中途停止自动保留已输出内容。
 - Agent 主循环：模型回复 → 工具调用 → 本地执行 → 结果回传模型 → 流式最终回复。
 - 六个内置工具：`read_file`（支持文本与图片）、`write_file`、`list_files`、`run_command`（支持前台执行与 `background=true` 后台长时间命令）、`command_status`、`stop_command`。
 - 会话框发图与多模态预览：支持上传、粘贴截图（`Ctrl+V`）与拖拽图片，待发队列、用户气泡与 `read_file` 图片卡片均支持缩略图及全屏灯箱预览。
-- 后台长时间任务管理：模型训练等长命令可跨对话后台运行，日志落盘至 `%USERPROFILE%\.myagent\jobs\`，右侧面板支持实时查日志与一键停止。
+- 后台长时间任务管理：模型训练等长命令可跨对话后台运行，日志落盘至 `~/.astra/jobs/`，右侧面板支持实时查日志与一键停止。
 - 思考过程展示：流式接收并保存 `reasoning_content` 原文，不生成思考摘要；Thinking 与工具调用一样默认折叠，点击可展开或收起完整原文。
 - 本地 Web 工作台：工作目录、按工作目录分类的持久化历史会话、自动/手动会话标题、模型配置与刷新、流式 Markdown 渲染、思考行、工具卡片、状态、耗时、停止与新建任务。
-- 会话持久化与自动标题：所有会话独立保存至 `~/.myagent/sessions/`，重启后完整恢复记忆；新会话首条输入并行调用独立标题模型自动生成简短标题，用户可随时修改标题。
+- 会话持久化与自动标题：所有会话独立保存至 `~/.astra/sessions/`，重启后完整恢复记忆；新会话首条输入并行调用独立标题模型自动生成简短标题，用户可随时修改标题。
 - SSE 实时推送任务状态、原始思考增量、正文流式增量、会话标题更新、模型消息和工具执行事件。
 - 执行控制：命令超时、输出截断、工作目录边界、手动停止。
 - 页面刷新后恢复当前会话与正在运行的任务状态。
-- 跨平台桌面启动器与安装包：Windows 提供 `MyAgent.exe` 与单文件安装包 `MyAgent-Setup.exe`；macOS arm64 提供 `MyAgent.app` 与 `MyAgent-macOS-arm64.dmg`。配置文件与会话统一存放在 `~/.myagent`，关闭窗口即退出。
+- 跨平台桌面启动器与安装包：Windows 提供 `Astra.exe` 与单文件安装包 `Astra-Setup.exe`；macOS arm64 提供 `Astra.app` 与 `Astra-macOS-arm64.dmg`。配置文件与会话统一存放在 `~/.astra`，关闭窗口即退出。
 
 ## 环境要求
 
@@ -40,7 +40,7 @@ python -m venv .venv
 
 ## 配置
 
-密钥通过环境变量或用户目录的 `~/.myagent/.env` 读取（Windows 为 `%USERPROFILE%\.myagent\.env`，macOS 为 `$HOME/.myagent/.env`；优先使用真实环境变量，缺失时再回退读取项目或程序目录 `.env`）。`.env` 已被 `.gitignore` 忽略，不会提交到仓库，也不会进入前端或安装包。
+密钥通过环境变量或用户目录的 `~/.astra/.env` 读取（Windows 为 `%USERPROFILE%\.astra\.env`，macOS 为 `$HOME/.astra/.env`；优先使用真实环境变量，缺失时再回退读取项目或程序目录 `.env`）。`.env` 已被 `.gitignore` 忽略，不会提交到仓库，也不会进入前端或安装包。
 
 | 配置项 | 说明 | 必需 |
 |---|---|---|
@@ -54,8 +54,10 @@ python -m venv .venv
 | `COMPACTION_MODEL` | 默认上下文压缩模型 ID（留空则跟随主模型，工作台独立选择优先） | 否 |
 | `TITLE_MODEL` | 默认自动标题模型 ID（留空则跟随主模型，工作台独立选择优先） | 否 |
 | `THINKING_SUMMARY_MODEL` | 已废弃；仅作为 `COMPACTION_MODEL` 的旧配置兼容回退，不再生成思考摘要 | 否 |
-| `MYAGENT_HOST` | 监听地址，默认 `127.0.0.1` | 否 |
-| `MYAGENT_PORT` | 监听端口，默认 `8000` | 否 |
+| `ASTRA_HOST` | 监听地址，默认 `127.0.0.1` | 否 |
+| `ASTRA_PORT` | 监听端口，默认 `8000` | 否 |
+| `ASTRA_HOME` | 覆盖用户数据根目录，默认 `~/.astra`（兼容旧 `MYAGENT_HOME`） | 否 |
+| `ASTRA_SKILLS_DIR` | 覆盖全局 Skills 目录，默认 `~/.agents/skills`（兼容旧 `MYAGENT_SKILLS_DIR`） | 否 |
 
 推荐使用 `.env`：
 
@@ -95,11 +97,11 @@ export DEEPSEEK_MODEL="deepseek-flash"
 
 ## 桌面版与安装包
 
-Windows 提供单文件图形化安装包 `dist/MyAgent-Setup.exe`：双击即可安装（默认安装到 `%LOCALAPPDATA%\Programs\MyAgent`，无需管理员权限），再次运行新版本安装包会自动识别原安装目录一键覆盖更新，并完整保留 `~/.myagent` 下的配置文件与历史会话；同时创建桌面/开始菜单快捷方式并注册 Windows 应用卸载入口（`Uninstall.exe`）。卸载只清理 MyAgent 拥有的程序文件，保留安装目录中的无关文件；默认完整保留用户数据。
+Windows 提供单文件图形化安装包 `dist/Astra-Setup.exe`：双击即可安装（默认安装到 `%LOCALAPPDATA%\Programs\Astra`，无需管理员权限），再次运行新版本安装包会自动识别原安装目录一键覆盖更新，并完整保留 `~/.astra` 下的配置文件与历史会话；同时创建桌面/开始菜单快捷方式并注册 Windows 应用卸载入口（`Uninstall.exe`）。卸载只清理 Astra 拥有的程序文件，保留安装目录中的无关文件；默认完整保留用户数据。
 
-macOS 提供 `dist/MyAgent.app` 与 `dist/MyAgent-macOS-arm64.dmg`。当前未签名版本首次打开时，在 Finder 中右键 `MyAgent.app` 选择“打开”即可；Windows 与 Mac 安装包必须分别在对应操作系统原生构建，不能使用 PyInstaller 跨系统交叉生成。
+macOS 提供 `dist/Astra.app` 与 `dist/Astra-macOS-arm64.dmg`。当前未签名版本首次打开时，在 Finder 中右键 `Astra.app` 选择“打开”即可；Windows 与 Mac 安装包必须分别在对应操作系统原生构建，不能使用 PyInstaller 跨系统交叉生成。
 
-首次启动桌面版会弹出系统文件夹选择框，选择的工作目录保存在 `~/.myagent/config.json`（Windows 若存在旧版 `%LOCALAPPDATA%\MyAgent\config.json` 会自动迁移），下次启动自动沿用；界面顶部的“选择”按钮可随时重新选择。
+首次启动桌面版会弹出系统文件夹选择框，选择的工作目录保存在 `~/.astra/config.json`（旧 `~/.myagent` 数据会非破坏性复制迁移），下次启动自动沿用；界面顶部的“选择”按钮可随时重新选择。
 
 开发调试（源码运行）：
 
@@ -115,22 +117,22 @@ macOS 提供 `dist/MyAgent.app` 与 `dist/MyAgent-macOS-arm64.dmg`。当前未�
 ```bash
 # Windows
 .venv/Scripts/pip install -r requirements-build.txt
-# 仅构建绿色目录版：dist/MyAgent/MyAgent.exe
+# 仅构建绿色目录版：dist/Astra/Astra.exe
 .venv/Scripts/python tools/build_desktop.py
-# 一键构建绿色版 + 单文件安装包：dist/MyAgent-Setup.exe（不含真实 .env 密钥）
+# 一键构建绿色版 + 单文件安装包：dist/Astra-Setup.exe（不含真实 .env 密钥）
 .venv/Scripts/python tools/build_installer.py
 
 # macOS arm64
 .venv/bin/pip install -r requirements-build.txt
-# 仅构建 APP：dist/MyAgent.app
+# 仅构建 APP：dist/Astra.app
 .venv/bin/python tools/build_desktop.py
-# 一键构建 APP + DMG：dist/MyAgent-macOS-arm64.dmg
+# 一键构建 APP + DMG：dist/Astra-macOS-arm64.dmg
 .venv/bin/python tools/build_installer.py
 ```
 
-安装版与桌面版统一从 **`~/.myagent/.env`** 读取配置（缺失时回退程序同目录 `.env`），历史会话保存在 `~/.myagent/sessions/`，日志写入 `~/.myagent/logs/myagent.log`，WebView 数据位于 `~/.myagent/webview/`。安装包内只含 `.env.example` 模板，绝不内嵌构建机的真实密钥、配置、会话、附件、日志或 WebView 数据。
+安装版与桌面版统一从 **`~/.astra/.env`** 读取配置（缺失时回退程序同目录 `.env`），历史会话保存在 `~/.astra/sessions/`，日志写入 `~/.astra/logs/astra.log`，WebView 数据位于 `~/.astra/webview/`。安装包内只含 `.env.example` 模板，绝不内嵌构建机的真实密钥、配置、会话、附件、日志或 WebView 数据。
 
-桌面窗口默认尺寸取屏幕可用区域约 80%，最小 1024×640；`MYAGENT_PORT` 被占用时自动改用空闲端口，关闭窗口即退出并停止后台服务。
+桌面窗口默认尺寸取屏幕可用区域约 80%，最小 1024×640；`ASTRA_PORT` 被占用时自动改用空闲端口，关闭窗口即退出并停止后台服务。
 
 ## 使用说明
 
@@ -140,7 +142,7 @@ macOS 提供 `dist/MyAgent.app` 与 `dist/MyAgent-macOS-arm64.dmg`。当前未�
 - **思考行**：与工具行样式一致，行内显示“思考”和按段拼接的摘要；不足 100 字的短思考直接显示原文，长思考点击行可展开完整原文。
 - **工具卡片**：展示工具名、关键参数、运行状态、耗时和输出；命令输出与文件内容有长度上限，超出会标记截断。
 - **停止**：停止会终止当前子进程、中断模型等待并取消未完成的摘要请求，任务进入“已停止”状态。
-- **会话持久化与目录分类**：每次对话自动落盘到 `%USERPROFILE%\.myagent\sessions\`；左侧栏按工作目录自动归类展示历史会话，点击可切换并恢复完整对话记忆与工作目录，悬停或双击标题可手动修改名称（也可删除会话）。
+- **会话持久化与目录分类**：每次对话自动落盘到 `~/.astra/sessions/`；左侧栏按工作目录自动归类展示历史会话，点击可切换并恢复完整对话记忆与工作目录，悬停或双击标题可手动修改名称（也可删除会话）。
 - **自动生成标题**：每个新会话收到首条用户输入时，并行调用关闭思考模式的 `deepseek-flash` 生成简短标题；用户手动改名后会被锁定，不再被自动覆盖。
 - **新建任务**：开启新的空白草稿会话并回到欢迎页（历史会话保留在左侧列表中）；任务运行中不能新建或切换会话。
 - **刷新恢复**：页面重新加载后会从 `/api/state` 恢复会话（含思考原文与摘要），并重新订阅正在运行任务的 SSE 事件。
@@ -173,13 +175,13 @@ macOS 提供 `dist/MyAgent.app` 与 `dist/MyAgent-macOS-arm64.dmg`。当前未�
 .venv/Scripts/python.exe tests/support/fake_openai_server.py 8765
 ```
 
-终端 2：让 MyAgent 指向假模型启动。
+终端 2：让 Astra 指向假模型启动。
 
 ```bash
 DEEPSEEK_API_KEY=fake \
 DEEPSEEK_BASE_URL=http://127.0.0.1:8765/v1 \
 DEEPSEEK_MODEL=fake-deepseek \
-MYAGENT_PORT=8123 \
+ASTRA_PORT=8123 \
 .venv/Scripts/python.exe -m app.main
 ```
 
@@ -211,7 +213,7 @@ app/
   thinking.py        思考累积、分段、摘要任务与降级
   model.py           OpenAI 兼容流式调用、多模型路由与响应解析
   events.py          SSE 事件定义与序列化
-  sessions.py        ~/.myagent/sessions 持久化存储与工作目录分组
+  sessions.py        ~/.astra/sessions 持久化存储与工作目录分组
   tasks.py           当前任务、停止状态与多会话管理
   tools/
     registry.py      工具注册、参数校验与调用分发
@@ -228,9 +230,9 @@ tools/
   build_desktop.py   PyInstaller 桌面版构建脚本
   build_installer.py 单文件 Windows 安装包构建脚本
   installer_app.py   图形化安装 / 更新 / 卸载向导
-MyAgent.spec         Windows 桌面版 PyInstaller 打包配置
-MyAgent-Setup.spec   单文件安装包 PyInstaller 配置
-MyAgent-macOS.spec   macOS 桌面版 PyInstaller 打包配置
+Astra.spec           Windows 桌面版 PyInstaller 打包配置
+Astra-Setup.spec     单文件安装包 PyInstaller 配置
+Astra-macOS.spec     macOS 桌面版 PyInstaller 打包配置
 tests/               自动化测试与假模型服务
 docs/
   product-overview.md  产品总览（定位、主流程、安全红线与需求卡片入口）

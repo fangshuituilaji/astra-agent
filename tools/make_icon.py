@@ -48,7 +48,7 @@ def build_macos_icon() -> Path:
         raise RuntimeError("生成 macOS ICNS 需要系统提供的 iconutil")
     image = _render_icon()
     MACOS_ICON_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="myagent-icon-") as temporary_directory:
+    with tempfile.TemporaryDirectory(prefix="astra-icon-") as temporary_directory:
         iconset = Path(temporary_directory) / "icon.iconset"
         iconset.mkdir()
         for size in (16, 32, 128, 256, 512):
@@ -82,7 +82,7 @@ def _render_icon() -> Image.Image:
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(description="生成 MyAgent 应用图标")
+    parser = argparse.ArgumentParser(description="生成 Astra 应用图标")
     parser.add_argument("--macos", action="store_true", help="生成 macOS ICNS 图标")
     args = parser.parse_args()
     print(build_macos_icon() if args.macos else build_icon())

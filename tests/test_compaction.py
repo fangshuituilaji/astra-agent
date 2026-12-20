@@ -154,14 +154,14 @@ class CompactionAgentLoopTests(unittest.TestCase):
         self.home.mkdir()
         self.workspace.mkdir()
         (self.workspace / "demo.txt").write_text("hello compaction\n" * 50, encoding="utf-8")
-        self._old_home = os.environ.get("MYAGENT_HOME")
-        os.environ["MYAGENT_HOME"] = str(self.home)
+        self._old_home = os.environ.get("ASTRA_HOME")
+        os.environ["ASTRA_HOME"] = str(self.home)
 
     def tearDown(self) -> None:
         if self._old_home is None:
-            os.environ.pop("MYAGENT_HOME", None)
+            os.environ.pop("ASTRA_HOME", None)
         else:
-            os.environ["MYAGENT_HOME"] = self._old_home
+            os.environ["ASTRA_HOME"] = self._old_home
         self._tmp.cleanup()
 
     def test_below_threshold_never_compacts_and_preserves_cache_key(self) -> None:
@@ -420,14 +420,14 @@ class StrictSummaryFailureAndHttpApiTests(unittest.TestCase):
         self.workspace = self.root / "ws"
         self.home.mkdir()
         self.workspace.mkdir()
-        self._old_home = os.environ.get("MYAGENT_HOME")
-        os.environ["MYAGENT_HOME"] = str(self.home)
+        self._old_home = os.environ.get("ASTRA_HOME")
+        os.environ["ASTRA_HOME"] = str(self.home)
 
     def tearDown(self) -> None:
         if self._old_home is None:
-            os.environ.pop("MYAGENT_HOME", None)
+            os.environ.pop("ASTRA_HOME", None)
         else:
-            os.environ["MYAGENT_HOME"] = self._old_home
+            os.environ["ASTRA_HOME"] = self._old_home
         self._tmp.cleanup()
 
     def test_compaction_model_routing_and_q3_strict_failure_stops_session(self) -> None:
@@ -718,8 +718,8 @@ class CompactionModelRoutingTests(unittest.TestCase):
         self.workspace = self.root / "ws"
         self.home.mkdir()
         self.workspace.mkdir()
-        self._old_home = os.environ.get("MYAGENT_HOME")
-        os.environ["MYAGENT_HOME"] = str(self.home)
+        self._old_home = os.environ.get("ASTRA_HOME")
+        os.environ["ASTRA_HOME"] = str(self.home)
         self.main_requests: list[dict[str, Any]] = []
         self.compaction_requests: list[dict[str, Any]] = []
         self.title_requests: list[dict[str, Any]] = []
@@ -734,9 +734,9 @@ class CompactionModelRoutingTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
         if self._old_home is None:
-            os.environ.pop("MYAGENT_HOME", None)
+            os.environ.pop("ASTRA_HOME", None)
         else:
-            os.environ["MYAGENT_HOME"] = self._old_home
+            os.environ["ASTRA_HOME"] = self._old_home
         self._tmp.cleanup()
 
     @staticmethod

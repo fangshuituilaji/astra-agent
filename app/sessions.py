@@ -1,4 +1,4 @@
-"""会话持久化存储：按独立 JSON 文件保存在用户 ~/.myagent/sessions/ 目录。"""
+"""会话持久化存储：按独立 JSON 文件保存在用户 ~/.astra/sessions/ 目录。"""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from typing import Any, Callable
 from uuid import uuid4
 
 
-logger = logging.getLogger("myagent.sessions")
+logger = logging.getLogger("astra.sessions")
 
 SESSION_SCHEMA_VERSION = 1
 _SAFE_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
@@ -265,7 +265,7 @@ def sanitize_loaded_messages(messages: list[dict[str, Any]]) -> list[dict[str, A
 
 
 class SessionStore:
-    """管理 ~/.myagent/sessions/ 下的持久化会话文件。"""
+    """管理 ~/.astra/sessions/ 下的持久化会话文件。"""
 
     def __init__(self, sessions_dir: Path) -> None:
         self.sessions_dir = Path(sessions_dir).resolve()

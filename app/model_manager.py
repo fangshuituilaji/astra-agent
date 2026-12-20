@@ -19,7 +19,7 @@ from app.magpie import (
 from app.model import EndpointConfig, ModelError, OpenAICompatClient
 
 
-logger = logging.getLogger("myagent.models")
+logger = logging.getLogger("astra.models")
 
 PREFERRED_DEFAULT_MAGPIE_MODELS = ("deepseek/deepseek-flash",)
 _EFFORT_PRIORITY = ("high", "medium", "max", "xhigh", "low")
@@ -472,11 +472,11 @@ class ModelManager:
         if self.catalog.error:
             return (
                 f"{self.catalog.error} "
-                "也可在 ~/.myagent/.env 中配置 DEEPSEEK_API_KEY、DEEPSEEK_BASE_URL、DEEPSEEK_MODEL 作为直连回退。"
+                "也可在 ~/.astra/.env 中配置 DEEPSEEK_API_KEY、DEEPSEEK_BASE_URL、DEEPSEEK_MODEL 作为直连回退。"
             )
         return (
             "未检测到可用模型：请启动本地 Magpie 并在其中启用至少一个对话模型，"
-            "或在 ~/.myagent/.env 中配置 DEEPSEEK_API_KEY、DEEPSEEK_BASE_URL、DEEPSEEK_MODEL。"
+            "或在 ~/.astra/.env 中配置 DEEPSEEK_API_KEY、DEEPSEEK_BASE_URL、DEEPSEEK_MODEL。"
         )
 
     def _endpoint_for(

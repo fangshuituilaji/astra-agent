@@ -5,13 +5,13 @@
 1. **生成待实现需求卡片与审核循环（主目录）**：收到用户需求（可一次多个）后，先查 `docs/需求卡片/已实现需求/_索引.md` 及相关卡片核对冲突，再按 `docs/需求卡片/_模板.md` 在 `docs/需求卡片/待实现需求/` 批量生成或更新 `v<版本>-<简短需求名>.md`（文件名带版本、标题只写需求本身、含「对应代码 + 自然语言流程图 + 论文式自然语言伪代码」，未说清处统一标为 `[待拍板]`）。同时核对各待实现卡片的「对应代码」：文件无重叠的卡片可并行开发，有重叠的标明执行顺序。将卡片提交用户审阅并暂停等待；有修改意见则更新并再次提交，**每张卡片各自循环直至用户明确审核通过**。
 2. **独立 Worktree 并行开发（子 Agent 先写测试 → 实现 → 聚焦测试）**：卡片审核通过后，在主目录基于最新主分支为该卡片创建独立分支与 Worktree（`1 张卡片 = 1 条分支 = 1 个 Worktree = 1 个独立开发 Agent`），在该 Worktree 内依次完成：
    1. **先派测试子 Agent**：按卡片「必须遵守的逻辑」与「什么情况下算完成」编写或更新聚焦防退化测试（覆盖核心规则、边界与反例，确认考题有效且不随意 Mock 核心链路；后续实现阶段不得放宽或篡改断言）。
-   2. **实现与聚焦测试**：仅修改本卡片「对应代码」范围与对应测试；直接复用主目录 `.venv\Scripts\python.exe` 跑聚焦测试（如启动服务则分配独立 `MYAGENT_PORT` 与隔离 `MYAGENT_HOME`）。全部通过后在该分支创建中文 Git commit 并向主 Agent 汇报。
+   2. **实现与聚焦测试**：仅修改本卡片「对应代码」范围与对应测试；直接复用主目录 `.venv\Scripts\python.exe` 跑聚焦测试（如启动服务则分配独立 `ASTRA_PORT` 与隔离 `ASTRA_HOME`）。全部通过后在该分支创建中文 Git commit 并向主 Agent 汇报。
    3. **并行期间禁动公共项**：各并行 Worktree **禁止修改** `docs/version-control.md`、`docs/product-overview.md`、`docs/technical-design.md`、`docs/需求卡片/已实现需求/_索引.md`、`app/__init__.py`，也**禁止执行** `tools\build_installer.py` 与 `git switch`，全部留待主目录合并后统一处理。
 3. **主目录按序合并（主目录）**：待本批并行 Worktree 全部开发并聚焦测试通过后，在主目录按顺序逐个 `git merge` 合回主分支；若出现合并冲突，在主目录解决并确认不破坏任一卡片规则。
 4. **合并后统一验证与打包交付（主目录）**：在合并后的主目录统一执行：
    1. 全量回归测试（`.venv\Scripts\python.exe -m unittest discover -s tests -q`）。
    2. 涉及前端或桌面交互时，执行**电脑操作测试与浏览器操作测试**（优先使用内置浏览器与浏览器操作 skill 验证真实页面与交互闭环，需要回退时使用 Orca 自带的 `agent-browser` 与系统 Edge 无头模式；桌面端改动验证真实窗口启动与核心操作）。
-   3. 若涉及运行代码、静态资源或打包配置：更新 `docs/version-control.md` 目标版本（状态“开发中”）、将 `app/__init__.py` 的 `__version__` 更新为目标版本、按需维护 `docs/product-overview.md` / `docs/technical-design.md` / `docs/testing.md`（本版本全局新增内容**加粗**），执行 `.venv\Scripts\python.exe tools\build_installer.py` 更新 `dist/MyAgent/MyAgent.exe` 与 `dist/MyAgent-Setup.exe`，并确认 `static/` 与 `dist/MyAgent/_internal/static/` 资源一致（纯文档改动保留现有安装包）。
+   3. 若涉及运行代码、静态资源或打包配置：更新 `docs/version-control.md` 目标版本（状态“开发中”）、将 `app/__init__.py` 的 `__version__` 更新为目标版本、按需维护 `docs/product-overview.md` / `docs/technical-design.md` / `docs/testing.md`（本版本全局新增内容**加粗**），在对应平台原生执行 `python tools/build_installer.py` 更新 `dist/Astra/Astra.exe`、`dist/Astra-Setup.exe` 或 `dist/Astra.app`、`dist/Astra-macOS-arm64.dmg`，并确认静态资源哈希一致（纯文档改动保留现有安装包）。
    全部结束后向用户汇报合并范围、测试结果与安装包位置，**等待用户一次性最终实测**。
 5. **用户验收通过、归档收口与清理 Worktree**：若用户实测发现问题，回到主目录（或对应分支）修复并重走第 4 步。用户确认实测通过后，依次执行：
    1. 将 `docs/version-control.md` 目标版本状态改为“已发布”，将产品总览与技术文档中本版本新增内容的粗体转为正常字重，并将已完成卡片从 `docs/需求卡片/待实现需求/` 移入 `docs/需求卡片/已实现需求/` 对应分类子文件夹后更新 `_索引.md`（永久留档）。

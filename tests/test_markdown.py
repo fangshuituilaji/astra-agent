@@ -117,7 +117,7 @@ class MarkdownStaticIntegrationTests(unittest.TestCase):
             )
             self.assertEqual(md_resp.status_code, 200)
             self.assertEqual(md_resp.headers.get("cache-control"), "no-store")
-            self.assertIn("MyAgentMarkdown", md_resp.text)
+            self.assertIn("AstraMarkdown", md_resp.text)
 
             app_js_resp = client.get(
                 f'/static/app.js?v={expected_versions["app.js"]}'
@@ -126,7 +126,7 @@ class MarkdownStaticIntegrationTests(unittest.TestCase):
             self.assertEqual(app_js_resp.headers.get("cache-control"), "no-store")
             app_js = app_js_resp.text
             self.assertIn("renderAssistantMarkdown", app_js)
-            self.assertIn("window.MyAgentMarkdown", app_js)
+            self.assertIn("window.AstraMarkdown", app_js)
             # 用户消息仍使用 textContent 纯文本展示
             self.assertRegex(
                 app_js,

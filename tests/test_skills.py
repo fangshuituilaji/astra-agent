@@ -181,7 +181,7 @@ class _IsolatedSkillsMixin:
         env_patch = mock.patch.dict(
             os.environ,
             {
-                "MYAGENT_HOME": str(self.myagent_home),
+                "ASTRA_HOME": str(self.myagent_home),
                 "MYAGENT_SKILLS_DIR": str(self.global_skills_dir),
             },
             clear=False,
@@ -1819,7 +1819,7 @@ class DocumentNode extends Node {
   constructor() {
     super(9, null);
     this.ownerDocument = this;
-    this.title = "MyAgent";
+    this.title = "Astra";
     this.hidden = false;
     this.body = null;
     this.documentElement = null;
@@ -1985,7 +1985,7 @@ const sandbox = {
 sandbox.window = sandbox;
 sandbox.self = sandbox;
 sandbox.globalThis = sandbox;
-sandbox.MyAgentMarkdown = require(payload.markdownPath);
+sandbox.AstraMarkdown = require(payload.markdownPath);
 vm.createContext(sandbox);
 
 async function flushMicrotasks(rounds = 8) {

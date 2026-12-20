@@ -489,7 +489,7 @@ class SkillManager:
         enabled: bool,
         workspace: str | Path | None = None,
     ) -> tuple[dict[str, Any] | None, list[dict[str, Any]], str | None]:
-        """更新指定技能的启停状态并原子写入 ~/.myagent/config.json。"""
+        """更新指定技能的启停状态并原子写入 ~/.astra/config.json。"""
         cleaned = (name or "").strip()
         skills = self.scan(workspace)
         target = next((item for item in skills if item.name == cleaned), None)

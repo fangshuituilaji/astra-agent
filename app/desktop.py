@@ -41,7 +41,7 @@ STARTUP_TIMEOUT_SECONDS = 20.0
 READY_POLL_INTERVAL_SECONDS = 0.1
 SERVER_STOP_TIMEOUT_SECONDS = 5.0
 
-logger = logging.getLogger("myagent.desktop")
+logger = logging.getLogger("astra.desktop")
 
 
 def desktop_gui_backend(sys_platform: str = sys.platform) -> str:
@@ -81,7 +81,7 @@ def desktop_paths(root: Path | None = None) -> DesktopPaths:
     return DesktopPaths(
         data_dir=base,
         config_file=base / "config.json",
-        log_file=base / "logs" / "myagent.log",
+        log_file=base / "logs" / "astra.log",
         webview_storage=base / "webview",
         env_file=base / ".env",
         sessions_dir=base / "sessions",
@@ -178,7 +178,7 @@ class DesktopServer:
         self._server = uvicorn.Server(self._config)
         self._thread = threading.Thread(
             target=self._server.run,
-            name="myagent-uvicorn",
+            name="astra-uvicorn",
             daemon=True,
         )
 
@@ -284,7 +284,7 @@ class DesktopBridge:
             threading.Thread(
                 target=notifier,
                 args=(clean_title, clean_body, clean_status),
-                name="myagent-notify",
+                name="astra-notify",
                 daemon=True,
             ).start()
         except Exception:  # noqa: BLE001 - 通知线程启动失败不影响桌面运行
@@ -401,7 +401,7 @@ def send_windows_task_notification(
         ]
         user32.DefWindowProcW.restype = ctypes.c_ssize_t
 
-        # 1. 若当前前台窗口不是 MyAgent，则触发任务栏闪烁提醒
+        # 1. 若当前前台窗口不是 Astra，则触发任务栏闪烁提醒
         target_hwnd = user32.FindWindowW(None, WINDOW_TITLE)
         if target_hwnd:
             fg_hwnd = user32.GetForegroundWindow()
@@ -417,7 +417,7 @@ def send_windows_task_notification(
 
         # 2. 通过临时隐藏窗口发送系统托盘通知（NIF_INFO）
         hinstance = kernel32.GetModuleHandleW(None)
-        class_name = f"MyAgentNotifyWindow_{threading.get_ident()}"
+        class_name = f"AstraNotifyWindow_{threading.get_ident()}"
 
         @WNDPROC
         def _wnd_proc(hwnd: int, msg: int, wparam: int, lparam: int) -> int:
@@ -435,7 +435,7 @@ def send_windows_task_notification(
         hwnd = user32.CreateWindowExW(
             0,
             class_name,
-            "MyAgentNotify",
+            "AstraNotify",
             0,
             0,
             0,
@@ -502,12 +502,12 @@ def configure_desktop_logging(log_file: Path) -> Path:
         "%(asctime)s %(levelname)s %(name)s %(message)s"
     )
     for handler in list(root.handlers):
-        if getattr(handler, "_myagent_desktop_file", False):
+        if getattr(handler, "_astra_desktop_file", False):
             root.removeHandler(handler)
             handler.close()
     file_handler = logging.FileHandler(log_file, encoding="utf-8")
     file_handler.setFormatter(formatter)
-    file_handler._myagent_desktop_file = True  # type: ignore[attr-defined]
+    file_handler._astra_desktop_file = True  # type: ignore[attr-defined]
     root.addHandler(file_handler)
     has_console = any(
         isinstance(handler, logging.StreamHandler)
@@ -517,7 +517,7 @@ def configure_desktop_logging(log_file: Path) -> Path:
     if not has_console:
         stream_handler = logging.StreamHandler()
         stream_handler.setFormatter(formatter)
-        stream_handler._myagent_desktop_console = True  # type: ignore[attr-defined]
+        stream_handler._astra_desktop_console = True  # type: ignore[attr-defined]
         root.addHandler(stream_handler)
     return log_file
 

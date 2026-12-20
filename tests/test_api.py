@@ -144,7 +144,7 @@ class ApiTestCase(unittest.TestCase):
             self.assertEqual(md.headers.get("cache-control"), "no-store")
             self.assertEqual(js.headers.get("cache-control"), "no-store")
             self.assertIn("--accent", css.text)
-            self.assertIn("MyAgentMarkdown", md.text)
+            self.assertIn("AstraMarkdown", md.text)
             self.assertIn("/api/tasks", js.text)
             self.assertIn("EventSource", js.text)
 

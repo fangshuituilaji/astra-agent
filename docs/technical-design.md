@@ -1,4 +1,4 @@
-# MyAgent 技术文档
+# Astra 技术文档
 
 > 当前基线版本：**`v0.10.0`（开发中）**，对应 [产品总览](./product-overview.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)
 >
@@ -15,8 +15,8 @@
 | 前端 | 原生 HTML + CSS + JavaScript | 零构建链单页工作台，Web 与桌面端共用 |
 | 排版与公式 | `static/markdown.js` + 内置 KaTeX 0.19.1 | 离线防 XSS Markdown 与 LaTeX 数学公式渲染 |
 | 实时通信 | Server-Sent Events（SSE） | 推送任务状态、原始 Thinking、流式正文、工具与子 Agent 进展 |
-| 存储 | 本地 JSON（`~/.myagent/`）+ 进程内存 | 原子持久化会话、配置、附件元数据与后台任务日志 |
-| 桌面壳与打包 | **`pywebview`（Windows WebView2 / macOS WKWebView）+ PyInstaller + `tkinter` + `hdiutil`** | **Windows `MyAgent.exe` / `MyAgent-Setup.exe`；macOS arm64 `MyAgent.app` / DMG** |
+| 存储 | 本地 JSON（`~/.astra/`，兼容旧 `~/.myagent/` 迁移）+ 进程内存 | 原子持久化会话、配置、附件元数据与后台任务日志 |
+| 桌面壳与打包 | **`pywebview`（Windows WebView2 / macOS WKWebView）+ PyInstaller + `tkinter` + `hdiutil`** | **Windows `Astra.exe` / `Astra-Setup.exe`；macOS arm64 `Astra.app` / DMG** |
 | 协议扩展 | 原生 JSON-RPC 2.0（`asyncio` + `httpx`）+ `PyYAML` | 标准 MCP 客户端（`stdio` / `Streamable HTTP` / `Legacy SSE`）与 `SKILL.md` Frontmatter 解析 |
 
 零数据库服务、零前端构建链、零外网 CDN 依赖。
@@ -30,12 +30,12 @@
 FastAPI（app/main.py）
   ├─ NoCacheStaticFiles + 首页内容哈希注入（/static/*）
   ├─ ModelManager（app/model_manager.py + app/magpie.py）
-  ├─ AttachmentStore（app/attachments.py → ~/.myagent/attachments/）
-  ├─ BackgroundJobManager（app/background_jobs.py → ~/.myagent/jobs/）
+  ├─ AttachmentStore（app/attachments.py → ~/.astra/attachments/）
+  ├─ BackgroundJobManager（app/background_jobs.py → ~/.astra/jobs/）
   ├─ SkillManager（app/skills.py → ~/.agents/skills/ + <workspace>/skills/）
-  ├─ McpManager（app/mcp.py → ~/.myagent/mcp.json，健康探查与自动重启保活）
+  ├─ McpManager（app/mcp.py → ~/.astra/mcp.json，健康探查与自动重启保活）
   ├─ SubAgentManager（app/subagents.py，可继承有效 MCP 工具快照）
-  ├─ TaskManager（app/tasks.py）── SessionStore（app/sessions.py → ~/.myagent/sessions/）
+  ├─ TaskManager（app/tasks.py）── SessionStore（app/sessions.py → ~/.astra/sessions/）
   └─ AgentRunner（app/agent.py）
        ├─ OpenAICompatClient（app/model.py）
        ├─ ThinkingTracker（app/thinking.py）
@@ -47,11 +47,11 @@ FastAPI（app/main.py）
 ## 3. 项目结构
 
 ```text
-myagent/
+astra/
 ├─ app/
 │  ├─ __init__.py             # 版本号 __version__（**当前 0.10.0**）
 │  ├─ main.py                 # FastAPI 入口、防缓存静态服务、REST API 与 SSE
-│  ├─ config.py               # 环境变量、~/.myagent 路径分层（含全局 Skills 与 mcp.json 路径）、config.json（**含上下文压缩设置**）与旧配置迁移
+│  ├─ config.py               # 环境变量、~/.astra 路径分层（含全局 Skills 与 mcp.json 路径）、config.json（**含上下文压缩设置**）与旧配置迁移
 │  ├─ context_usage.py        # 上下文窗口解析、Token 估算与校准快照（**含系统基础占用估算**）
 │  ├─ **compaction.py**       # **半窗/固定阈值上下文全量压缩、去系统提示词序列化与接力构造**
 │  ├─ attachments.py          # 图片魔数校验、宽高解析与不可变附件存储
@@ -73,7 +73,7 @@ myagent/
 ├─ static/                    # index.html / styles.css / markdown.js / app.js / vendor/katex/
 ├─ assets/                    # icon.ico / **icon.icns**
 ├─ tools/                     # make_icon / build_desktop / installer_app / build_installer
-├─ MyAgent.spec / MyAgent-Setup.spec / **MyAgent-macOS.spec**
+├─ Astra.spec / Astra-Setup.spec / **Astra-macOS.spec**
 ├─ docs/
 │  ├─ product-overview.md     # 产品总览（精炼）
 │  ├─ technical-design.md     # 技术文档（本文件：全局架构与契约）
@@ -119,27 +119,27 @@ myagent/
 
 ## 5. 核心数据格式与状态机
 
-- **会话 JSON**（`~/.myagent/sessions/<session_id>.json`）：含 `version`、`id`（正则 `^[A-Za-z0-9_-]{8,64}$`）、`title`、`title_source`（`draft`/`pending`/`auto`/`fallback`/`user`）、`workspace`、`created_at`/`updated_at`、`tool_count`、`system_prompt`/`system_prompt_workspace`、`model_selection`、`last_usage`、**`compaction_epoch`**、`messages`、`transcript`、`subagents`。
+- **会话 JSON**（`~/.astra/sessions/<session_id>.json`）：含 `version`、`id`（正则 `^[A-Za-z0-9_-]{8,64}$`）、`title`、`title_source`（`draft`/`pending`/`auto`/`fallback`/`user`）、`workspace`、`created_at`/`updated_at`、`tool_count`、`system_prompt`/`system_prompt_workspace`、`model_selection`、`last_usage`、**`compaction_epoch`**、`messages`、`transcript`、`subagents`。
 - **内置工具统一返回**：`{"ok": true|false, "data": {}, "error": null|{"code": ..., "message": ...}, "duration_ms": 12}`（主工具含 `read_file`、`write_file`、`list_files`、`run_command`、`command_status`、`stop_command`、`run_subagent`、`subagent_status`、`load_skill`、`read_skill_resource`，及按任务快照挂载的 `mcp__*` / `mcp_list_resources` / `mcp_read_resource`；子 Agent 挂载基础 6 工具与有效 MCP 工具/资源快照，不含递归与 Skills 工具）。
 - **任务状态机**（终态不可逆，停止操作幂等）：`pending → running → completed | failed | stopped`。
 
 ## 6. 配置项、路径分层与安全边界
 
-加载优先级：**真实环境变量 > `~/.myagent/.env` > `data_root() / ".env"`**。
+加载优先级：**真实环境变量 > `~/.astra/.env` > `data_root() / ".env"`**。
 
 | 配置项 | 说明 | 默认值 |
 |---|---|---|
 | `MAGPIE_ENABLED` / `MAGPIE_BASE_URL` / `MAGPIE_API_KEY` / `MAGPIE_GATEWAY_FILE` | 本地 Magpie 网关发现与覆盖 | `true` / 可选 / 可选 / `~/.config/magpie/gateway.json` |
 | `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` / `DEEPSEEK_REASONING_EFFORT` | 直连回退配置（如 `deepseek-flash`） | 可选 / 可选 / 可选 / `high` |
 | **`COMPACTION_MODEL` / `TITLE_MODEL`** | **独立压缩与标题默认模型；旧 `THINKING_SUMMARY_MODEL` 仅兼容回退到压缩模型** | **空（均跟随主模型）** |
-| `MYAGENT_HOST` / `MYAGENT_PORT` / `MYAGENT_HOME` / `MYAGENT_SKILLS_DIR` | 监听地址、首选端口、用户目录隔离、全局 Skills 覆盖目录 | `127.0.0.1` / `8000` / `~/.myagent` / `~/.agents/skills` |
+| **`ASTRA_HOST` / `ASTRA_PORT` / `ASTRA_HOME` / `ASTRA_SKILLS_DIR`** | 监听地址、首选端口、用户目录隔离、全局 Skills 覆盖目录；**旧 `MYAGENT_*` 兼容，新变量优先** | `127.0.0.1` / `8000` / `~/.astra` / `~/.agents/skills` |
 
-三层路径模型：`resource_root()`（只读静态资源）、`data_root()`（程序目录与兼容回退 `.env`）、`user_home_dir()`（`~/.myagent/` 存放 `.env`、`config.json`、`mcp.json`、`sessions/`、`attachments/`、`jobs/`、`logs/`、`webview/`），全局 Skills 目录位于 `~/.agents/skills/`。
+三层路径模型：`resource_root()`（只读静态资源）、`data_root()`（程序目录与兼容回退 `.env`）、`user_home_dir()`（`~/.astra/` 存放 `.env`、`config.json`、`mcp.json`、`sessions/`、`attachments/`、`jobs/`、`logs/`、`webview/`），全局 Skills 目录位于 `~/.agents/skills/`。旧 `~/.myagent/` 在首次启动时非破坏性复制迁移。
 
 全局安全红线：
 - 默认绑定 `127.0.0.1`，不对外暴露；文件与工作区接口解析真实路径后强校验位于工作目录内，阻止 `..`、绝对路径与符号链接逃逸；命令固定工作目录非交互执行且有超时与截断。
 - **POSIX 前台命令、后台 job 与 MCP stdio 均创建独立进程组，统一执行整组 SIGTERM → 有界等待 → SIGKILL；Windows 继续 `CREATE_NO_WINDOW` 与 `taskkill /F /T /PID`。**
-- **路径分组按 Windows/POSIX 语义分别归一化；安装与卸载仅处理 MyAgent 所有权文件，危险路径在任何删除前拒绝。**
+- **路径分组按 Windows/POSIX 语义分别归一化；安装与卸载仅处理 Astra 所有权文件（兼容旧 MyAgent），危险路径在任何删除前拒绝。**
 - `DEEPSEEK_API_KEY` 等密钥不进入前端、HTTP 响应、日志或安装包载荷（绿色版目录与安装包仅含 `.env.example`）；原始 HTML 全转义防 XSS，KaTeX 强制 `trust: false`。**两平台构建还拦截 `config.json`、`mcp.json`、会话、附件、日志与 WebView 用户数据。**
 - 本限制用于降低本地误操作风险，不等同于操作系统级强隔离沙箱。
 
@@ -165,9 +165,9 @@ myagent/
 .venv/bin/python -m unittest discover -s tests -q
 
 # 各平台分别原生构建；不可用 Mac 交叉生成 Windows EXE
-# Windows：dist/MyAgent/MyAgent.exe 与 dist/MyAgent-Setup.exe
+# Windows：dist/Astra/Astra.exe 与 dist/Astra-Setup.exe
 .venv/Scripts/python tools/build_installer.py
-# macOS arm64：dist/MyAgent.app 与 dist/MyAgent-macOS-arm64.dmg
+# macOS arm64：dist/Astra.app 与 dist/Astra-macOS-arm64.dmg
 .venv/bin/python tools/build_installer.py
 ```
 
