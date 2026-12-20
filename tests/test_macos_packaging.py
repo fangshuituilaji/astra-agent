@@ -312,6 +312,7 @@ class NativePackagingContractTests(unittest.TestCase):
         packed_static = exe_path.parent / "_internal" / "static"
         packed_static.mkdir(parents=True)
         (packed_static / "app.js").write_bytes((self.static / "app.js").read_bytes())
+        self._write_windows_webview_runtime(exe_path.parent / "_internal")
         command_calls: list[list[str]] = []
 
         def fake_run(command, **kwargs):
@@ -337,12 +338,57 @@ class NativePackagingContractTests(unittest.TestCase):
             any(str(self.root / "Astra.spec") in command for command in command_calls)
         )
 
+    def _write_windows_webview_runtime(self, internal_dir: Path) -> None:
+        internal_dir.mkdir(parents=True, exist_ok=True)
+        for name in build_desktop.WINDOWS_WEBVIEW_ROOT_FILES:
+            (internal_dir / name).write_bytes(b"managed-dll")
+        for relative in build_desktop.WINDOWS_WEBVIEW_NATIVE_FILES:
+            target = internal_dir / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"native-dll")
+
+    def test_windows_artifact_requires_webview2_root_dlls_and_native_loaders(self):
+        green_dir = self.dist / "Astra"
+        internal_dir = green_dir / "_internal"
+        self._write_windows_webview_runtime(internal_dir)
+        build_desktop.validate_windows_artifact_content(green_dir)
+
+        core_dll = internal_dir / "Microsoft.Web.WebView2.Core.dll"
+        core_dll.unlink()
+        with self.assertRaises(SystemExit) as captured:
+            build_desktop.validate_windows_artifact_content(green_dir)
+        self.assertIn("Microsoft.Web.WebView2.Core.dll", str(captured.exception))
+
+        core_dll.write_bytes(b"managed-dll")
+        loader = (
+            internal_dir
+            / "webview"
+            / "lib"
+            / "runtimes"
+            / "win-x64"
+            / "native"
+            / "WebView2Loader.dll"
+        )
+        loader.unlink()
+        with self.assertRaises(SystemExit) as captured:
+            build_desktop.validate_windows_artifact_content(green_dir)
+        self.assertIn("WebView2Loader.dll", str(captured.exception))
+
+    def test_windows_spec_stages_webview2_managed_dlls_for_frozen_fallback(self):
+        source_root = Path(__file__).resolve().parents[1]
+        spec_text = (source_root / "Astra.spec").read_text(encoding="utf-8")
+        for dll_name in build_desktop.WINDOWS_WEBVIEW_ROOT_FILES:
+            self.assertIn(dll_name, spec_text)
+        self.assertIn('get_package_paths("webview")', spec_text)
+        self.assertIn('binaries.append((os.path.join(webview_lib, dll_name), "."))', spec_text)
+
     def test_windows_desktop_build_cleans_source_and_nested_historical_real_env(self):
         exe_path = self.dist / "Astra" / "Astra.exe"
         packed_static = exe_path.parent / "_internal" / "static"
         packed_static.mkdir(parents=True)
         (exe_path).write_bytes(b"fake-exe")
         (packed_static / "app.js").write_bytes((self.static / "app.js").read_bytes())
+        self._write_windows_webview_runtime(exe_path.parent / "_internal")
         (self.root / ".env").write_text("DEEPSEEK_API_KEY=source-secret", encoding="utf-8")
         (self.root / ".env.example").write_text("ASTRA_PORT=8000\n", encoding="utf-8")
         stale_env = exe_path.parent / "_internal" / "legacy" / ".env"
@@ -421,7 +467,9 @@ class NativePackagingContractTests(unittest.TestCase):
             build_desktop, "DIST_DIR", desktop_exe.parent
         ), mock.patch.object(
             build_installer, "create_payload_zip"
-        ), mock.patch.object(
+        ) as create_payload, mock.patch.object(
+            build_installer, "validate_windows_payload_zip"
+        ) as validate_payload, mock.patch.object(
             build_desktop, "EXE_PATH", desktop_exe
         ), mock.patch.object(
             build_installer, "ensure_icon", return_value=self.root / "assets" / "icon.ico", create=True
@@ -431,6 +479,8 @@ class NativePackagingContractTests(unittest.TestCase):
             result = build_installer.build(rebuild_desktop=False)
 
         self.assertEqual(result, setup_path)
+        create_payload.assert_called_once_with()
+        validate_payload.assert_called_once_with()
         self.assertTrue(
             any(str(self.root / "Astra-Setup.spec") in command for command in command_calls)
         )
@@ -492,6 +542,44 @@ class NativePackagingContractTests(unittest.TestCase):
             )
             for name in payload_names:
                 self.assertNotIn("must-not-ship", archive.read(name).decode("utf-8"))
+
+    def test_windows_payload_keeps_pywebview_runtime_package_but_excludes_user_webview_data(self):
+        green = self.dist / "Astra"
+        (green / "_internal").mkdir(parents=True)
+        (green / "Astra.exe").write_bytes(b"exe")
+        self._write_windows_webview_runtime(green / "_internal")
+        package_js = green / "_internal" / "webview" / "js" / "api.js"
+        package_js.parent.mkdir(parents=True)
+        package_js.write_text("// pywebview runtime", encoding="utf-8")
+        user_cache = green / "webview" / "Cache" / "secret.bin"
+        user_cache.parent.mkdir(parents=True)
+        user_cache.write_bytes(b"user-data-must-not-ship")
+        nested_user_cache = green / "_internal" / "user-data" / "webview" / "Cache" / "secret.bin"
+        nested_user_cache.parent.mkdir(parents=True)
+        nested_user_cache.write_bytes(b"user-data-must-not-ship")
+        output_zip = self.root / "windows-runtime-payload.zip"
+
+        build_installer.create_payload_zip(green, output_zip)
+        build_installer.validate_windows_payload_zip(output_zip)
+
+        with zipfile.ZipFile(output_zip) as archive:
+            names = set(archive.namelist())
+        self.assertIn("_internal/Microsoft.Web.WebView2.Core.dll", names)
+        self.assertIn(
+            "_internal/webview/lib/runtimes/win-x64/native/WebView2Loader.dll",
+            names,
+        )
+        self.assertIn("_internal/webview/js/api.js", names)
+        self.assertNotIn("webview/Cache/secret.bin", names)
+        self.assertNotIn("_internal/user-data/webview/Cache/secret.bin", names)
+
+    def test_windows_payload_validation_fails_without_webview2_runtime(self):
+        output_zip = self.root / "incomplete-payload.zip"
+        with zipfile.ZipFile(output_zip, "w") as archive:
+            archive.writestr("Astra.exe", b"exe")
+        with self.assertRaises(SystemExit) as captured:
+            build_installer.validate_windows_payload_zip(output_zip)
+        self.assertIn("Microsoft.Web.WebView2.Core.dll", str(captured.exception))
 
     def test_astra_payload_uses_public_env_example_and_rejects_legacy_residue(self):
         source_root = Path(__file__).resolve().parents[1]

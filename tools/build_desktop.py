@@ -20,7 +20,19 @@ PYWEBVIEW_PACKAGE_PREFIXES = frozenset(
     {
         ("contents", "frameworks", "webview"),
         ("contents", "resources", "webview"),
+        ("_internal", "webview"),
     }
+)
+WINDOWS_WEBVIEW_ROOT_FILES = (
+    "Microsoft.Web.WebView2.Core.dll",
+    "Microsoft.Web.WebView2.WinForms.dll",
+    "WebBrowserInterop.x64.dll",
+    "WebBrowserInterop.x86.dll",
+)
+WINDOWS_WEBVIEW_NATIVE_FILES = (
+    "webview/lib/runtimes/win-x64/native/WebView2Loader.dll",
+    "webview/lib/runtimes/win-x86/native/WebView2Loader.dll",
+    "webview/lib/runtimes/win-arm64/native/WebView2Loader.dll",
 )
 
 
@@ -53,6 +65,22 @@ def validate_macos_artifact_content(app_path: Path) -> None:
         listed_paths = "\n".join(f"  - {path.as_posix()}" for path in sensitive_paths)
         raise SystemExit(
             f"macOS 产物包含敏感文件或用户数据，拒绝打包：{app_path}\n{listed_paths}"
+        )
+
+
+def validate_windows_artifact_content(dist_dir: Path | None = None) -> None:
+    """确认冻结后的 pywebview 能按兜底路径找到 WebView2 运行时程序集。"""
+    target_dir = DIST_DIR if dist_dir is None else dist_dir
+    internal_dir = target_dir / "_internal"
+    required = [
+        *(internal_dir / name for name in WINDOWS_WEBVIEW_ROOT_FILES),
+        *(internal_dir / relative for relative in WINDOWS_WEBVIEW_NATIVE_FILES),
+    ]
+    missing = [path for path in required if not path.is_file()]
+    if missing:
+        listed_paths = "\n".join(f"  - {path}" for path in missing)
+        raise SystemExit(
+            f"Windows 产物缺少 WebView2 运行时文件，无法启动：{target_dir}\n{listed_paths}"
         )
 
 
@@ -118,6 +146,7 @@ def build() -> Path:
         raise SystemExit(f"未找到构建产物：{EXE_PATH}")
     sync_dist_env_files()
     _validate_static_assets(ROOT / "static", EXE_PATH.parent / "_internal" / "static")
+    validate_windows_artifact_content(EXE_PATH.parent)
     return EXE_PATH
 
 
