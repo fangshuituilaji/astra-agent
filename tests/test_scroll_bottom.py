@@ -1410,14 +1410,17 @@ const sandbox = {
               reminder_visible: false,
             };
           },
-          check_for_updates() {
-            sandbox.__desktopUpdateCalls.push(["check_for_updates"]);
-            return payload.desktopUpdateState || {
+          check_for_updates(startup = false) {
+            sandbox.__desktopUpdateCalls.push(["check_for_updates", startup]);
+            const state = payload.desktopUpdateState || {
               update_capable: true,
               status: "idle",
               available: false,
               reminder_visible: false,
             };
+            return startup && payload.desktopCheckResult
+              ? { ...state, ...payload.desktopCheckResult }
+              : state;
           },
           install_update() {
             sandbox.__desktopUpdateCalls.push(["install_update"]);
@@ -1613,6 +1616,7 @@ def run_app_js_scenario(
     mock_routes: dict | None = None,
     desktop_notifications: bool = False,
     desktop_update_state: dict | None = None,
+    desktop_check_result: dict | None = None,
     desktop_install_result: dict | None = None,
 ) -> None:
     """在 Node.js (vm) 轻量 DOM 沙箱中执行真实 static/app.js 并校验场景断言。"""
@@ -1625,6 +1629,7 @@ def run_app_js_scenario(
         "mockRoutes": mock_routes,
         "desktopNotifications": desktop_notifications,
         "desktopUpdateState": desktop_update_state,
+        "desktopCheckResult": desktop_check_result,
         "desktopInstallResult": desktop_install_result,
         "scenarioCode": scenario_code,
     }

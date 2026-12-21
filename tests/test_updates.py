@@ -11,6 +11,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from app import updates
 
@@ -217,6 +218,81 @@ class UpdateDownloadTests(unittest.TestCase):
             updates.asset_checksum(self.manifest, "Astra-macOS-arm64.dmg")
         self.assertEqual(caught.exception.code, "manifest_missing")
 
+    def test_streaming_download_reports_intermediate_progress_and_verifies_bytes(self):
+        destination = self.root / "streamed.dmg"
+        progress: list[int] = []
+        payload = self.payload * 40000
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802 - stdlib callback
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                for start in range(0, len(payload), 4096):
+                    self.wfile.write(payload[start:start + 4096])
+                    self.wfile.flush()
+
+            def log_message(self, _format: str, *_args: object) -> None:
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        real_urlopen = updates.urllib.request.urlopen
+
+        def route_to_local(request, timeout=30.0):
+            return real_urlopen(f"http://127.0.0.1:{server.server_port}/asset", timeout=timeout)
+
+        try:
+            with mock.patch.object(updates.urllib.request, "urlopen", side_effect=route_to_local):
+                result = updates.download_asset(
+                    self.asset,
+                    destination,
+                    stream=True,
+                    expected_size=len(payload),
+                    expected_sha256=hashlib.sha256(payload).hexdigest(),
+                    progress_cb=progress.append,
+                )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+        self.assertEqual(result.read_bytes(), payload)
+        self.assertTrue(any(0 < value < 100 for value in progress), progress)
+        self.assertEqual(progress[-1], 100)
+
+    def test_streaming_download_rejects_truncated_chunks(self):
+        destination = self.root / "truncated.dmg"
+        class Response:
+            def __init__(self, payload):
+                self.payload = payload
+                self.sent = False
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self, _size):
+                if self.sent:
+                    return b""
+                self.sent = True
+                return self.payload[:-1]
+
+        response = Response(self.payload)
+        with mock.patch.object(updates.urllib.request, "urlopen", return_value=response):
+            with self.assertRaises(updates.UpdateError) as caught:
+                updates.download_asset(
+                    self.asset,
+                    destination,
+                    stream=True,
+                    expected_size=len(self.payload),
+                    expected_sha256=hashlib.sha256(self.payload).hexdigest(),
+                )
+        self.assertEqual(caught.exception.code, "size_mismatch")
+        self.assertFalse(destination.exists())
+
 
 class UpdateServiceTests(unittest.TestCase):
     def setUp(self):
@@ -388,6 +464,35 @@ class UpdateServiceTests(unittest.TestCase):
         self.assertEqual(manifest["Astra-macOS-arm64.dmg"]["size"], len(self.payload))
         self.assertEqual(manifest["Astra-Setup.exe"]["sha256"], hashlib.sha256(self.payload).hexdigest())
 
+    def test_concurrent_check_returns_busy_without_overwriting_active_result(self):
+        started = threading.Event()
+        release = threading.Event()
+        results: list[dict] = []
+
+        def slow_provider():
+            started.set()
+            self.assertTrue(release.wait(2))
+            return self.release
+
+        service = self.make_service(release_provider=slow_provider)
+        first_thread = threading.Thread(target=lambda: results.append(service.check_for_updates(startup=True)))
+        first_thread.start()
+        self.assertTrue(started.wait(2))
+        busy = service.check_for_updates(startup=True)
+        self.assertEqual(busy["error_code"], "busy")
+        release.set()
+        first_thread.join(timeout=3)
+        self.assertEqual(results[0]["status"], "available")
+        self.assertEqual(service.get_status()["status"], "available")
+        self.assertEqual(service.get_status().get("error_code"), "")
+
+    def test_failed_check_can_be_retried_without_stale_busy_state(self):
+        service = self.make_service(release_provider=lambda: (_ for _ in ()).throw(OSError("offline")))
+        self.assertEqual(service.check_for_updates(startup=True)["error_code"], "check_failed")
+        retry = service.check_for_updates(startup=True, release_provider=lambda: self.release)
+        self.assertEqual(retry["status"], "available")
+        self.assertEqual(retry["error_code"], "")
+
 
 class DesktopUpdateBridgeTests(unittest.TestCase):
     def setUp(self):
@@ -490,6 +595,221 @@ class DesktopUpdateBridgeTests(unittest.TestCase):
             payload = client.get("/api/state").json()
         self.assertTrue(payload["update_capable"])
         self.assertEqual(payload["update_state"]["latest_version"], "0.11.1")
+
+    def test_desktop_main_injects_update_bridge_before_first_state_request(self):
+        import app.desktop as desktop_module
+        from app.config import Settings
+
+        service = SimpleNamespace(
+            get_status=lambda: {
+                "update_capable": True,
+                "status": "available",
+                "available": True,
+                "latest_version": "0.11.1",
+            },
+            check_for_updates=lambda startup=False: {
+                "update_capable": True,
+                "status": "available",
+                "available": True,
+                "latest_version": "0.11.1",
+            },
+        )
+        webview = SimpleNamespace(
+            FOLDER_DIALOG="FOLDER_DIALOG",
+            screens=[],
+            create_window=lambda *_args, **_kwargs: SimpleNamespace(destroy=lambda: None),
+            start=lambda **_kwargs: None,
+        )
+        paths = desktop_module.DesktopPaths(
+            data_dir=self.root,
+            config_file=self.root / "config.json",
+            log_file=self.root / "logs" / "astra.log",
+            webview_storage=self.root / "webview",
+            sessions_dir=self.root / "sessions",
+        )
+        import app.main as main_module
+
+        original_create_app = main_module.create_app
+        captured: dict[str, object] = {}
+        first_state: dict[str, object] = {}
+
+        def create_app(**kwargs):
+            captured.update(kwargs)
+            app_instance = original_create_app(**kwargs)
+            captured["app_instance"] = app_instance
+            return app_instance
+
+        def start(**_kwargs):
+            bridge = captured["desktop_bridge"]
+            first_state["bridge_update_capable"] = bridge.get_update_state()["update_capable"]
+            from fastapi.testclient import TestClient
+
+            with TestClient(captured["app_instance"]) as client:
+                first_state["payload"] = client.get("/api/state").json()
+
+        webview.start = start
+
+        with mock.patch.object(desktop_module.sys, "frozen", True, create=True), mock.patch.object(
+            desktop_module.sys, "executable", str(self.root / "Astra.app" / "Contents" / "MacOS" / "Astra")
+        ), mock.patch("app.updates.UpdateService", return_value=service), mock.patch(
+            "app.main.create_app", side_effect=create_app
+        ):
+            desktop_module.main(
+                webview_module=webview,
+                settings=Settings(magpie_enabled=False),
+                paths=paths,
+            )
+        bridge = captured.get("desktop_bridge")
+        self.assertIsNotNone(bridge)
+        self.assertTrue(bridge.get_update_state()["update_capable"])
+        self.assertTrue(first_state["bridge_update_capable"])
+        self.assertTrue(first_state["payload"]["update_capable"])
+        self.assertEqual(first_state["payload"]["update_state"]["latest_version"], "0.11.1")
+
+
+class DesktopRootAndWorkerTests(unittest.TestCase):
+    def test_frozen_mac_executable_resolves_to_app_bundle_root(self):
+        executable = Path("/Applications/Astra.app/Contents/MacOS/Astra")
+        self.assertEqual(
+            updates.resolve_desktop_root(executable, "darwin", True),
+            Path("/Applications/Astra.app"),
+        )
+        self.assertIsNone(updates.resolve_desktop_root(executable, "darwin", False))
+
+    def test_frozen_windows_executable_resolves_to_install_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            executable = Path(temp).resolve() / "Astra.exe"
+            self.assertEqual(
+                updates.resolve_desktop_root(executable, "win32", True),
+                executable.parent,
+            )
+            self.assertIsNone(updates.resolve_desktop_root(executable, "win32", False))
+
+    def test_windows_worker_is_renamed_so_setup_taskkill_cannot_kill_it(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            install = root / "Programs" / "Astra"
+            install.mkdir(parents=True)
+            (install / "Astra.exe").write_bytes(b"old")
+            (install / "install_meta.json").write_text(
+                json.dumps({"app": "Astra", "version": "0.11.0", "install_dir": str(install)}),
+                encoding="utf-8",
+            )
+            user_home = root / "home" / ".astra"
+            user_home.mkdir(parents=True)
+            asset = root / "Astra-Setup.exe"
+            asset.write_bytes(b"setup")
+            state = user_home / "update-state.json"
+            commands: list[list[str]] = []
+
+            with mock.patch.object(updates.sys, "frozen", True, create=True), mock.patch.object(
+                updates.sys, "executable", str(install / "Astra.exe")
+            ), mock.patch.object(updates.sys, "platform", "win32"):
+                worker_state = updates.stage_update_worker(
+                    asset,
+                    state,
+                    install,
+                    user_home,
+                    wait_for_pid=4321,
+                    spawner=commands.append,
+                )
+            self.assertTrue(worker_state.is_file())
+            self.assertEqual(len(commands), 1)
+            worker_executable = Path(commands[0][0])
+            self.assertEqual(worker_executable.name, "AstraUpdater.exe")
+            self.assertNotEqual(worker_executable.name, "Astra.exe")
+            self.assertTrue(worker_executable.is_file())
+            payload = json.loads(worker_state.read_text(encoding="utf-8"))
+            self.assertEqual(payload["wait_for_pid"], 4321)
+            self.assertEqual(payload["status"], "waiting_exit")
+
+    def test_worker_waits_for_old_pid_before_installing_and_launches_new_app(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            install = root / "Applications" / "Astra.app"
+            (install / "Contents").mkdir(parents=True)
+            (install / "Contents" / "old.txt").write_text("old", encoding="utf-8")
+            mount = root / "mounted"
+            (mount / "Astra.app" / "Contents").mkdir(parents=True)
+            (mount / "Astra.app" / "Contents" / "new.txt").write_text("new", encoding="utf-8")
+            asset = root / "Astra-macOS-arm64.dmg"
+            asset.write_bytes(b"dmg")
+            state = root / "worker.json"
+            state.write_text(
+                json.dumps({
+                    "state_file": str(root / "update-state.json"),
+                    "wait_for_pid": 4321,
+                    "platform": "darwin",
+                    "asset_path": str(asset),
+                    "install_dir": str(install),
+                    "user_home": str(root / "home"),
+                    "status": "waiting_exit",
+                    "error": "",
+                }),
+                encoding="utf-8",
+            )
+            order: list[object] = []
+
+            def wait(pid):
+                order.append(("wait", pid))
+
+            def runner(command, **kwargs):
+                order.append(("command", command[0]))
+                if command[0].endswith("hdiutil") and "attach" in command:
+                    return SimpleNamespace(returncode=0, stdout=str(mount))
+                if command[0].endswith("ditto"):
+                    import shutil
+
+                    shutil.copytree(mount / "Astra.app", Path(command[2]), symlinks=True)
+                return SimpleNamespace(returncode=0, stdout="")
+
+            with mock.patch.object(updates, "wait_for_process_exit", side_effect=wait):
+                result = updates.run_update_worker(state, command_runner=runner)
+            self.assertEqual(result["status"], "completed")
+            self.assertEqual(order[0], ("wait", 4321))
+            self.assertIn(("command", "open"), order)
+            self.assertTrue((install / "Contents" / "new.txt").is_file())
+            self.assertEqual(json.loads(state.read_text(encoding="utf-8"))["status"], "completed")
+
+    def test_worker_install_failure_restores_old_bundle_and_records_failure(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            install = root / "Applications" / "Astra.app"
+            (install / "Contents").mkdir(parents=True)
+            (install / "Contents" / "old.txt").write_text("old", encoding="utf-8")
+            mount = root / "mounted"
+            (mount / "Astra.app" / "Contents").mkdir(parents=True)
+            (mount / "Astra.app" / "Contents" / "new.txt").write_text("new", encoding="utf-8")
+            asset = root / "Astra-macOS-arm64.dmg"
+            asset.write_bytes(b"dmg")
+            state = root / "worker.json"
+            state.write_text(
+                json.dumps({
+                    "state_file": str(root / "update-state.json"),
+                    "wait_for_pid": 4321,
+                    "platform": "darwin",
+                    "asset_path": str(asset),
+                    "install_dir": str(install),
+                    "user_home": str(root / "home"),
+                    "status": "waiting_exit",
+                    "error": "",
+                }),
+                encoding="utf-8",
+            )
+
+            def runner(command, **kwargs):
+                if command[0].endswith("hdiutil") and "attach" in command:
+                    return SimpleNamespace(returncode=0, stdout=str(mount))
+                if command[0].endswith("ditto"):
+                    raise OSError("copy failed")
+                return SimpleNamespace(returncode=0, stdout="")
+
+            with mock.patch.object(updates, "wait_for_process_exit"):
+                result = updates.run_update_worker(state, command_runner=runner)
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual(result["error_code"], "install_failed")
+            self.assertTrue((install / "Contents" / "old.txt").is_file())
+            self.assertFalse((install / "Contents" / "new.txt").exists())
 
 
 class UpdateInstallerTests(unittest.TestCase):

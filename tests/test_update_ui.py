@@ -102,6 +102,7 @@ class UpdateUiStateMachineTests(unittest.TestCase):
             initial_state={"version": "0.11.0", "update_capable": True},
             desktop_notifications=True,
             desktop_update_state={**AVAILABLE_UPDATE, "reminder_visible": False},
+            desktop_check_result={**AVAILABLE_UPDATE, "reminder_visible": True},
         )
 
     def test_desktop_startup_state_without_reminder_still_shows_badge_and_update(self):
@@ -153,9 +154,27 @@ class UpdateUiStateMachineTests(unittest.TestCase):
                 "version": "0.11.0",
                 "update_capable": True,
                 "running": True,
+                "task": {
+                    "task_id": "task_running_update_guard",
+                    "status": "running",
+                    "prompt": "运行中任务",
+                    "created_at": "2026-12-22T00:00:00Z",
+                },
+                "update_state": {
+                    **AVAILABLE_UPDATE,
+                    "status": "task_running",
+                    "reminder_visible": False,
+                    "error": "请先等待任务结束",
+                },
             },
             desktop_notifications=True,
             desktop_update_state={
+                **AVAILABLE_UPDATE,
+                "status": "task_running",
+                "reminder_visible": False,
+                "error": "请先等待任务结束",
+            },
+            desktop_check_result={
                 **AVAILABLE_UPDATE,
                 "status": "task_running",
                 "reminder_visible": False,
