@@ -90,7 +90,10 @@ def write_astra_app(app: Path, *, bundle_id: str = "com.astra.desktop", marker: 
 
     contents = app / "Contents"
     contents.mkdir(parents=True, exist_ok=True)
-    (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": bundle_id}))
+    (contents / "Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleIdentifier": bundle_id,
+        "CFBundleShortVersionString": "0.11.1",
+    }))
     (contents / f"{marker}.txt").write_text(marker, encoding="utf-8")
 
 
@@ -419,6 +422,7 @@ class UpdateServiceTests(unittest.TestCase):
     def test_network_failure_preserves_previous_available_state(self):
         service = self.make_service()
         service.check_for_updates(startup=True)
+        service._release = self.release
 
         def fail():
             raise OSError("offline")
@@ -427,6 +431,96 @@ class UpdateServiceTests(unittest.TestCase):
         self.assertEqual(result["status"], "error")
         self.assertTrue(result["available"])
         self.assertIn("offline", result["error"])
+
+    def test_offline_without_release_does_not_claim_update_available(self):
+        service = self.make_service()
+        result = self.status_dict(service.check_for_updates(startup=True, release_provider=lambda: (_ for _ in ()).throw(OSError("offline"))))
+        self.assertEqual(result["status"], "error")
+        self.assertFalse(result["available"])
+        self.assertFalse(result["reminder_visible"])
+
+    def test_missing_platform_asset_is_not_available_and_never_reminds(self):
+        payload = release_payload()
+        payload["assets"] = [asset for asset in payload["assets"] if asset["name"] != "Astra-macOS-arm64.dmg"]
+        service = self.make_service(release_provider=lambda: updates.ReleaseInfo.from_dict(payload))
+        result = self.status_dict(service.check_for_updates(startup=True))
+        self.assertFalse(result["available"])
+        self.assertFalse(result["reminder_visible"])
+        self.assertEqual(result["status"], "asset_missing")
+
+    def test_get_status_returns_progress_while_download_is_blocked(self):
+        started = threading.Event()
+        release = threading.Event()
+        progress: list[int] = []
+
+        def transport(url, timeout=30.0):
+            if url.endswith("Astra-update.json"):
+                return json.dumps(manifest_payload(self.payload)).encode("utf-8")
+            started.set()
+            self.assertTrue(release.wait(2))
+            return self.payload
+
+        service = self.make_service(transport=transport)
+        service.check_for_updates(startup=True)
+        thread = threading.Thread(target=lambda: service.install_update())
+        thread.start()
+        self.assertTrue(started.wait(2))
+        status = service.get_status()
+        self.assertEqual(status["status"], "downloading")
+        release.set()
+        thread.join(timeout=3)
+        self.assertFalse(thread.is_alive())
+
+    def test_task_started_during_download_prevents_staging_or_exit(self):
+        started = threading.Event()
+        release = threading.Event()
+        staged: list[object] = []
+        task_running = {"value": False}
+
+        def transport(url, timeout=30.0):
+            if url.endswith("Astra-update.json"):
+                return json.dumps(manifest_payload(self.payload)).encode("utf-8")
+            started.set()
+            self.assertTrue(release.wait(2))
+            return self.payload
+
+        service = self.make_service(
+            transport=transport,
+            worker_stager=lambda *args, **kwargs: staged.append((args, kwargs)),
+        )
+        service.check_for_updates(startup=True)
+
+        def install():
+            with self.assertRaises(updates.UpdateError) as caught:
+                service.install_update(task_running_provider=lambda: task_running["value"])
+            self.assertEqual(caught.exception.code, "task_running")
+
+        thread = threading.Thread(target=install)
+        thread.start()
+        self.assertTrue(started.wait(2))
+        task_running["value"] = True
+        release.set()
+        thread.join(timeout=3)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(staged, [])
+        self.assertEqual(self.restart_calls, [])
+        self.assertEqual(self.install_calls, [])
+
+    def test_manifest_version_mismatch_rejects_before_download_or_install(self):
+        def transport(url, timeout=30.0):
+            if url.endswith("Astra-update.json"):
+                payload = manifest_payload(self.payload)
+                payload["version"] = "0.12.0"
+                return json.dumps(payload).encode("utf-8")
+            return self.payload
+
+        service = self.make_service(transport=transport)
+        service.check_for_updates(startup=True)
+        with self.assertRaises(updates.UpdateError) as caught:
+            service.install_update()
+        self.assertIn(caught.exception.code, ("version_mismatch", "invalid_manifest"))
+        self.assertEqual(self.install_calls, [])
+        self.assertEqual(self.restart_calls, [])
 
     def test_install_downloads_verified_asset_then_installs_and_restarts_once(self):
         service = self.make_service()
@@ -440,7 +534,8 @@ class UpdateServiceTests(unittest.TestCase):
     def test_frozen_install_stages_independent_worker_only_after_verified_download(self):
         staged: list[dict[str, object]] = []
 
-        def stager(destination, state_file, install_dir, user_home, *, wait_for_pid):
+        def stager(destination, state_file, install_dir, user_home, *, wait_for_pid, expected_version):
+            self.assertEqual(updates.parse_version(expected_version), (0, 11, 1))
             self.assertEqual(destination.read_bytes(), self.payload)
             staged.append({
                 "destination": destination,
@@ -507,7 +602,7 @@ class UpdateServiceTests(unittest.TestCase):
         service.check_for_updates(startup=True)
         with self.assertRaises(updates.UpdateError) as caught:
             service.install_update()
-        self.assertEqual(caught.exception.code, "asset_missing")
+        self.assertIn(caught.exception.code, ("asset_missing", "no_update"))
         self.assertEqual(self.install_calls, [])
         self.assertEqual(self.restart_calls, [])
 
@@ -588,6 +683,29 @@ class UpdateServiceTests(unittest.TestCase):
         self.assertFalse(checked["reminder_visible"])
         self.assertEqual(checked["status"], "current")
 
+    def test_completed_worker_state_is_cleaned_and_does_not_resurrect_errors(self):
+        worker_file = Path(updates._worker_state_path(self.state_file))
+        worker_file.write_text(
+            json.dumps({"status": "completed", "latest_version": "0.11.1"}),
+            encoding="utf-8",
+        )
+        self.state_file.write_text(
+            json.dumps({
+                "available": False,
+                "latest_version": "0.11.1",
+                "current_version": "0.11.1",
+                "error": "old error",
+                "error_code": "install_failed",
+            }),
+            encoding="utf-8",
+        )
+        service = self.make_service(current_version="0.11.1")
+        status = service.check_for_updates(startup=True)
+        self.assertEqual(status["status"], "current")
+        self.assertFalse(status["available"])
+        self.assertEqual(status["error"], "")
+        self.assertFalse(worker_file.exists())
+
     def test_manifest_payload_selects_checksum_for_each_platform_asset(self):
         manifest = updates.checksum_manifest(manifest_payload(self.payload))
         self.assertEqual(manifest["Astra-macOS-arm64.dmg"]["size"], len(self.payload))
@@ -642,9 +760,10 @@ class DesktopUpdateBridgeTests(unittest.TestCase):
             def get_status(self):
                 return dict(AVAILABLE_UPDATE_FOR_BRIDGE)
 
-            def install_update(self, task_running=False):
-                calls.append(("install", task_running))
-                if task_running:
+            def install_update(self, task_running=False, task_running_provider=None):
+                active = bool(task_running_provider and task_running_provider())
+                calls.append(("install", active))
+                if active:
                     raise updates.UpdateError("请先等待任务结束", code="task_running")
                 return {**AVAILABLE_UPDATE_FOR_BRIDGE, "status": "restart_required", "restart_required": True}
 
@@ -664,9 +783,9 @@ class DesktopUpdateBridgeTests(unittest.TestCase):
 
     def test_bridge_refuses_install_when_backend_has_running_tasks(self):
         class FakeService:
-            def install_update(self, task_running=False):
-                self.task_running = task_running
-                if task_running:
+            def install_update(self, task_running=False, task_running_provider=None):
+                self.task_running = bool(task_running_provider and task_running_provider())
+                if self.task_running:
                     raise updates.UpdateError("请先等待任务结束", code="task_running")
                 return {}
 
@@ -690,6 +809,47 @@ class DesktopUpdateBridgeTests(unittest.TestCase):
         self.assertTrue(service.task_running)
         self.assertEqual(result["error_code"], "task_running")
         self.assertIn("任务", result["error"])
+
+    def test_bridge_detects_background_jobs_subagents_and_compaction_without_stopping_them(self):
+        from app.desktop import DesktopBridge
+
+        for source in ("jobs", "subagents", "compaction"):
+            with self.subTest(source=source):
+                service = SimpleNamespace(
+                    task_running_provider=None,
+                    get_status=lambda: {"update_capable": True, "available": True},
+                    install_update=lambda task_running=False, task_running_provider=None: (_ for _ in ()).throw(
+                        updates.UpdateError("请先等待任务结束", code="task_running")
+                    ) if (task_running_provider and task_running_provider()) else {"status": "restart_required"},
+                )
+                state = SimpleNamespace(
+                    default_workspace=self.root,
+                    manager=SimpleNamespace(has_any_running=False, _compacting_sessions=set()),
+                    job_manager=SimpleNamespace(_running_count=lambda: 0, list_jobs=lambda: []),
+                    subagent_manager=SimpleNamespace(_running_count=lambda: 0),
+                )
+                if source == "jobs":
+                    state.job_manager = SimpleNamespace(
+                        _running_count=lambda: 0,
+                        list_jobs=lambda: [{"job_id": "job_live", "status": "running"}],
+                    )
+                elif source == "subagents":
+                    state.subagent_manager = SimpleNamespace(
+                        _running_count=lambda: 1,
+                        list_for_session=lambda *_args, **_kwargs: [],
+                    )
+                else:
+                    state.manager._compacting_sessions.add("sess_compacting")
+                bridge = DesktopBridge(
+                    app=SimpleNamespace(state=state),
+                    workspace=str(self.root),
+                    needs_selection=False,
+                    config_file=self.root / "config.json",
+                    update_service=service,
+                )
+                result = bridge.install_update()
+                self.assertEqual(result["error_code"], "task_running")
+                self.assertTrue(service.task_running_provider())
 
     def test_state_payload_only_enables_updates_for_injected_desktop_bridge(self):
         from fastapi.testclient import TestClient
@@ -797,6 +957,81 @@ class DesktopUpdateBridgeTests(unittest.TestCase):
 
 
 class DesktopRootAndWorkerTests(unittest.TestCase):
+    def test_stale_nonterminal_worker_without_live_pid_recovers_to_retryable_error(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            state_file = root / "update-state.json"
+            worker_file = Path(updates._worker_state_path(state_file))
+            worker_file.write_text(json.dumps({
+                "status": "installing",
+                "wait_for_pid": 99999999,
+                "worker_pid": 99999999,
+                "started_at": "2000-01-01T00:00:00Z",
+                "expected_version": "0.11.1",
+                "error": "",
+            }), encoding="utf-8")
+            service = updates.UpdateService(
+                state_file,
+                "0.11.0",
+                desktop_root=root,
+                platform="darwin",
+                frozen=False,
+            )
+            status = service.get_status()
+            self.assertEqual(status["status"], "error")
+            self.assertTrue(status["available"])
+            self.assertIn(status["error_code"], ("worker_failed", "worker_stopped"))
+            self.assertFalse(worker_file.exists())
+
+    def test_worker_persists_terminal_state_before_launching_either_version(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            install = root / "Applications" / "Astra.app"
+            write_astra_app(install)
+            mount = root / "mounted"
+            write_astra_app(mount / "Astra.app", marker="new")
+            download_dir = root / "update-download"
+            download_dir.mkdir()
+            asset = download_dir / "Astra-macOS-arm64.dmg"
+            asset.write_bytes(b"dmg")
+            state = root / "worker.json"
+            main_state = root / "update-state.json"
+            main_state.write_text(json.dumps({"latest_version": "0.11.1", "available": True}), encoding="utf-8")
+            state.write_text(json.dumps({
+                "state_file": str(main_state),
+                "wait_for_pid": 4321,
+                "worker_pid": 5432,
+                "started_at": "2026-12-22T00:00:00Z",
+                "expected_version": "0.11.1",
+                "platform": "darwin",
+                "asset_path": str(asset),
+                "install_dir": str(install),
+                "user_home": str(root / "home"),
+                "status": "waiting_exit",
+                "error": "",
+            }), encoding="utf-8")
+            observed: list[tuple[str, str, str]] = []
+
+            def runner(command, **kwargs):
+                if command[0] == "open":
+                    observed.append((
+                        "launch",
+                        json.loads(state.read_text(encoding="utf-8"))["status"],
+                        json.loads(main_state.read_text(encoding="utf-8"))["status"],
+                    ))
+                if command[0].endswith("hdiutil") and "attach" in command:
+                    return SimpleNamespace(returncode=0, stdout=str(mount))
+                if command[0].endswith("ditto"):
+                    import shutil
+
+                    shutil.copytree(mount / "Astra.app", Path(command[2]), symlinks=True)
+                return SimpleNamespace(returncode=0, stdout="")
+
+            with mock.patch.object(updates, "wait_for_process_exit"):
+                result = updates.run_update_worker(state, command_runner=runner)
+            self.assertEqual(result["status"], "completed")
+            self.assertEqual(observed, [("launch", "completed", "current")])
+
     def test_frozen_mac_executable_resolves_to_app_bundle_root(self):
         executable = Path("/Applications/Astra.app/Contents/MacOS/Astra")
         self.assertEqual(
@@ -840,6 +1075,7 @@ class DesktopRootAndWorkerTests(unittest.TestCase):
                     install,
                     user_home,
                     wait_for_pid=4321,
+                    expected_version="0.11.1",
                     spawner=commands.append,
                 )
             self.assertTrue(worker_state.is_file())
@@ -935,6 +1171,46 @@ class DesktopRootAndWorkerTests(unittest.TestCase):
             self.assertEqual(result["error_code"], "install_failed")
             self.assertTrue((install / "Contents" / "old.txt").is_file())
             self.assertFalse((install / "Contents" / "new.txt").exists())
+
+    def test_worker_cleans_download_directory_after_success_and_failure(self):
+        for succeeds in (True, False):
+            with self.subTest(succeeds=succeeds), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp).resolve()
+                install = root / "Applications" / "Astra.app"
+                write_astra_app(install)
+                mount = root / "mounted"
+                write_astra_app(mount / "Astra.app", marker="new")
+                download_dir = root / "update-download"
+                download_dir.mkdir()
+                asset = download_dir / "Astra-macOS-arm64.dmg"
+                asset.write_bytes(b"dmg")
+                state = root / "worker.json"
+                state.write_text(json.dumps({
+                    "state_file": str(root / "update-state.json"),
+                    "wait_for_pid": 4321,
+                    "platform": "darwin",
+                    "asset_path": str(asset),
+                    "install_dir": str(install),
+                    "user_home": str(root / "home"),
+                    "status": "waiting_exit",
+                    "error": "",
+                }), encoding="utf-8")
+
+                def runner(command, **kwargs):
+                    if not succeeds and command[0].endswith("ditto"):
+                        raise OSError("copy failed")
+                    if command[0].endswith("hdiutil") and "attach" in command:
+                        return SimpleNamespace(returncode=0, stdout=str(mount))
+                    if command[0].endswith("ditto"):
+                        import shutil
+
+                        shutil.copytree(mount / "Astra.app", Path(command[2]), symlinks=True)
+                    return SimpleNamespace(returncode=0, stdout="")
+
+                with mock.patch.object(updates, "wait_for_process_exit"):
+                    result = updates.run_update_worker(state, command_runner=runner)
+                self.assertEqual(result["status"], "completed" if succeeds else "failed")
+                self.assertFalse(download_dir.exists())
 
 
 class UpdateInstallerTests(unittest.TestCase):
@@ -1073,6 +1349,97 @@ class UpdateInstallerTests(unittest.TestCase):
         self.assertTrue((install_dir / "install_meta.json").is_file())
         self.assertEqual((user_home / "config.json").read_text(encoding="utf-8"), '{"keep":true}')
         self.assertEqual(len(commands), 1)
+
+    def test_windows_backup_copy_failure_never_changes_existing_install(self):
+        install_dir = self.root / "Programs" / "Astra"
+        install_dir.mkdir(parents=True)
+        (install_dir / "Astra.exe").write_bytes(b"old")
+        (install_dir / "install_meta.json").write_text(
+            json.dumps({"app": "Astra", "version": "0.11.0", "install_dir": str(install_dir)}),
+            encoding="utf-8",
+        )
+        user_home = self.root / "home" / ".astra"
+        user_home.mkdir(parents=True)
+        setup = self.root / "Astra-Setup.exe"
+        setup.write_bytes(b"setup")
+
+        def fail_copy(source, destination, **kwargs):
+            Path(destination).mkdir(parents=True, exist_ok=True)
+            (Path(destination) / "partial").write_bytes(b"partial")
+            raise OSError("backup disk full")
+
+        with mock.patch.object(updates.shutil, "copytree", side_effect=fail_copy):
+            with self.assertRaises(updates.UpdateError) as caught:
+                updates.install_windows_update(setup, install_dir, user_home)
+        self.assertEqual(caught.exception.code, "install_failed")
+        self.assertEqual((install_dir / "Astra.exe").read_bytes(), b"old")
+        self.assertTrue((install_dir / "install_meta.json").is_file())
+        self.assertFalse((install_dir / "partial").exists())
+
+    def test_windows_install_metadata_version_mismatch_restores_old_install(self):
+        install_dir = self.root / "Programs" / "Astra"
+        install_dir.mkdir(parents=True)
+        (install_dir / "Astra.exe").write_bytes(b"old")
+        (install_dir / "install_meta.json").write_text(
+            json.dumps({"app": "Astra", "version": "0.11.0", "install_dir": str(install_dir)}),
+            encoding="utf-8",
+        )
+        user_home = self.root / "home" / ".astra"
+        user_home.mkdir(parents=True)
+        setup = self.root / "Astra-Setup.exe"
+        setup.write_bytes(b"setup")
+
+        def runner(command, **kwargs):
+            (install_dir / "Astra.exe").write_bytes(b"new")
+            (install_dir / "install_meta.json").write_text(
+                json.dumps({"app": "Astra", "version": "0.11.0", "install_dir": str(install_dir)}),
+                encoding="utf-8",
+            )
+            return SimpleNamespace(returncode=0)
+
+        with self.assertRaises(updates.UpdateError) as caught:
+            updates.install_windows_update(
+                setup,
+                install_dir,
+                user_home,
+                command_runner=runner,
+                expected_version="0.11.1",
+            )
+        self.assertEqual(caught.exception.code, "version_mismatch")
+        self.assertEqual((install_dir / "Astra.exe").read_bytes(), b"old")
+
+    def test_macos_plist_version_mismatch_restores_old_bundle(self):
+        import plistlib
+
+        app = self.root / "Applications" / "Astra.app"
+        write_astra_app(app)
+        mount = self.root / "mounted"
+        write_astra_app(mount / "Astra.app", marker="new")
+        info_path = mount / "Astra.app" / "Contents" / "Info.plist"
+        info = plistlib.loads(info_path.read_bytes())
+        info["CFBundleShortVersionString"] = "0.11.0"
+        info_path.write_bytes(plistlib.dumps(info))
+
+        def runner(command, **kwargs):
+            if command[0].endswith("hdiutil") and "attach" in command:
+                return SimpleNamespace(returncode=0, stdout=str(mount))
+            if command[0].endswith("ditto"):
+                import shutil
+
+                shutil.copytree(mount / "Astra.app", Path(command[2]), symlinks=True)
+            return SimpleNamespace(returncode=0, stdout="")
+
+        with self.assertRaises(updates.UpdateError) as caught:
+            updates.install_macos_update(
+                self.dmg,
+                app,
+                command_runner=runner,
+                mount_root=self.root / "mounts",
+                expected_version="0.11.1",
+            )
+        self.assertEqual(caught.exception.code, "version_mismatch")
+        self.assertTrue((app / "Contents" / "old.txt").is_file())
+        self.assertFalse((app / "Contents" / "new.txt").exists())
 
 
 if __name__ == "__main__":

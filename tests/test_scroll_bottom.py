@@ -1574,6 +1574,9 @@ const helpers = {
   localStorageStub,
   sandbox,
   desktopUpdateCalls: sandbox.__desktopUpdateCalls,
+  evalApp(code) {
+    return Function("h", `"use strict"; ${code}`)(helpers);
+  },
 };
 
 (async () => {

@@ -53,6 +53,8 @@ class UpdateUiStaticTests(unittest.TestCase):
         self.assertIsNotNone(_find_by_id(panel, "updateCheckBtn"))
         self.assertIsNotNone(_find_by_id(panel, "updateInstallBtn"))
         self.assertIsNotNone(_find_by_id(tree, "updateBadge"))
+        self.assertIsNotNone(_find_by_id(panel, "updatePublishedAt"))
+        self.assertIsNotNone(_find_by_id(panel, "updateAssetInfo"))
 
     def test_update_reminder_dialog_has_later_and_update_actions(self):
         tree = _parse_html_tree(INDEX_HTML.read_text(encoding="utf-8"))
@@ -70,6 +72,49 @@ class UpdateUiStaticTests(unittest.TestCase):
 
 
 class UpdateUiStateMachineTests(unittest.TestCase):
+    def test_update_details_show_release_time_and_asset_size(self):
+        run_app_js_scenario(
+            """
+            h.clickElement(h.doc.getElementById("openToolsBtn"));
+            h.clickElement(h.doc.getElementById("toolsTabBtnAbout"));
+            h.assert.ok(h.doc.getElementById("updatePublishedAt").textContent.includes("2026-12-22"));
+            h.assert.ok(h.doc.getElementById("updateAssetInfo").textContent.includes("Astra-macOS-arm64.dmg"));
+            h.assert.ok(h.doc.getElementById("updateAssetInfo").textContent.includes("24.0 MB"));
+            """,
+            initial_state={"version": "0.11.0", "update_capable": True},
+            desktop_notifications=True,
+            desktop_update_state={**AVAILABLE_UPDATE, "reminder_visible": False},
+        )
+
+    def test_update_button_refreshes_immediately_when_running_state_changes(self):
+        run_app_js_scenario(
+            """
+            h.clickElement(h.doc.getElementById("openToolsBtn"));
+            h.clickElement(h.doc.getElementById("toolsTabBtnAbout"));
+            h.assert.strictEqual(h.doc.getElementById("updateInstallBtn").disabled, false);
+            h.setRoute("POST /api/tasks", {
+              task_id: "task_update_guard",
+              status: "pending",
+              session: { id: "sess_update_guard", title: "运行中任务", has_content: true, workspace: "/tmp/update", transcript: [] },
+            });
+            h.doc.getElementById("input").value = "运行中任务";
+            h.doc.getElementById("input").dispatchEvent(new h.DomEvent("input", { bubbles: true }));
+            h.clickElement(h.doc.getElementById("send"));
+            await h.flushMicrotasks();
+            h.assert.strictEqual(h.doc.getElementById("updateInstallBtn").disabled, true, "任务开始后应立即禁用更新");
+            h.emitSse({
+              task_id: "task_update_guard",
+              type: "task.completed",
+              data: { status: "completed", finished_at: "2026-12-22T00:00:01Z" },
+              timestamp: "2026-12-22T00:00:01Z",
+            });
+            h.assert.strictEqual(h.doc.getElementById("updateInstallBtn").disabled, false, "任务结束后应立即恢复更新");
+            """,
+            initial_state={"version": "0.11.0", "update_capable": True},
+            desktop_notifications=True,
+            desktop_update_state={**AVAILABLE_UPDATE, "reminder_visible": False},
+        )
+
     def test_web_runtime_shows_update_unavailable_without_calling_desktop_api(self):
         run_app_js_scenario(
             """
