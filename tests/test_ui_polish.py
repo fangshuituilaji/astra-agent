@@ -23,6 +23,18 @@ STYLES = STYLES_CSS.read_text(encoding="utf-8")
 
 
 class UiPolishStaticTests(unittest.TestCase):
+    def test_workspace_header_keeps_a_distinct_tinted_surface_in_all_states(self):
+        rules = css_rules()
+        header_background = rules[".ws-group-head"].get("background", "")
+        hover_background = rules[".ws-group-head:hover"].get("background", "")
+        self.assertTrue(header_background)
+        self.assertNotIn("transparent", header_background)
+        self.assertNotIn("transparent", hover_background)
+        current_background = rules.get(".ws-group-head.current", {}).get("background", "")
+        if current_background:
+            self.assertNotIn("transparent", current_background)
+        self.assertNotIn("background", rules[".session-item"], "彩色底衬不得延伸到会话行")
+
     def test_settings_label_replaces_legacy_tools_entry_everywhere(self):
         html = INDEX_HTML.read_text(encoding="utf-8")
         tree = _parse_html_tree(html)
@@ -151,6 +163,59 @@ class UiPolishStaticTests(unittest.TestCase):
 
 
 class UiPolishStateMachineTests(unittest.TestCase):
+    def test_workspace_header_visual_state_preserves_current_running_and_collapsed_affordances(self):
+        run_app_js_scenario(
+            """
+            const heads = Array.from(h.doc.querySelectorAll(".ws-group-head"));
+            h.assert.strictEqual(heads.length, 2);
+            h.assert.deepStrictEqual(
+              heads.map((head) => head.classList.contains("current") ? "1" : "0").join(""),
+              "10",
+            );
+            h.assert.strictEqual(heads[0].querySelector(".ws-group-caret use").getAttribute("href"), "#chevronDown");
+            h.assert.strictEqual(heads[0].querySelector(".ws-group-icon use").getAttribute("href"), "#folder");
+            h.assert.strictEqual(heads[0].querySelector(".ws-group-name").textContent, "alpha");
+            h.assert.strictEqual(heads[0].querySelector(".ws-group-count").textContent, "2");
+            h.assert.ok(heads[0].querySelector(".ws-group-running-dot"));
+
+            const firstGroup = heads[0].closest(".ws-group");
+            h.clickElement(heads[0]);
+            h.assert.ok(firstGroup.classList.contains("collapsed"));
+            h.assert.ok(firstGroup.classList.contains("has-running"));
+            h.assert.ok(firstGroup.querySelector(".ws-group-head").classList.contains("current"));
+            h.assert.ok(firstGroup.querySelector(".ws-group-running-dot"));
+            h.clickElement(heads[0]);
+            h.assert.ok(!firstGroup.classList.contains("collapsed"));
+            h.assert.strictEqual(firstGroup.querySelectorAll(".session-item").length, 2);
+            """,
+            initial_state={
+                "workspace": "/tmp/alpha",
+                "default_workspace": "/tmp/alpha",
+                "workspace_groups": [
+                    {
+                        "workspace_key": "/tmp/alpha",
+                        "workspace": "/tmp/alpha",
+                        "label": "alpha",
+                        "sessions": [
+                            {"id": "sess_alpha_running", "title": "运行中", "workspace": "/tmp/alpha", "running": True},
+                            {"id": "sess_alpha_idle", "title": "已结束", "workspace": "/tmp/alpha"},
+                        ],
+                    },
+                    {
+                        "workspace_key": "/tmp/beta",
+                        "workspace": "/tmp/beta",
+                        "label": "beta",
+                        "sessions": [
+                            {"id": "sess_beta_idle", "title": "另一目录", "workspace": "/tmp/beta"},
+                        ],
+                    },
+                ],
+                "running_sessions": [
+                    {"session_id": "sess_alpha_running", "task_id": "task_alpha", "status": "running", "title": "运行中"},
+                ],
+            },
+        )
+
     def test_return_button_only_appears_in_tasks_and_restores_chat(self):
         run_app_js_scenario(
             """
