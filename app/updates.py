@@ -633,6 +633,22 @@ class UpdateService:
             reminded_version = str(payload.get("reminded_version") or "").lstrip("vV")
             if reminded_version:
                 self._status["reminded_version"] = reminded_version
+            latest_version = str(payload.get("latest_version") or "").lstrip("vV")
+            if latest_version:
+                try:
+                    if compare_versions(latest_version, self.current_version) <= 0:
+                        self._status.update({
+                            "status": "current",
+                            "available": False,
+                            "asset_name": "",
+                            "asset_size": 0,
+                            "sha256": "",
+                            "error": "",
+                            "error_code": "",
+                            "reminder_visible": False,
+                        })
+                except ValueError:
+                    self._status.update({"status": "idle", "available": False, "reminder_visible": False})
 
     def _save_state(self) -> None:
         _atomic_json(self.state_file, {

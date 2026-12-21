@@ -41,13 +41,31 @@ def write_update_manifest(
 ) -> Path:
     if not artifact.is_file():
         raise FileNotFoundError(f"未找到更新产物：{artifact}")
+    normalized_version = str(version).lstrip("vV")
+    existing_assets: dict[str, dict[str, object]] = {}
+    if output_path.exists():
+        try:
+            existing = json.loads(output_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"现有更新清单无效，拒绝覆盖：{output_path}") from exc
+        existing_version = str(existing.get("version") or "").lstrip("vV")
+        if existing_version != normalized_version:
+            raise ValueError(
+                f"更新清单版本不一致：现有 {existing_version or '未知'}，本次 {normalized_version}；"
+                "请为新版本使用空清单"
+            )
+        raw_assets = existing.get("assets")
+        if not isinstance(raw_assets, dict):
+            raise ValueError(f"现有更新清单资产无效，拒绝覆盖：{output_path}")
+        existing_assets = dict(raw_assets)
     digest = hashlib.sha256()
     with artifact.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     payload = {
-        "version": str(version).lstrip("vV"),
+        "version": normalized_version,
         "assets": {
+            **existing_assets,
             asset_name: {
                 "size": artifact.stat().st_size,
                 "sha256": digest.hexdigest(),

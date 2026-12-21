@@ -565,6 +565,29 @@ class UpdateServiceTests(unittest.TestCase):
         self.assertFalse(result["update_capable"])
         self.assertEqual(result["status"], "unsupported")
 
+    def test_new_version_after_successful_worker_does_not_restore_available_state(self):
+        self.state_file.write_text(
+            json.dumps({
+                "reminded_version": "0.11.1",
+                "available": True,
+                "latest_version": "0.11.1",
+                "asset_name": "Astra-macOS-arm64.dmg",
+                "asset_size": 3,
+                "sha256": "a" * 64,
+                "release_notes": "已安装版本",
+                "published_at": "2026-12-22T00:00:00Z",
+            }),
+            encoding="utf-8",
+        )
+        service = self.make_service(current_version="0.11.1")
+        initial = self.status_dict(service.get_status())
+        self.assertFalse(initial["available"])
+        self.assertEqual(initial["status"], "current")
+        checked = self.status_dict(service.check_for_updates(startup=True))
+        self.assertFalse(checked["available"])
+        self.assertFalse(checked["reminder_visible"])
+        self.assertEqual(checked["status"], "current")
+
     def test_manifest_payload_selects_checksum_for_each_platform_asset(self):
         manifest = updates.checksum_manifest(manifest_payload(self.payload))
         self.assertEqual(manifest["Astra-macOS-arm64.dmg"]["size"], len(self.payload))

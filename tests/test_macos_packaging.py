@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import shutil
 import subprocess
 import sys
@@ -30,6 +31,42 @@ class NativePackagingContractTests(unittest.TestCase):
 
     def tearDown(self):
         self._temp.cleanup()
+
+    def test_update_manifest_merges_both_platforms_for_same_version(self):
+        manifest = self.dist / "Astra-update.json"
+        dmg = self.dist / "Astra-macOS-arm64.dmg"
+        setup = self.dist / "Astra-Setup.exe"
+        dmg.write_bytes(b"mac-package")
+        setup.write_bytes(b"windows-package")
+        build_installer.write_update_manifest(version="0.11.0", artifact=dmg, asset_name=dmg.name, output_path=manifest)
+        build_installer.write_update_manifest(version="v0.11.0", artifact=setup, asset_name=setup.name, output_path=manifest)
+        payload = json.loads(manifest.read_text(encoding="utf-8"))
+        self.assertEqual(payload["version"], "0.11.0")
+        self.assertEqual(set(payload["assets"]), {dmg.name, setup.name})
+        self.assertEqual(payload["assets"][dmg.name]["sha256"], hashlib.sha256(dmg.read_bytes()).hexdigest())
+        self.assertEqual(payload["assets"][setup.name]["sha256"], hashlib.sha256(setup.read_bytes()).hexdigest())
+
+    def test_update_manifest_rejects_mixed_versions(self):
+        manifest = self.dist / "Astra-update.json"
+        dmg = self.dist / "Astra-macOS-arm64.dmg"
+        dmg.write_bytes(b"mac-package")
+        build_installer.write_update_manifest(version="0.11.0", artifact=dmg, asset_name=dmg.name, output_path=manifest)
+        original = manifest.read_bytes()
+        with self.assertRaises(ValueError):
+            build_installer.write_update_manifest(version="0.11.1", artifact=dmg, asset_name=dmg.name, output_path=manifest)
+        self.assertEqual(manifest.read_bytes(), original)
+
+    def test_update_manifest_replaces_asset_hash_when_package_changes(self):
+        manifest = self.dist / "Astra-update.json"
+        dmg = self.dist / "Astra-macOS-arm64.dmg"
+        dmg.write_bytes(b"first-build")
+        build_installer.write_update_manifest(version="0.11.0", artifact=dmg, asset_name=dmg.name, output_path=manifest)
+        first_digest = json.loads(manifest.read_text(encoding="utf-8"))["assets"][dmg.name]["sha256"]
+        dmg.write_bytes(b"second-build")
+        build_installer.write_update_manifest(version="0.11.0", artifact=dmg, asset_name=dmg.name, output_path=manifest)
+        payload = json.loads(manifest.read_text(encoding="utf-8"))
+        self.assertNotEqual(payload["assets"][dmg.name]["sha256"], first_digest)
+        self.assertEqual(payload["assets"][dmg.name]["sha256"], hashlib.sha256(dmg.read_bytes()).hexdigest())
 
     def test_astra_build_artifact_constants_and_spec_files(self):
         source_root = Path(__file__).resolve().parents[1]
