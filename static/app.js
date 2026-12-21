@@ -721,6 +721,7 @@
     requestAnimationFrame(() => {
       if (layoutToken !== historyInitialLayoutToken) return;
       messagesEl.classList.remove("history-initializing");
+      scrollBottom(autoFollowBottom);
     });
   }
 

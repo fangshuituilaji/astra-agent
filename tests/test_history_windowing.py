@@ -56,9 +56,6 @@ class HistoryWindowingStateMachineTests(unittest.TestCase):
             );
             h.assert.ok(!h.messagesEl.classList.contains("history-initializing"), "完成首屏布局后应恢复屏外渲染优化");
             h.assert.strictEqual(h.distanceToBottom(), 0, "恢复屏外渲染优化后仍须保持最新底部");
-            const assignmentsBeforeScroll = h.messagesEl.__scrollTopAssignments.length;
-            h.flushRaf();
-            h.assert.strictEqual(h.messagesEl.__scrollTopAssignments.length, assignmentsBeforeScroll, "恢复优化不得再次触发滚动回调");
             h.scrollMessagesTo(0);
             h.assert.strictEqual(h.messagesEl.querySelectorAll(".message").length, 50, "初始化结束后用户上翻仍应正常补渲染");
             h.assert.ok(h.distanceToBottom() > 0, "用户上翻后不得被初始化回调拽回底部");
@@ -83,6 +80,58 @@ class HistoryWindowingStateMachineTests(unittest.TestCase):
             );
             """,
             initial_state=history_state(),
+        )
+
+    def test_restoring_offscreen_rendering_rechecks_bottom_after_height_shrinks(self):
+        run_app_js_scenario(
+            """
+            const target = h.makeBaseState({
+              workspace_groups: [{
+                workspace: "/tmp/target",
+                label: "target",
+                sessions: [{ id: "sess_target", title: "target", workspace: "/tmp/target" }],
+              }],
+              session: {
+                id: "sess_target", title: "target", has_content: true,
+                workspace: "/tmp/target", transcript: h.makeLongTranscript(40),
+              },
+            });
+            h.setRoute("POST /api/sessions/sess_target/select", target);
+            h.clickElement(h.doc.querySelector('.session-item[data-session-id="sess_target"]'));
+            await h.flushMicrotasks();
+            h.assert.ok(h.messagesEl.classList.contains("history-initializing"), "切换长会话应先开启真实布局");
+            h.assert.strictEqual(h.distanceToBottom(), 0, "真实布局阶段应已位于最新底部");
+            const assignmentsBeforeRestore = h.messagesEl.__scrollTopAssignments.length;
+            const originalRemove = h.messagesEl.classList.remove.bind(h.messagesEl.classList);
+            let restored = false;
+            h.messagesEl.classList.remove = (...tokens) => {
+              originalRemove(...tokens);
+              if (tokens.includes("history-initializing") && !restored) {
+                restored = true;
+                h.messagesEl._minScrollHeight = 0;
+                h.messagesEl._extraHeight = -h.messagesEl.scrollHeight;
+                h.messagesEl._scrollTop = h.messagesEl.scrollHeight + 1200;
+                h.messagesEl._extraHeight = 0;
+                h.assert.ok(h.distanceToBottom() > 0, "屏外高度缩回应复现视口漂移");
+              }
+            };
+            h.flushRaf();
+            h.assert.ok(restored, "首帧应恢复屏外渲染优化");
+            h.assert.strictEqual(h.messagesEl.__scrollTopAssignments.length, assignmentsBeforeRestore + 1, "高度缩回后必须在同一帧重新置底");
+            h.assert.strictEqual(h.distanceToBottom(), 0, "恢复优化造成高度变化后仍须直达最新底部");
+            h.assert.strictEqual(h.messagesEl.querySelectorAll(".message").length, 30, "重新置底不得补渲染更早历史");
+            h.assertBtnHidden("最终位置在底部时不应显示回到底部按钮");
+            """,
+            initial_state={
+                **history_state(),
+                "workspace_groups": [{
+                    "workspace": "/tmp/target",
+                    "label": "target",
+                    "sessions": [{
+                        "id": "sess_target", "title": "target", "workspace": "/tmp/target",
+                    }],
+                }],
+            },
         )
 
     def test_switching_to_idle_long_session_starts_at_latest_bottom(self):
