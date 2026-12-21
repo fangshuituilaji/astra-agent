@@ -484,7 +484,10 @@ def install_macos_update(
         ], check=True, capture_output=True, text=True)
         attached = True
         mount_output = str(getattr(result, "stdout", "") or "").strip().splitlines()
-        source = Path(mount_output[-1]) / "Astra.app" if mount_output else mounted / "Astra.app"
+        reported_mount = mounted
+        if mount_output:
+            reported_mount = Path(mount_output[-1].split("\t")[-1].strip())
+        source = (reported_mount if reported_mount.is_dir() else mounted) / "Astra.app"
         if not source.is_dir():
             raise UpdateError("安装包中缺少 Astra.app", code="invalid_package")
         try:

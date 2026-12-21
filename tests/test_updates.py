@@ -980,6 +980,33 @@ class UpdateInstallerTests(unittest.TestCase):
         self.assertEqual((user_home / "config.json").read_text(encoding="utf-8"), '{"keep":true}')
         self.assertTrue(any("hdiutil" in command[0] for command in commands))
 
+    def test_macos_update_reads_real_hdiutil_tab_separated_mount_output(self):
+        app = self.root / "Applications" / "Astra.app"
+        write_astra_app(app, marker="old")
+        mount = self.root / "mounted"
+        write_astra_app(mount / "Astra.app", marker="new")
+
+        def runner(command, **kwargs):
+            if command[0].endswith("hdiutil") and "attach" in command:
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout=f"/dev/disk5s1\t41504653-0000-11AA-AA11-0030654\t{mount}\n",
+                )
+            if command[0].endswith("ditto"):
+                import shutil
+
+                shutil.copytree(mount / "Astra.app", Path(command[2]), symlinks=True)
+            return SimpleNamespace(returncode=0, stdout="")
+
+        updates.install_macos_update(
+            self.dmg,
+            app,
+            command_runner=runner,
+            mount_root=self.root / "mounts",
+        )
+        self.assertTrue((app / "Contents" / "new.txt").is_file())
+        self.assertFalse((app / "Contents" / "old.txt").exists())
+
     def test_macos_failure_restores_original_bundle_and_cleans_mount(self):
         app = self.root / "Applications" / "Astra.app"
         write_astra_app(app)
