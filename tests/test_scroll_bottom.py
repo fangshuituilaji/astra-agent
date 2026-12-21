@@ -1386,6 +1386,7 @@ const sandbox = {
   },
   __windowScrollToCalls: [],
   __desktopNotificationCalls: [],
+  __desktopUpdateCalls: [],
   __browserNotifications: [],
   pywebview: payload.desktopNotifications
     ? {
@@ -1399,6 +1400,33 @@ const sandbox = {
           },
           notify_task_finished(...args) {
             sandbox.__desktopNotificationCalls.push(args);
+          },
+          get_update_state() {
+            sandbox.__desktopUpdateCalls.push(["get_update_state"]);
+            return payload.desktopUpdateState || {
+              update_capable: true,
+              status: "idle",
+              available: false,
+              reminder_visible: false,
+            };
+          },
+          check_for_updates() {
+            sandbox.__desktopUpdateCalls.push(["check_for_updates"]);
+            return payload.desktopUpdateState || {
+              update_capable: true,
+              status: "idle",
+              available: false,
+              reminder_visible: false,
+            };
+          },
+          install_update() {
+            sandbox.__desktopUpdateCalls.push(["install_update"]);
+            return payload.desktopInstallResult || {
+              update_capable: true,
+              status: "restart_required",
+              available: true,
+              restart_required: true,
+            };
           },
         },
       }
@@ -1542,6 +1570,7 @@ const helpers = {
   selectionState,
   localStorageStub,
   sandbox,
+  desktopUpdateCalls: sandbox.__desktopUpdateCalls,
 };
 
 (async () => {
@@ -1583,6 +1612,8 @@ def run_app_js_scenario(
     initial_state: dict | None = None,
     mock_routes: dict | None = None,
     desktop_notifications: bool = False,
+    desktop_update_state: dict | None = None,
+    desktop_install_result: dict | None = None,
 ) -> None:
     """在 Node.js (vm) 轻量 DOM 沙箱中执行真实 static/app.js 并校验场景断言。"""
     dom_tree = _parse_html_tree(INDEX_HTML.read_text(encoding="utf-8"))
@@ -1593,6 +1624,8 @@ def run_app_js_scenario(
         "initialState": initial_state,
         "mockRoutes": mock_routes,
         "desktopNotifications": desktop_notifications,
+        "desktopUpdateState": desktop_update_state,
+        "desktopInstallResult": desktop_install_result,
         "scenarioCode": scenario_code,
     }
     with tempfile.TemporaryDirectory() as tmp_dir:

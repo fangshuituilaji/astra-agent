@@ -1,0 +1,186 @@
+"""桌面在线更新设置页、首次提醒与更新操作的前端防回归测试。"""
+
+from __future__ import annotations
+
+import json
+import unittest
+
+from tests.test_scroll_bottom import (
+    INDEX_HTML,
+    _find_by_id,
+    _node_classes,
+    _parse_html_tree,
+    _walk_elements,
+    run_app_js_scenario,
+)
+
+
+AVAILABLE_UPDATE = {
+    "update_capable": True,
+    "status": "available",
+    "available": True,
+    "reminder_visible": True,
+    "current_version": "0.11.0",
+    "latest_version": "0.11.1",
+    "asset_name": "Astra-macOS-arm64.dmg",
+    "sha256": "a" * 64,
+    "asset_size": 25123893,
+    "release_notes": "修复与改进",
+    "published_at": "2026-12-22T00:00:00Z",
+    "progress": 0,
+    "error": "",
+    "restart_required": False,
+}
+
+
+class UpdateUiStaticTests(unittest.TestCase):
+    def test_settings_has_about_tab_and_update_controls(self):
+        tree = _parse_html_tree(INDEX_HTML.read_text(encoding="utf-8"))
+        tabs = _find_by_id(tree, "toolsModalTabs")
+        self.assertIsNotNone(tabs)
+        about_button = _find_by_id(tree, "toolsTabBtnAbout")
+        self.assertIsNotNone(about_button)
+        self.assertEqual(about_button["attrs"].get("data-tools-tab"), "about")
+        self.assertIn("关于与更新", json.dumps(about_button, ensure_ascii=False))
+
+        panel = _find_by_id(tree, "toolsTabAbout")
+        self.assertIsNotNone(panel)
+        self.assertEqual(panel["attrs"].get("data-tools-panel"), "about")
+        self.assertIsNotNone(_find_by_id(panel, "updateCurrentVersion"))
+        self.assertIsNotNone(_find_by_id(panel, "updateStatusText"))
+        self.assertIsNotNone(_find_by_id(panel, "updateLatestVersion"))
+        self.assertIsNotNone(_find_by_id(panel, "updateReleaseNotes"))
+        self.assertIsNotNone(_find_by_id(panel, "updateCheckBtn"))
+        self.assertIsNotNone(_find_by_id(panel, "updateInstallBtn"))
+        self.assertIsNotNone(_find_by_id(tree, "updateBadge"))
+
+    def test_update_reminder_dialog_has_later_and_update_actions(self):
+        tree = _parse_html_tree(INDEX_HTML.read_text(encoding="utf-8"))
+        dialog = _find_by_id(tree, "updateNotifyDialog")
+        self.assertIsNotNone(dialog)
+        self.assertEqual(dialog["attrs"].get("role"), "dialog")
+        self.assertIn("有新版本", json.dumps(dialog, ensure_ascii=False))
+        later = _find_by_id(dialog, "updateNotifyLaterBtn")
+        install = _find_by_id(dialog, "updateNotifyInstallBtn")
+        self.assertIsNotNone(later)
+        self.assertIsNotNone(install)
+        self.assertEqual(later["tag"], "button")
+        self.assertEqual(install["tag"], "button")
+        self.assertTrue(any("update-notify" in name for name in _node_classes(dialog)))
+
+
+class UpdateUiStateMachineTests(unittest.TestCase):
+    def test_web_runtime_shows_update_unavailable_without_calling_desktop_api(self):
+        run_app_js_scenario(
+            """
+            h.clickElement(h.doc.getElementById("openToolsBtn"));
+            h.clickElement(h.doc.getElementById("toolsTabBtnAbout"));
+            h.assert.strictEqual(h.doc.getElementById("toolsTabAbout").hidden, false);
+            h.assert.ok(h.doc.getElementById("updateStatusText").textContent.includes("不可用"));
+            h.assert.strictEqual(h.doc.getElementById("updateInstallBtn").disabled, true);
+            h.assert.strictEqual(h.doc.getElementById("updateNotifyDialog").hidden, true);
+            """,
+            initial_state={"update_capable": False, "version": "0.11.0"},
+        )
+
+    def test_startup_reminder_shows_once_and_dismiss_keeps_settings_badge(self):
+        run_app_js_scenario(
+            """
+            const dialog = h.doc.getElementById("updateNotifyDialog");
+            h.assert.strictEqual(dialog.hidden, false, "首次启动发现新版本应弹出提醒");
+            h.assert.ok(dialog.textContent.includes("0.11.1"));
+            h.assert.ok(!h.doc.getElementById("updateBadge").hidden, "关闭提醒后设置入口仍应有更新标记");
+            h.clickElement(h.doc.getElementById("updateNotifyLaterBtn"));
+            h.assert.strictEqual(dialog.hidden, true);
+            h.assert.ok(!h.doc.getElementById("updateBadge").hidden);
+            h.clickElement(h.doc.getElementById("openToolsBtn"));
+            h.clickElement(h.doc.getElementById("toolsTabBtnAbout"));
+            h.assert.ok(h.doc.getElementById("updateLatestVersion").textContent.includes("0.11.1"));
+            h.assert.strictEqual(h.doc.getElementById("updateInstallBtn").disabled, false);
+            h.assert.ok(h.doc.getElementById("updateReleaseNotes").textContent.includes("修复与改进"));
+            """,
+            initial_state={"version": "0.11.0", "update_capable": True},
+            desktop_notifications=True,
+            desktop_update_state={**AVAILABLE_UPDATE, "reminder_visible": False},
+        )
+
+    def test_desktop_startup_state_without_reminder_still_shows_badge_and_update(self):
+        run_app_js_scenario(
+            """
+            h.assert.strictEqual(h.doc.getElementById("updateNotifyDialog").hidden, true);
+            h.assert.ok(!h.doc.getElementById("updateBadge").hidden);
+            h.clickElement(h.doc.getElementById("openToolsBtn"));
+            h.clickElement(h.doc.getElementById("toolsTabBtnAbout"));
+            h.assert.strictEqual(h.doc.getElementById("updateInstallBtn").disabled, false);
+            """,
+            initial_state={"version": "0.11.0", "update_capable": True},
+            desktop_notifications=True,
+            desktop_update_state={**AVAILABLE_UPDATE, "reminder_visible": False},
+        )
+
+    def test_click_update_invokes_desktop_installer_and_shows_progress_state(self):
+        run_app_js_scenario(
+            """
+            h.clickElement(h.doc.getElementById("openToolsBtn"));
+            h.clickElement(h.doc.getElementById("toolsTabBtnAbout"));
+            h.clickElement(h.doc.getElementById("updateInstallBtn"));
+            await h.flushMicrotasks();
+            const installCalls = h.desktopUpdateCalls.filter((call) => call[0] === "install_update");
+            h.assert.strictEqual(installCalls.length, 1, "点击更新应调用桌面安装能力");
+            h.assert.ok(h.doc.getElementById("updateStatusText").textContent.includes("重启"));
+            h.assert.ok(!h.doc.getElementById("updateBadge").hidden);
+            """,
+            initial_state={"version": "0.11.0", "update_capable": True},
+            desktop_notifications=True,
+            desktop_update_state={**AVAILABLE_UPDATE, "reminder_visible": False},
+            desktop_install_result={
+                **AVAILABLE_UPDATE,
+                "status": "restart_required",
+                "restart_required": True,
+                "reminder_visible": False,
+            },
+        )
+
+    def test_running_task_disables_install_and_check_failure_is_visible(self):
+        run_app_js_scenario(
+            """
+            h.clickElement(h.doc.getElementById("openToolsBtn"));
+            h.clickElement(h.doc.getElementById("toolsTabBtnAbout"));
+            h.assert.strictEqual(h.doc.getElementById("updateInstallBtn").disabled, true);
+            h.assert.ok(h.doc.getElementById("updateStatusText").textContent.includes("运行"));
+            """,
+            initial_state={
+                "version": "0.11.0",
+                "update_capable": True,
+                "running": True,
+            },
+            desktop_notifications=True,
+            desktop_update_state={
+                **AVAILABLE_UPDATE,
+                "status": "task_running",
+                "reminder_visible": False,
+                "error": "请先等待任务结束",
+            },
+        )
+
+    def test_update_error_keeps_retry_available(self):
+        run_app_js_scenario(
+            """
+            h.clickElement(h.doc.getElementById("openToolsBtn"));
+            h.clickElement(h.doc.getElementById("toolsTabBtnAbout"));
+            h.assert.ok(h.doc.getElementById("updateStatusText").textContent.includes("失败"));
+            h.assert.strictEqual(h.doc.getElementById("updateInstallBtn").disabled, false);
+            """,
+            initial_state={"version": "0.11.0", "update_capable": True},
+            desktop_notifications=True,
+            desktop_update_state={
+                **AVAILABLE_UPDATE,
+                "status": "error",
+                "reminder_visible": False,
+                "error": "下载失败",
+            },
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
