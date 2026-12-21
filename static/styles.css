@@ -631,6 +631,8 @@ button { cursor: pointer; }
   contain-intrinsic-size: auto 96px;
 }
 
+.messages.history-initializing > * { content-visibility: visible; }
+
 .history-top-sentinel {
   height: 0;
   min-height: 0;

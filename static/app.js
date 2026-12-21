@@ -321,6 +321,7 @@
   let historyStart = 0;
   let historyLoading = false;
   let historyRenderTarget = null;
+  let historyInitialLayoutToken = 0;
 
   const EFFORT_LABELS = {
     none: "None",
@@ -667,10 +668,12 @@
   }
 
   function resetHistoryWindow() {
+    historyInitialLayoutToken += 1;
     historyTranscript = [];
     historyStart = 0;
     historyLoading = false;
     historyRenderTarget = null;
+    if (messagesEl) messagesEl.classList.remove("history-initializing");
     const sentinel = $("historyTopSentinel");
     if (sentinel) sentinel.remove();
   }
@@ -705,9 +708,16 @@
   }
 
   function renderInitialHistoryWindow() {
+    const layoutToken = ++historyInitialLayoutToken;
     const sentinel = ensureHistorySentinel();
     const fragment = buildTranscriptFragment(historyTranscript.slice(historyStart));
+    messagesEl.classList.add("history-initializing");
     messagesEl.insertBefore(fragment, sentinel.nextSibling);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (layoutToken !== historyInitialLayoutToken) return;
+      scrollBottom(autoFollowBottom);
+      messagesEl.classList.remove("history-initializing");
+    }));
   }
 
   function maybePrependHistory(currentTop = messagesEl.scrollTop, previousTop = lastKnownScrollTop) {
