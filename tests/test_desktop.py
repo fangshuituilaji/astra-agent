@@ -120,6 +120,26 @@ class FakeWebview:
 
 
 class DesktopUtilsTests(unittest.TestCase):
+    def test_update_window_close_is_delayed_until_after_js_api_response(self):
+        calls: list[str] = []
+
+        class FakeTimer:
+            def __init__(self, delay, callback):
+                self.delay = delay
+                self.callback = callback
+
+            def start(self):
+                calls.append("scheduled")
+
+        window = SimpleNamespace(destroy=lambda: calls.append("destroyed"))
+        with mock.patch.object(desktop_module.threading, "Timer", FakeTimer):
+            timer = desktop_module.schedule_window_close(window)
+
+        self.assertEqual(calls, ["scheduled"])
+        self.assertGreater(timer.delay, 0)
+        timer.callback()
+        self.assertEqual(calls, ["scheduled", "destroyed"])
+
     def test_desktop_window_brand_is_astra(self):
         self.assertEqual(desktop_module.WINDOW_TITLE, "Astra")
 

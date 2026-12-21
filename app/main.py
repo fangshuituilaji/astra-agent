@@ -376,7 +376,10 @@ def create_app(
                 "user_home": str(user_home_dir()),
                 "update_capable": bool(desktop_bridge is not None),
                 "update_state": (
-                    desktop_bridge.get_update_state()
+                    {
+                        **desktop_bridge.get_update_state(),
+                        "running_count": payload.get("running_count", 0),
+                    }
                     if desktop_bridge is not None
                     else {"status": "unsupported", "available": False, "update_capable": False}
                 ),

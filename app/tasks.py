@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable
 from uuid import uuid4
@@ -611,6 +612,7 @@ class TaskManager:
         self._tasks_by_id: dict[str, TaskRecord] = {}
         self._session_tasks: dict[str, TaskRecord] = {}
         self._compacting_sessions: set[str] = set()
+        self._persistence_lock = threading.Lock()
         self.session = self._new_draft_session()
         self.workspace: str | None = None
         if self.store is not None:
@@ -632,13 +634,17 @@ class TaskManager:
         target = session or self.session
         if not target.has_content:
             return
-        # 落盘到 JSON 字符串时不修改对象，跳过千万级字段 deepcopy；纯内存快照仍保留深拷贝隔离。
-        record = target.to_dict(deepcopy_fields=(self.store is None))
-        self._summaries[target.id] = target.summary()
-        if self.store is not None:
-            self.store.save_record(record)
-        else:
-            self._memory_records[target.id] = record
+        with self._persistence_lock:
+            # 落盘到 JSON 字符串时不修改对象，跳过千万级字段 deepcopy；纯内存快照仍保留深拷贝隔离。
+            record = target.to_dict(deepcopy_fields=(self.store is None))
+            self._summaries[target.id] = target.summary()
+            if self.store is not None:
+                self.store.save_record(record)
+            else:
+                self._memory_records[target.id] = record
+
+    def has_pending_persistence(self) -> bool:
+        return self._persistence_lock.locked()
 
     def _load_stored_record(self, session_id: str) -> dict[str, Any] | None:
         if self.store is not None:

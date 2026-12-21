@@ -108,6 +108,8 @@
   const updateCurrentVersion = $("updateCurrentVersion");
   const updateStatusText = $("updateStatusText");
   const updateLatestVersion = $("updateLatestVersion");
+  const updatePublishedAt = $("updatePublishedAt");
+  const updateAssetInfo = $("updateAssetInfo");
   const updateReleaseNotes = $("updateReleaseNotes");
   const updateCheckBtn = $("updateCheckBtn");
   const updateInstallBtn = $("updateInstallBtn");
@@ -1019,6 +1021,7 @@
 
   function setRunning(value) {
     running = value;
+    renderUpdateState();
     // 允许运行期间继续输入并中途发送新消息（中断当前请求并保留上下文缓存继续执行）。
     inputEl.disabled = false;
     inputEl.placeholder = value ? RUNNING_INPUT_PLACEHOLDER : DEFAULT_INPUT_PLACEHOLDER;
@@ -1510,6 +1513,7 @@
 
   function renderRunningSessions(items) {
     runningSessions = Array.isArray(items) ? items : [];
+    renderUpdateState();
     updateTasksBadge();
     if (runningSessionsCountBadge) {
       runningSessionsCountBadge.className = `gateway-badge${runningSessions.length ? " connected" : " direct"}`;
@@ -4662,12 +4666,15 @@
     if (updateCurrentVersion) updateCurrentVersion.textContent = current ? `Astra v${String(current).replace(/^v/, "")}` : "—";
     if (updateBadge) updateBadge.hidden = !(capable && state.available);
     if (updateLatestVersion) updateLatestVersion.textContent = latest || "—";
+    if (updatePublishedAt) updatePublishedAt.textContent = state.published_at ? `发布时间：${state.published_at}` : "";
+    if (updateAssetInfo) updateAssetInfo.textContent = state.asset_name ? `${state.asset_name} · ${formatUpdateBytes(state.asset_size)}` : "";
     if (updateReleaseNotes) updateReleaseNotes.textContent = state.release_notes || "";
     const details = $("updateDetails");
     if (details) details.hidden = !(capable && latest);
     const busy = updateBusy || ["checking", "downloading", "installing"].includes(status);
     if (updateCheckBtn) updateCheckBtn.disabled = !capable || busy;
-    if (updateInstallBtn) updateInstallBtn.disabled = !capable || !state.available || busy || running || Boolean(state.restart_required);
+    const anyRunning = running || runningSessions.length > 0 || (Number(updateState?.running_count) || 0) > 0;
+    if (updateInstallBtn) updateInstallBtn.disabled = !capable || !state.available || busy || anyRunning || Boolean(state.restart_required);
     let message = "桌面版更新不可用";
     if (capable) {
       if (status === "checking") message = "正在检查更新…";
@@ -4675,7 +4682,7 @@
       else if (status === "installing") message = "正在安装更新，请勿关闭应用…";
       else if (status === "restart_required" || state.restart_required) message = "更新已完成，等待应用重启";
       else if (status === "current") message = "当前已是最新版本";
-      else if (running) message = "任务正在运行，请等待任务结束后更新";
+      else if (anyRunning) message = "任务正在运行，请等待任务结束后更新";
       else if (state.error) message = `更新失败：${state.error}，可重试`;
       else if (state.available) message = `有新版本：${latest}，可以更新`;
       else message = "点击检查更新查看最新版本";
@@ -4751,12 +4758,13 @@
   async function installUpdate() {
     const api = desktopApi();
     if (!api || updateBusy) return;
-    if (running) {
+    if (running || runningSessions.length > 0 || (Number(updateState?.running_count) || 0) > 0) {
       showToast("请先等待任务结束后再更新", { variant: "error" });
       return;
     }
     updateBusy = true;
     applyUpdateState({ status: "downloading", progress: Number(updateState?.progress) || 0, error: "", error_code: "", reminder_visible: false });
+    scheduleUpdatePolling();
     try {
       const state = await api.install_update();
       applyUpdateState(state);

@@ -316,6 +316,38 @@ def wait_for_process_exit(pid: int, timeout: float = 60.0) -> None:
     raise UpdateError("等待 Astra 退出超时", code="wait_timeout")
 
 
+def is_process_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return False
+        try:
+            exit_code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return exit_code.value == 259
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def _worker_state_path(state_file: Path) -> Path:
     return Path(state_file).with_name(state_file.name + ".worker.json")
 
@@ -327,6 +359,7 @@ def stage_update_worker(
     user_home: Path,
     *,
     wait_for_pid: int,
+    expected_version: str,
     spawner: Callable[[list[str]], Any] | None = None,
 ) -> Path:
     if not getattr(sys, "frozen", False):
@@ -353,6 +386,7 @@ def stage_update_worker(
     payload = {
         "state_file": str(state_file),
         "wait_for_pid": wait_for_pid,
+        "expected_version": str(expected_version).lstrip("vV"),
         "platform": sys.platform,
         "asset_path": str(destination),
         "install_dir": str(install_dir),
@@ -361,9 +395,19 @@ def stage_update_worker(
         "status": "waiting_exit",
         "error": "",
     }
+    now = time.strftime("%Y-%m-%dT%H:%M:%S")
+    payload.update({"started_at": now, "updated_at": now, "pid": 0})
     _atomic_json(worker_state, payload)
     launch = spawner or (lambda args: subprocess.Popen(args, close_fds=True))
-    launch(command)
+    try:
+        process = launch(command)
+    except Exception:
+        worker_state.unlink(missing_ok=True)
+        raise
+    if getattr(process, "pid", None):
+        payload["pid"] = int(process.pid)
+        payload["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        _atomic_json(worker_state, payload)
     return worker_state
 
 
@@ -377,23 +421,31 @@ def run_update_worker(
     payload = json.loads(state_file.read_text(encoding="utf-8"))
     runner = command_runner or _run_command
     result = dict(payload)
+    result.update({"pid": os.getpid(), "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S")})
     try:
         wait_for_process_exit(int(payload["wait_for_pid"]))
         result["status"] = "installing"
         _atomic_json(state_file, result)
         asset = Path(payload["asset_path"])
         if payload["platform"] == "darwin":
-            install_macos_update(asset, Path(payload["install_dir"]), user_home=Path(payload["user_home"]), command_runner=runner)
-            runner(["open", "-n", str(payload["install_dir"])], check=True, capture_output=True, text=True)
+            install_macos_update(asset, Path(payload["install_dir"]), user_home=Path(payload["user_home"]), expected_version=payload.get("expected_version"), command_runner=runner)
         elif payload["platform"] == "win32":
-            install_windows_update(asset, Path(payload["install_dir"]), Path(payload["user_home"]), command_runner=runner)
-            launch = launcher or (lambda command: subprocess.Popen(command, close_fds=True))
-            launch([str(Path(payload["install_dir"]) / "Astra.exe")])
+            install_windows_update(asset, Path(payload["install_dir"]), Path(payload["user_home"]), expected_version=payload.get("expected_version"), command_runner=runner)
         else:
             raise UpdateError("不支持的更新平台", code="unsupported_platform")
         result.update({"status": "completed", "completed_at": time.strftime("%Y-%m-%dT%H:%M:%S"), "error": ""})
     except Exception as exc:
         result.update({"status": "failed", "error": str(exc), "error_code": getattr(exc, "code", "install_failed")})
+        result["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        _atomic_json(state_file, result)
+        main_state_file = Path(payload["state_file"])
+        try:
+            main_state = json.loads(main_state_file.read_text(encoding="utf-8"))
+            if isinstance(main_state, dict):
+                main_state.update({"available": True, "status": "error", "error": result["error"], "error_code": result.get("error_code", "install_failed"), "restart_required": False})
+                _atomic_json(main_state_file, main_state)
+        except Exception:
+            pass
         try:
             if payload["platform"] == "darwin":
                 runner(["open", "-n", str(payload["install_dir"])], check=True, capture_output=True, text=True)
@@ -402,27 +454,36 @@ def run_update_worker(
                 launch([str(Path(payload["install_dir"]) / "Astra.exe")])
         except Exception:
             result["restart_error"] = "更新失败且旧版本重启失败"
-    _atomic_json(state_file, result)
+            _atomic_json(state_file, result)
+    else:
+        result["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        _atomic_json(state_file, result)
+        main_state_file = Path(payload["state_file"])
+        try:
+            main_state = json.loads(main_state_file.read_text(encoding="utf-8"))
+            if isinstance(main_state, dict):
+                main_state.update({"available": False, "status": "current", "current_version": str(main_state.get("latest_version") or "").lstrip("vV"), "restart_required": False, "error": ""})
+                _atomic_json(main_state_file, main_state)
+        except (OSError, ValueError):
+            pass
+        try:
+            if payload["platform"] == "darwin":
+                runner(["open", "-n", str(payload["install_dir"])], check=True, capture_output=True, text=True)
+            elif payload["platform"] == "win32":
+                launch = launcher or (lambda command: subprocess.Popen(command, close_fds=True))
+                launch([str(Path(payload["install_dir"]) / "Astra.exe")])
+        except Exception:
+            result["restart_error"] = "更新完成但新版本启动失败"
+            _atomic_json(state_file, result)
     worker_root = Path(payload.get("worker_root") or state_file.parent)
     try:
         if worker_root.parent.name == "updates":
             shutil.rmtree(worker_root, ignore_errors=True)
     except OSError:
         pass
-    main_state_file = Path(payload["state_file"])
-    try:
-        main_state = json.loads(main_state_file.read_text(encoding="utf-8"))
-        if isinstance(main_state, dict):
-            if result["status"] == "completed":
-                main_state.update({"available": False, "status": "current", "current_version": str(main_state.get("latest_version") or "").lstrip("vV"), "restart_required": False, "error": ""})
-            else:
-                main_state.update({"available": True, "status": "error", "error": result["error"], "error_code": result.get("error_code", "install_failed"), "restart_required": False})
-            _atomic_json(main_state_file, main_state)
-    except (OSError, ValueError):
-        pass
-        download_dir = main_state_file.parent / "update-download"
-        if result["status"] == "completed" and download_dir.is_dir():
-            shutil.rmtree(download_dir, ignore_errors=True)
+    download_dir = main_state_file.parent / "update-download"
+    if download_dir.is_dir():
+        shutil.rmtree(download_dir, ignore_errors=True)
     return result
 
 
@@ -463,6 +524,7 @@ def install_macos_update(
     user_home: Path | None = None,
     command_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None,
     mount_root: Path | None = None,
+    expected_version: str | None = None,
 ) -> None:
     app = _validate_app_path(app_path)
     home = Path(user_home or user_home_dir()).expanduser().resolve()
@@ -498,6 +560,14 @@ def install_macos_update(
             raise UpdateError("安装包 Astra.app 元数据无效", code="invalid_package") from exc
         if not isinstance(source_info, dict) or source_info.get("CFBundleIdentifier") != "com.astra.desktop":
             raise UpdateError("安装包不是官方 Astra.app", code="invalid_package")
+        if expected_version:
+            try:
+                installed_version = parse_version(str(source_info.get("CFBundleShortVersionString") or ""))
+                target_version = parse_version(str(expected_version))
+            except ValueError as exc:
+                raise UpdateError("安装包版本信息无效", code="invalid_package") from exc
+            if installed_version != target_version:
+                raise UpdateError("安装包版本与目标版本不一致", code="version_mismatch")
         staged = backup_root / "Astra.app.new"
         runner(["ditto", str(source), str(staged)], check=True, capture_output=True, text=True)
         if not staged.is_dir():
@@ -547,21 +617,33 @@ def install_windows_update(
     *,
     command_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None,
     wait_for_pid: int | None = None,
+    expected_version: str | None = None,
 ) -> None:
     target, home = _validate_windows_install(install_dir, user_home)
     runner = command_runner or _run_command
     backup_root = Path(tempfile.mkdtemp(prefix="astra-win-update-"))
     backup = backup_root / "Astra-backup"
+    backup_created = False
     try:
         shutil.copytree(target, backup, symlinks=True)
+        backup_created = True
         command = [str(setup_path), "--silent", "--dir", str(target), "--user-home", str(home), "--no-launch"]
         if wait_for_pid:
             command.extend(["--wait-for-pid", str(wait_for_pid)])
         runner(command, check=True, capture_output=True, text=True)
+        if expected_version:
+            try:
+                meta = json.loads((target / "install_meta.json").read_text(encoding="utf-8"))
+                installed_version = parse_version(str(meta.get("version") or ""))
+                target_version = parse_version(str(expected_version))
+            except (OSError, ValueError) as exc:
+                raise UpdateError("安装后版本信息无效", code="invalid_package") from exc
+            if installed_version != target_version:
+                raise UpdateError("安装后版本与目标版本不一致", code="version_mismatch")
     except Exception as exc:
-        if target.exists():
-            shutil.rmtree(target)
-        if backup.exists():
+        if backup_created:
+            if target.exists():
+                shutil.rmtree(target)
             shutil.copytree(backup, target, symlinks=True)
         if isinstance(exc, UpdateError):
             raise
@@ -585,6 +667,7 @@ class UpdateService:
         transport: Callable[..., bytes] | None = None,
         frozen: bool | None = None,
         worker_stager: Callable[..., Path] | None = None,
+        task_running_provider: Callable[[], bool] | None = None,
     ) -> None:
         self.state_file = Path(state_file)
         self.current_version = current_version
@@ -596,6 +679,7 @@ class UpdateService:
         self.frozen = bool(getattr(sys, "frozen", False)) if frozen is None else bool(frozen)
         self.restarter = restarter
         self.worker_stager = worker_stager or stage_update_worker
+        self.task_running_provider = task_running_provider or (lambda: False)
         self.installer = installer or self._default_installer
         self.lock = threading.Lock()
         self.operation_lock = threading.Lock()
@@ -603,6 +687,33 @@ class UpdateService:
         self._status = self._base_status()
         self._release: ReleaseInfo | None = None
         self._load_state()
+        self._consume_worker_state()
+
+    def _consume_worker_state(self) -> None:
+        worker_file = _worker_state_path(self.state_file)
+        try:
+            worker = json.loads(worker_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(worker, dict) or worker.get("status") not in ("completed", "failed"):
+            return
+        worker_file.unlink(missing_ok=True)
+        if worker.get("status") == "failed":
+            self._status.update({
+                "status": "error",
+                "available": compare_versions(str(worker.get("expected_version") or "0.0.0"), self.current_version) > 0,
+                "error": worker.get("error") or "更新失败",
+                "error_code": worker.get("error_code") or "install_failed",
+            })
+        else:
+            self._status.update({"status": "current", "available": False, "error": "", "error_code": "", "reminder_visible": False})
+        self._save_state()
+
+    def _worker_is_stale(self, worker: dict[str, Any]) -> bool:
+        if worker.get("status") not in ("waiting_exit", "installing"):
+            return False
+        pid = int(worker.get("pid") or 0)
+        return pid <= 0 or not is_process_alive(pid)
 
     def _base_status(self) -> dict[str, Any]:
         capable = bool(self.desktop_root)
@@ -652,6 +763,8 @@ class UpdateService:
                         })
                 except ValueError:
                     self._status.update({"status": "idle", "available": False, "reminder_visible": False})
+        if not self._status.get("available"):
+            self._status.update({"status": self._status.get("status") if self._status.get("status") != "error" else "idle", "available": False})
 
     def _save_state(self) -> None:
         _atomic_json(self.state_file, {
@@ -671,7 +784,13 @@ class UpdateService:
             worker_status = worker.get("status")
             status["worker_status"] = worker_status
             if worker_status in ("waiting_exit", "installing"):
-                status["status"] = "installing"
+                if self._worker_is_stale(worker):
+                    worker_file.unlink(missing_ok=True)
+                    status.update({"status": "error", "available": True, "error": "更新器已退出，请重试", "error_code": "worker_stopped"})
+                    self._set_status(**status)
+                    self._save_state()
+                else:
+                    status["status"] = "installing"
             elif worker_status == "failed":
                 status.update({"status": "error", "available": True, "error": worker.get("error") or "更新失败", "error_code": worker.get("error_code") or "install_failed"})
         return status
@@ -687,6 +806,7 @@ class UpdateService:
     ) -> dict[str, Any]:
         if not self.operation_lock.acquire(blocking=False):
             return {**self.get_status(), "error": "更新操作正在进行中", "error_code": "busy"}
+        self.get_status()
         with self.lock:
             capable = self._status["update_capable"]
             self._busy = True
@@ -699,9 +819,10 @@ class UpdateService:
             self._release = release
             newer = compare_versions(release.tag_name, self.current_version) > 0
             asset = select_asset(release, self.platform, self.arch) if newer else None
+            asset_missing = newer and asset is None
             self._set_status(
-                status="available" if newer else "current",
-                available=newer,
+                status="asset_missing" if asset_missing else ("available" if newer else "current"),
+                available=newer and not asset_missing,
                 latest_version=release.tag_name.lstrip("vV"),
                 asset_name=asset.name if asset else "",
                 asset_size=asset.size if asset else 0,
@@ -713,7 +834,7 @@ class UpdateService:
             )
             with self.lock:
                 reminded = self._status.get("reminded_version") == release.tag_name.lstrip("vV")
-                reminder = bool(startup and newer and not reminded)
+                reminder = bool(startup and newer and not asset_missing and not reminded)
                 self._status["reminder_visible"] = reminder
                 if reminder:
                     self._status["reminded_version"] = release.tag_name.lstrip("vV")
@@ -721,9 +842,13 @@ class UpdateService:
             return self.get_status()
         except UpdateError as exc:
             self._set_status(status="error", error=str(exc), error_code=exc.code, reminder_visible=False)
+            if self._release is None:
+                self._set_status(available=False)
             return self.get_status()
         except (OSError, ValueError) as exc:
             self._set_status(status="error", error=str(exc), error_code="check_failed", reminder_visible=False)
+            if self._release is None:
+                self._set_status(available=False)
             return self.get_status()
         finally:
             self._busy = False
@@ -736,7 +861,14 @@ class UpdateService:
         asset.release_tag = release.tag_name
         _validate_official_asset_url(asset, release.tag_name, MANIFEST_NAME)
         raw = self.transport(asset.browser_download_url, timeout=30.0)
-        return checksum_manifest(raw)
+        manifest = checksum_manifest(raw)
+        try:
+            manifest_version = parse_version(str(json.loads(raw).get("version") or "")) if isinstance(raw, (bytes, str)) else None
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise UpdateError("更新清单版本无效", code="invalid_manifest") from exc
+        if manifest_version != parse_version(release.tag_name):
+            raise UpdateError("更新清单与目标版本不一致", code="version_mismatch")
+        return manifest
 
     def _default_installer(self, asset: UpdateAsset, destination: Path) -> None:
         if self.platform == "darwin":
@@ -761,9 +893,10 @@ class UpdateService:
             install_dir,
             user_home_dir(),
             wait_for_pid=os.getpid(),
+            expected_version=self._release.tag_name.lstrip("vV"),
         )
 
-    def install_update(self, task_running: bool = False) -> dict[str, Any]:
+    def install_update(self, task_running: bool = False, task_running_provider: Callable[[], bool] | None = None) -> dict[str, Any]:
         if not self.operation_lock.acquire(blocking=False):
             raise UpdateError("更新操作正在进行中", code="busy")
         with self.lock:
@@ -771,10 +904,11 @@ class UpdateService:
         try:
             if not self._status["update_capable"]:
                 raise UpdateError("当前运行方式不支持更新", code="unsupported")
-            if task_running:
+            active_check = task_running_provider or self.task_running_provider
+            if task_running or active_check():
                 raise UpdateError("请先等待所有任务结束再更新", code="task_running")
             if not self._status.get("available") or self._release is None:
-                raise UpdateError("当前没有可安装的更新", code="no_update")
+                raise UpdateError("当前没有可安装的更新", code="asset_missing" if self._status.get("status") == "asset_missing" else "no_update")
             if self.platform == "win32" and self.desktop_root and (self.desktop_root / "Astra.exe").is_file():
                 try:
                     from tools.installer_app import _validate_install_target
@@ -804,6 +938,8 @@ class UpdateService:
                 expected_sha256=checksum["sha256"],
                 stream=self.transport is urlopen_bytes,
             )
+            if active_check():
+                raise UpdateError("下载期间有新任务开始，请等待任务结束后重试", code="task_running")
             self._set_status(status="installing", progress=100, sha256=checksum["sha256"])
             self._stage_installer(destination)
             self._set_status(status="restart_required", available=False, restart_required=True, error="", error_code="")

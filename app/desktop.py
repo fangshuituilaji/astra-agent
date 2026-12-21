@@ -208,6 +208,14 @@ class DesktopServer:
         self._thread.join(timeout=SERVER_STOP_TIMEOUT_SECONDS)
 
 
+def schedule_window_close(window: Any, delay: float = 0.3) -> threading.Timer:
+    """延迟关闭窗口，让 pywebview 的 JS API 调用先完成响应回传。"""
+    timer = threading.Timer(delay, window.destroy)
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
 class DesktopBridge:
     """暴露给前端的桌面能力：工作目录状态、原生目录选择与任务结束提醒。"""
 
@@ -230,6 +238,40 @@ class DesktopBridge:
         self._notifier = notifier
         self._update_service = update_service
         self._app_restarter = app_restarter
+        if self._update_service is not None:
+            self._update_service.task_running_provider = self._has_active_work
+
+    def _has_active_work(self) -> bool:
+        state = getattr(self._app, "state", None)
+        if state is None:
+            return False
+        manager = getattr(state, "manager", None) or getattr(state, "task_manager", None)
+        if manager is not None:
+            if bool(getattr(manager, "has_any_running", False)):
+                return True
+            if bool(getattr(manager, "has_pending_persistence", lambda: False)()):
+                return True
+            compacting = getattr(manager, "_compacting_sessions", None)
+            if compacting:
+                return True
+        jobs = getattr(state, "job_manager", None)
+        if jobs is not None:
+            running_jobs = getattr(jobs, "_running_count", 0)
+            if bool(running_jobs() if callable(running_jobs) else running_jobs):
+                return True
+            list_jobs = getattr(jobs, "list_jobs", None)
+            if callable(list_jobs) and any(item.get("status") == "running" for item in list_jobs() if isinstance(item, dict)):
+                return True
+        subagents = getattr(state, "subagent_manager", None)
+        if subagents is not None:
+            running_subagents = getattr(subagents, "_running_count", 0)
+            if bool(running_subagents() if callable(running_subagents) else running_subagents):
+                return True
+            session = getattr(manager, "session", None)
+            list_subagents = getattr(subagents, "list_for_session", None)
+            if callable(list_subagents) and any(item.get("status") in ("pending", "running") for item in list_subagents(session) if isinstance(item, dict)):
+                return True
+        return False
 
     def get_update_state(self) -> dict[str, Any]:
         if self._update_service is None:
@@ -245,9 +287,8 @@ class DesktopBridge:
         if self._update_service is None:
             return {"update_capable": False, "status": "unsupported", "available": False}
         manager = getattr(self._app.state, "manager", None) or getattr(self._app.state, "task_manager", None)
-        task_running = bool(getattr(manager, "has_any_running", False))
         try:
-            return self._update_service.install_update(task_running=task_running)
+            return self._update_service.install_update(task_running_provider=self._has_active_work)
         except Exception as exc:
             fallback = self._update_service.get_status() if hasattr(self._update_service, "get_status") else {}
             return {
@@ -587,6 +628,11 @@ def main(
     workspace = saved_workspace or str(data_root().resolve())
     holder: dict[str, Any] = {}
     app_root = resolve_desktop_root(Path(sys.executable), sys.platform, bool(getattr(sys, "frozen", False)))
+
+    def restart_application() -> None:
+        if "window" in holder:
+            schedule_window_close(holder["window"])
+
     bridge = DesktopBridge(
         app=None,
         workspace=workspace,
@@ -601,9 +647,9 @@ def main(
             resolved_paths.config_file.with_name("update-state.json"),
             __version__,
             desktop_root=app_root,
-            restarter=lambda: holder["window"].destroy(),
+            restarter=restart_application,
         ),
-        app_restarter=lambda: holder["window"].destroy(),
+        app_restarter=restart_application,
     )
     app = create_app(
         settings=resolved_settings,
