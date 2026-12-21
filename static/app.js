@@ -713,11 +713,15 @@
     const fragment = buildTranscriptFragment(historyTranscript.slice(historyStart));
     messagesEl.classList.add("history-initializing");
     messagesEl.insertBefore(fragment, sentinel.nextSibling);
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      if (layoutToken !== historyInitialLayoutToken) return;
+    syncHeroMode();
+    void messagesEl.scrollHeight;
+    if (layoutToken === historyInitialLayoutToken) {
       scrollBottom(autoFollowBottom);
+    }
+    requestAnimationFrame(() => {
+      if (layoutToken !== historyInitialLayoutToken) return;
       messagesEl.classList.remove("history-initializing");
-    }));
+    });
   }
 
   function maybePrependHistory(currentTop = messagesEl.scrollTop, previousTop = lastKnownScrollTop) {

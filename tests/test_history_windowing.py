@@ -54,10 +54,11 @@ class HistoryWindowingStateMachineTests(unittest.TestCase):
               h.messagesEl.scrollHeight,
               "必须在同一初始化任务内置底，不能等待之后的 scroll/resize 事件",
             );
-            h.assert.ok(h.messagesEl.classList.contains("history-initializing"), "首屏布局必须使用真实条目高度");
-            h.flushRaf();
             h.assert.ok(!h.messagesEl.classList.contains("history-initializing"), "完成首屏布局后应恢复屏外渲染优化");
             h.assert.strictEqual(h.distanceToBottom(), 0, "恢复屏外渲染优化后仍须保持最新底部");
+            const assignmentsBeforeScroll = h.messagesEl.__scrollTopAssignments.length;
+            h.flushRaf();
+            h.assert.strictEqual(h.messagesEl.__scrollTopAssignments.length, assignmentsBeforeScroll, "恢复优化不得再次触发滚动回调");
             h.scrollMessagesTo(0);
             h.assert.strictEqual(h.messagesEl.querySelectorAll(".message").length, 50, "初始化结束后用户上翻仍应正常补渲染");
             h.assert.ok(h.distanceToBottom() > 0, "用户上翻后不得被初始化回调拽回底部");
