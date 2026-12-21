@@ -71,6 +71,7 @@
       <button class="sidebar-foot-btn" id="openToolsBtn" type="button" aria-expanded="false" aria-controls="toolsModal">
         <svg><use href="#terminal"/></svg>
         <span>设置</span>
+        <span class="settings-update-badge" id="updateBadge" hidden>有更新</span>
         <span class="sidebar-foot-chev"><svg><use href="#chevronRight"/></svg></span>
       </button>
     </div>
@@ -341,6 +342,7 @@
       <button class="tools-tab-btn" id="toolsTabBtnSkills" type="button" role="tab" aria-selected="false" data-tools-tab="skills">Skills <span class="tools-tab-badge" id="skillsTabCount">0</span></button>
       <button class="tools-tab-btn" id="toolsTabBtnMcp" type="button" role="tab" aria-selected="false" data-tools-tab="mcp">MCP <span class="tools-tab-badge" id="mcpTabCount" hidden>0</span></button>
       <button class="tools-tab-btn" id="toolsTabBtnCompaction" type="button" role="tab" aria-selected="false" data-tools-tab="compaction">上下文压缩</button>
+      <button class="tools-tab-btn" id="toolsTabBtnAbout" type="button" role="tab" aria-selected="false" data-tools-tab="about">关于与更新</button>
     </div>
     <div class="tools-modal-body">
       <div class="tools-tab-panel" id="toolsTabBuiltin" data-tools-panel="builtin">
@@ -474,6 +476,23 @@
         <div class="mcp-server-list" id="mcpServerList"></div>
       </div>
 
+      <div class="tools-tab-panel" id="toolsTabAbout" data-tools-panel="about" hidden>
+        <div class="tools-modal-sec update-about-card">
+          <div>
+            <div class="tools-modal-label">当前版本</div>
+            <strong id="updateCurrentVersion">—</strong>
+          </div>
+          <button class="path-button" id="updateCheckBtn" type="button">检查更新</button>
+        </div>
+        <div class="update-status" id="updateStatusText" role="status">正在读取更新状态…</div>
+        <div class="update-details" id="updateDetails" hidden>
+          <div class="tools-modal-label">最新版本</div>
+          <strong id="updateLatestVersion">—</strong>
+          <div class="update-release-notes" id="updateReleaseNotes"></div>
+        </div>
+        <button class="mcp-action-btn primary update-install-btn" id="updateInstallBtn" type="button" disabled>下载并更新</button>
+      </div>
+
       <div class="tools-tab-panel" id="toolsTabCompaction" data-tools-panel="compaction" hidden>
         <form class="compaction-panel" id="compactionConfigForm" novalidate>
           <div class="compaction-hero">
@@ -526,6 +545,17 @@
           </div>
         </form>
       </div>
+    </div>
+  </div>
+</div>
+
+<div class="update-notify" id="updateNotifyDialog" role="dialog" aria-modal="true" aria-labelledby="updateNotifyTitle" hidden>
+  <div class="update-notify-card">
+    <strong id="updateNotifyTitle">Astra 有新版本可用</strong>
+    <p id="updateNotifyText"></p>
+    <div class="update-notify-actions">
+      <button class="mcp-action-btn" id="updateNotifyLaterBtn" type="button">稍后</button>
+      <button class="mcp-action-btn primary" id="updateNotifyInstallBtn" type="button">更新</button>
     </div>
   </div>
 </div>

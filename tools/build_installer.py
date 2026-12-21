@@ -13,6 +13,8 @@ import sys
 import shutil
 import tempfile
 import zipfile
+import hashlib
+import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,6 +29,34 @@ PAYLOAD_ZIP = PAYLOAD_DIR / "Astra-payload.zip"
 INSTALLER_EXE = ROOT / "dist" / "Astra-Setup.exe"
 APP_PATH = ROOT / "dist" / "Astra.app"
 DMG_PATH = ROOT / "dist" / "Astra-macOS-arm64.dmg"
+UPDATE_MANIFEST_PATH = ROOT / "dist" / "Astra-update.json"
+
+
+def write_update_manifest(
+    *,
+    version: str,
+    artifact: Path,
+    asset_name: str,
+    output_path: Path = UPDATE_MANIFEST_PATH,
+) -> Path:
+    if not artifact.is_file():
+        raise FileNotFoundError(f"未找到更新产物：{artifact}")
+    digest = hashlib.sha256()
+    with artifact.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    payload = {
+        "version": str(version).lstrip("vV"),
+        "assets": {
+            asset_name: {
+                "size": artifact.stat().st_size,
+                "sha256": digest.hexdigest(),
+            },
+        },
+    }
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return output_path
 
 
 def create_payload_zip(dist_dir: Path = build_desktop.DIST_DIR, output_zip: Path = PAYLOAD_ZIP) -> Path:
@@ -93,6 +123,9 @@ def _build_macos_dmg(rebuild_desktop: bool = True) -> Path:
         )
     if not DMG_PATH.is_file():
         raise SystemExit(f"未找到安装包产物：{DMG_PATH}")
+    from app import __version__
+
+    write_update_manifest(version=__version__, artifact=DMG_PATH, asset_name=DMG_PATH.name)
     return DMG_PATH
 
 
@@ -126,6 +159,9 @@ def build(rebuild_desktop: bool = True) -> Path:
     )
     if not INSTALLER_EXE.is_file():
         raise SystemExit(f"未找到安装包产物：{INSTALLER_EXE}")
+    from app import __version__
+
+    write_update_manifest(version=__version__, artifact=INSTALLER_EXE, asset_name=INSTALLER_EXE.name)
     return INSTALLER_EXE
 
 

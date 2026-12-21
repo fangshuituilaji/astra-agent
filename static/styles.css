@@ -390,6 +390,17 @@ button { cursor: pointer; }
 }
 .sidebar-foot-chev svg { width: 13px; height: 13px; }
 .sidebar-foot-btn:hover .sidebar-foot-chev { opacity: 0.9; transform: translateX(2px); }
+.settings-update-badge {
+  margin-left: auto;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--sky-active-ink);
+  font-size: 10.5px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.sidebar-foot-btn.has-update .sidebar-foot-chev { margin-left: 0; }
 
 .dot {
   width: 6px;
@@ -2880,6 +2891,18 @@ kbd {
   background: rgba(11, 87, 208, 0.14);
   color: var(--sky-active-ink);
 }
+.tools-modal-tabs { flex-wrap: wrap; }
+.update-about-card { flex-direction: row; align-items: center; justify-content: space-between; }
+.update-about-card strong { font-size: 16px; }
+.update-status { font-size: 12.5px; color: var(--ink-2); background: #f6f8fc; border-radius: 12px; padding: 10px 12px; }
+.update-status.error { color: var(--red); background: var(--red-soft); }
+.update-details { display: flex; flex-direction: column; gap: 5px; }
+.update-release-notes { white-space: pre-wrap; max-height: 180px; overflow-y: auto; font-size: 12px; line-height: 1.65; color: var(--ink-2); user-select: text; }
+.update-install-btn { align-self: flex-start; min-width: 120px; }
+.update-notify { position: fixed; inset: 0; z-index: 120; display: grid; place-items: center; padding: 24px; }
+.update-notify-card { width: min(420px, 92vw); background: #fff; border-radius: 20px; box-shadow: 0 24px 70px rgba(15, 23, 42, .24); padding: 22px; display: flex; flex-direction: column; gap: 12px; }
+.update-notify-card p { margin: 0; color: var(--ink-2); font-size: 12.5px; line-height: 1.7; }
+.update-notify-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .tools-modal-body {
   padding: 12px 18px 18px;
   overflow-y: auto;

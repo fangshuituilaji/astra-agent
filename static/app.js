@@ -104,6 +104,17 @@
   const skillsDirHint = $("skillsDirHint");
   const refreshSkillsBtn = $("refreshSkillsBtn");
   const toolsModalWorkspace = $("toolsModalWorkspace");
+  const updateBadge = $("updateBadge");
+  const updateCurrentVersion = $("updateCurrentVersion");
+  const updateStatusText = $("updateStatusText");
+  const updateLatestVersion = $("updateLatestVersion");
+  const updateReleaseNotes = $("updateReleaseNotes");
+  const updateCheckBtn = $("updateCheckBtn");
+  const updateInstallBtn = $("updateInstallBtn");
+  const updateNotifyDialog = $("updateNotifyDialog");
+  const updateNotifyText = $("updateNotifyText");
+  const updateNotifyLaterBtn = $("updateNotifyLaterBtn");
+  const updateNotifyInstallBtn = $("updateNotifyInstallBtn");
   const mcpConfigPathHint = $("mcpConfigPathHint");
   const mcpAddBtn = $("mcpAddBtn");
   const mcpImportBtn = $("mcpImportBtn");
@@ -322,6 +333,10 @@
   let historyLoading = false;
   let historyRenderTarget = null;
   let historyInitialLayoutToken = 0;
+  let updateState = null;
+  let updateBusy = false;
+  let updatePollTimer = null;
+  let startupUpdateCheck = false;
 
   const EFFORT_LABELS = {
     none: "None",
@@ -1792,7 +1807,7 @@
   }
 
   function setToolsTab(tabName) {
-    const nextTab = ["builtin", "skills", "mcp", "compaction"].includes(tabName) ? tabName : "builtin";
+    const nextTab = ["builtin", "skills", "mcp", "compaction", "about"].includes(tabName) ? tabName : "builtin";
     activeToolsTab = nextTab;
     if (toolsModalTabs) {
       toolsModalTabs.querySelectorAll(".tools-tab-btn[data-tools-tab]").forEach((btn) => {
@@ -1814,6 +1829,9 @@
     }
     if (toolsModalOpen && activeToolsTab === "compaction") {
       syncCompactionForm();
+    }
+    if (toolsModalOpen && activeToolsTab === "about") {
+      renderUpdateState();
     }
     syncMcpPolling();
   }
@@ -3970,6 +3988,7 @@
   }
 
   function applyConfig(state) {
+    updateState = state.update_state || null;
     applyModelState(state);
     if (state.context_usage) {
       applyContextUsage(state.context_usage);
@@ -4499,6 +4518,7 @@
   }
 
   function renderFromState(state) {
+    if (state.update_state) updateState = state.update_state;
     autoFollowBottom = true;
     lastKnownScrollTop = 0;
     resetHistoryWindow();
@@ -4619,9 +4639,141 @@
       if (state && state.needs_selection) {
         await chooseWorkspace();
       }
+      await startUpdateCheck();
     } catch (err) {
       console.warn("桌面模式初始化失败", err);
     }
+  }
+
+  function formatUpdateBytes(value) {
+    const size = Number(value) || 0;
+    if (!size) return "";
+    if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+    return `${(size / 1024 / 1024).toFixed(1)} MB`;
+  }
+
+  function renderUpdateState() {
+    if (!updateStatusText) return;
+    const state = updateState || {};
+    const capable = Boolean(state.update_capable);
+    const status = String(state.status || (capable ? "idle" : "unsupported"));
+    const latest = state.latest_version ? `v${String(state.latest_version).replace(/^v/, "")}` : "";
+    const current = state.current_version || (window.__astraVersion || "");
+    if (updateCurrentVersion) updateCurrentVersion.textContent = current ? `Astra v${String(current).replace(/^v/, "")}` : "—";
+    if (updateBadge) updateBadge.hidden = !(capable && state.available);
+    if (updateLatestVersion) updateLatestVersion.textContent = latest || "—";
+    if (updateReleaseNotes) updateReleaseNotes.textContent = state.release_notes || "";
+    const details = $("updateDetails");
+    if (details) details.hidden = !(capable && latest);
+    const busy = updateBusy || ["checking", "downloading", "installing"].includes(status);
+    if (updateCheckBtn) updateCheckBtn.disabled = !capable || busy;
+    if (updateInstallBtn) updateInstallBtn.disabled = !capable || !state.available || busy || running || Boolean(state.restart_required);
+    let message = "桌面版更新不可用";
+    if (capable) {
+      if (status === "checking") message = "正在检查更新…";
+      else if (status === "downloading") message = `正在下载更新 ${Number(state.progress) || 0}%`;
+      else if (status === "installing") message = "正在安装更新，请勿关闭应用…";
+      else if (status === "restart_required" || state.restart_required) message = "更新已完成，等待应用重启";
+      else if (status === "current") message = "当前已是最新版本";
+      else if (running) message = "任务正在运行，请等待任务结束后更新";
+      else if (state.error) message = `更新失败：${state.error}，可重试`;
+      else if (state.available) message = `有新版本：${latest}，可以更新`;
+      else message = "点击检查更新查看最新版本";
+    }
+    updateStatusText.textContent = message;
+    updateStatusText.classList.toggle("error", Boolean(state.error) && status !== "restart_required");
+    if (updateNotifyDialog) {
+      updateNotifyDialog.hidden = !(capable && state.reminder_visible && state.available);
+      if (updateNotifyText) {
+        const assetInfo = state.asset_name ? ` · ${formatUpdateBytes(state.asset_size)}` : "";
+        updateNotifyText.textContent = `当前 v${String(current).replace(/^v/, "")} · 最新 ${latest}${assetInfo}。可在「设置 → 关于与更新」中查看并更新。`;
+      }
+    }
+  }
+
+  function applyUpdateState(state) {
+    if (!state || typeof state !== "object") return;
+    updateState = { ...(updateState || {}), ...state };
+    renderUpdateState();
+  }
+
+  function scheduleUpdatePolling() {
+    if (updatePollTimer || !desktopApi()) return;
+    updatePollTimer = setInterval(async () => {
+      if (!desktopApi() || !["checking", "downloading", "installing"].includes(String(updateState?.status || ""))) {
+        clearInterval(updatePollTimer);
+        updatePollTimer = null;
+        return;
+      }
+      try {
+        applyUpdateState(await desktopApi().get_update_state());
+      } catch (_err) {
+        // 下一次轮询继续尝试。
+      }
+    }, 700);
+  }
+
+  async function runUpdateCheck(startup = false) {
+    const api = desktopApi();
+    if (!api || updateBusy) return;
+    updateBusy = true;
+    startupUpdateCheck = startup;
+    applyUpdateState({ status: "checking", error: "", error_code: "", reminder_visible: false });
+    try {
+      const state = await api.check_for_updates(startup);
+      applyUpdateState(state);
+    } catch (err) {
+      applyUpdateState({ status: "error", error: err.message || "检查更新失败", error_code: "check_failed", reminder_visible: false });
+    } finally {
+      updateBusy = false;
+      startupUpdateCheck = false;
+      renderUpdateState();
+      scheduleUpdatePolling();
+    }
+  }
+
+  async function startUpdateCheck() {
+    const api = desktopApi();
+    if (!api || startupUpdateCheck) return;
+    startupUpdateCheck = true;
+    try {
+      const state = await api.get_update_state();
+      applyUpdateState(state);
+      const checked = await api.check_for_updates(true);
+      applyUpdateState(checked);
+    } catch (err) {
+      applyUpdateState({ status: "error", error: err.message || "检查更新失败" });
+    } finally {
+      startupUpdateCheck = false;
+    }
+  }
+
+  async function installUpdate() {
+    const api = desktopApi();
+    if (!api || updateBusy) return;
+    if (running) {
+      showToast("请先等待任务结束后再更新", { variant: "error" });
+      return;
+    }
+    updateBusy = true;
+    applyUpdateState({ status: "downloading", progress: Number(updateState?.progress) || 0, error: "", error_code: "", reminder_visible: false });
+    try {
+      const state = await api.install_update();
+      applyUpdateState(state);
+      if (state?.restart_required) showToast("更新完成，应用即将重启");
+    } catch (err) {
+      applyUpdateState({ status: "error", error: err.message || "更新失败", error_code: err.code || "install_failed" });
+      showToast(err.message || "更新失败", { variant: "error" });
+    } finally {
+      updateBusy = false;
+      renderUpdateState();
+      scheduleUpdatePolling();
+    }
+  }
+
+  function dismissUpdateReminder() {
+    if (updateNotifyDialog) updateNotifyDialog.hidden = true;
+    applyUpdateState({ reminder_visible: false });
   }
 
   async function init() {
@@ -4643,13 +4795,18 @@
       applyConfig(state);
       applyWorkspace(state);
       renderFromState(state);
+      renderUpdateState();
       requestAnimationFrame(syncAgentBrandAlignment);
     } catch (err) {
       showIntro();
       applyWorkspace({});
       addNotice("failed", `无法获取本地服务状态：${err.message}`);
     }
-    setupDesktopShell();
+    if (desktopApi()) {
+      await setupDesktopShell();
+    } else {
+      renderUpdateState();
+    }
     if (window.matchMedia("(min-width: 761px)").matches) {
       clearDocumentSelection();
       inputEl.focus({ preventScroll: true });
@@ -5837,6 +5994,15 @@
         setToolsModalOpen(!toolsModalOpen);
       });
     }
+    if (updateCheckBtn) updateCheckBtn.addEventListener("click", () => runUpdateCheck(false));
+    if (updateInstallBtn) updateInstallBtn.addEventListener("click", installUpdate);
+    if (updateNotifyLaterBtn) updateNotifyLaterBtn.addEventListener("click", dismissUpdateReminder);
+    if (updateNotifyInstallBtn) updateNotifyInstallBtn.addEventListener("click", () => {
+      dismissUpdateReminder();
+      setToolsTab("about");
+      setToolsModalOpen(true);
+      installUpdate();
+    });
     if (toolsModalBackdrop) toolsModalBackdrop.addEventListener("click", () => setToolsModalOpen(false));
     if (toolsModalClose) toolsModalClose.addEventListener("click", () => setToolsModalOpen(false));
     if (toolsModalTabs) {

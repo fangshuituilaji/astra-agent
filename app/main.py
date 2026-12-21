@@ -148,6 +148,7 @@ def create_app(
     skill_manager: SkillManager | None = None,
     mcp_config_file: str | Path | None = None,
     mcp_manager: McpManager | None = None,
+    desktop_bridge: Any = None,
 ) -> FastAPI:
     resolved_settings = settings or load_settings()
     tool_registry = registry or build_default_registry()
@@ -373,6 +374,12 @@ def create_app(
                 "subagents": subagent_manager.list_for_session(session_obj),
                 "default_workspace": str(app.state.default_workspace),
                 "user_home": str(user_home_dir()),
+                "update_capable": bool(desktop_bridge is not None),
+                "update_state": (
+                    desktop_bridge.get_update_state()
+                    if desktop_bridge is not None
+                    else {"status": "unsupported", "available": False, "update_capable": False}
+                ),
             }
         )
         return payload

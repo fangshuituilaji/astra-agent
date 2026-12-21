@@ -219,6 +219,8 @@ class DesktopBridge:
         config_file: Path,
         dialog_factory: Callable[[str], Any] | None = None,
         notifier: Callable[[str, str, str], bool] | None = None,
+        update_service: Any = None,
+        app_restarter: Callable[[], None] | None = None,
     ) -> None:
         self._app = app
         self.workspace = workspace
@@ -226,6 +228,39 @@ class DesktopBridge:
         self._config_file = config_file
         self._dialog_factory = dialog_factory
         self._notifier = notifier
+        self._update_service = update_service
+        self._app_restarter = app_restarter
+
+    def get_update_state(self) -> dict[str, Any]:
+        if self._update_service is None:
+            return {"update_capable": False, "status": "unsupported", "available": False}
+        return self._update_service.get_status()
+
+    def check_for_updates(self, startup: bool = False) -> dict[str, Any]:
+        if self._update_service is None:
+            return {"update_capable": False, "status": "unsupported", "available": False}
+        return self._update_service.check_for_updates(startup=startup)
+
+    def install_update(self) -> dict[str, Any]:
+        if self._update_service is None:
+            return {"update_capable": False, "status": "unsupported", "available": False}
+        manager = getattr(self._app.state, "manager", None) or getattr(self._app.state, "task_manager", None)
+        task_running = bool(getattr(manager, "has_any_running", False))
+        try:
+            return self._update_service.install_update(task_running=task_running)
+        except Exception as exc:
+            fallback = self._update_service.get_status() if hasattr(self._update_service, "get_status") else {}
+            return {
+                **fallback,
+                "error": str(exc),
+                "error_code": getattr(exc, "code", "update_failed"),
+            }
+
+    def restart_application(self) -> dict[str, Any]:
+        if self._app_restarter is None:
+            return {"restarted": False, "error": "当前应用不支持自动重启"}
+        self._app_restarter()
+        return {"restarted": True}
 
     def get_workspace_state(self) -> dict[str, Any]:
         return {
@@ -528,6 +563,11 @@ def main(
     paths: DesktopPaths | None = None,
 ) -> None:
     """启动后台服务并打开原生桌面窗口，窗口关闭后退出。"""
+    if "--astra-update-worker" in sys.argv:
+        from app.updates import run_update_worker
+
+        run_update_worker(Path(sys.argv[sys.argv.index("--astra-update-worker") + 1]))
+        return
     resolved_paths = paths or desktop_paths()
     if paths is None:
         migrate_legacy_user_files(resolved_paths.data_dir)
@@ -540,8 +580,31 @@ def main(
     # 在导入 app.main 之前完成日志配置，避免无控制台环境下 stderr 不可用。
     from app.main import create_app  # noqa: PLC0415 - 延迟导入，确保日志先就绪
 
+    from app import __version__
+    from app.updates import UpdateService, resolve_desktop_root, run_update_worker
+
     saved_workspace = load_saved_workspace(resolved_paths.config_file)
     workspace = saved_workspace or str(data_root().resolve())
+    holder: dict[str, Any] = {}
+    app_root = resolve_desktop_root(Path(sys.executable), sys.platform, bool(getattr(sys, "frozen", False)))
+    bridge = DesktopBridge(
+        app=None,
+        workspace=workspace,
+        needs_selection=saved_workspace is None,
+        config_file=resolved_paths.config_file,
+        dialog_factory=lambda initial: holder["window"].create_file_dialog(
+            getattr(webview_module, "FOLDER_DIALOG", "FOLDER_DIALOG"),
+            directory=initial,
+            allow_multiple=False,
+        ),
+        update_service=UpdateService(
+            resolved_paths.config_file.with_name("update-state.json"),
+            __version__,
+            desktop_root=app_root,
+            restarter=lambda: holder["window"].destroy(),
+        ),
+        app_restarter=lambda: holder["window"].destroy(),
+    )
     app = create_app(
         settings=resolved_settings,
         default_workspace=workspace,
@@ -550,25 +613,13 @@ def main(
         attachments_dir=resolved_paths.data_dir / "attachments",
         jobs_dir=resolved_paths.data_dir / "jobs",
         mcp_config_file=resolved_paths.data_dir / "mcp.json",
+        desktop_bridge=bridge,
     )
+    bridge._app = app
 
     port = pick_port(resolved_settings.host, resolved_settings.port)
     server = DesktopServer(app, resolved_settings.host, port)
     server.start()
-
-    holder: dict[str, Any] = {}
-    dialog_type = getattr(webview_module, "FOLDER_DIALOG", "FOLDER_DIALOG")
-    bridge = DesktopBridge(
-        app=app,
-        workspace=workspace,
-        needs_selection=saved_workspace is None,
-        config_file=resolved_paths.config_file,
-        dialog_factory=lambda initial: holder["window"].create_file_dialog(
-            dialog_type,
-            directory=initial,
-            allow_multiple=False,
-        ),
-    )
 
     screen_width, screen_height = primary_screen_size(webview_module)
     width, height = compute_window_size(screen_width, screen_height)
