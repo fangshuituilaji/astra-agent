@@ -33,6 +33,7 @@
 | 会话持久化、标题与并发 | `app/sessions.py`、`app/tasks.py` | `tests.test_sessions`、`tests.test_concurrent_sessions` | 原子写入、坏文件跳过、**Windows/POSIX 路径语义分组**、手动标题锁、16 并发上限与模型/草稿/停止/删除隔离 |
 | 核心可靠性与前端流畅度 | `app/agent.py`、`app/tasks.py`、`app/sessions.py`、`app/background_jobs.py`、`app/mcp.py`、`app/subagents.py`、`static/app.js`、`static/markdown.js` | `tests.test_reliability_regressions` | Agent 停止/失败后的协议交替与部分回复保留、手动压缩占用互斥、后台监控异常清理进程树、MCP 写入总超时/单行上限/资源分页、子 Agent 初始化失败释放槽位、前端思考增量 rAF 合批、会话与日志竞态隔离及未闭合 Markdown 线性处理 |
 | **桌面壳与双平台安装包** | **`app/desktop.py`、`tools/build_desktop.py`、`tools/build_installer.py`、`tools/installer_app.py`、`Astra*.spec`** | **`tests.test_desktop`、`tests.test_installer`、`tests.test_macos_packaging`** | **Windows/macOS 后端与通知、静态 SHA256、零敏感内容、MyAgent→Astra 数据/安装迁移、最小所有权卸载与危险路径拒绝、Windows WebView2 运行时完整收集与载荷校验、macOS DMG Applications 拖拽入口** |
+| **桌面在线更新** | **`app/updates.py`、`app/desktop.py`、`app/main.py`、`static/`、`tools/build_installer.py`** | **`tests.test_updates`、`tests.test_update_ui`** | **官方稳定 Release 与版本比较、同版本 URL/大小/SHA256、首次提醒持久化、实时进度、活动任务阻断、独立 worker 退出后安装、Mac/Windows 失败回退、worker 失效恢复、双平台校验清单合并** |
 
 ## 3. 通用交付红线
 

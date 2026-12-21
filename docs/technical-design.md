@@ -145,6 +145,8 @@ astra/
 
 ## 7. 开发、测试与构建命令
 
+**v0.11.0 桌面在线更新**：`app/updates.py` 仅访问官方 GitHub Releases，选择稳定正式版本与本平台资产；下载使用临时文件与流式进度，并按同版本 `Astra-update.json` 校验大小和 SHA256。桌面更新由独立 worker 在旧进程退出后执行：Mac 验证并备份实际 `Astra.app`，Windows 备份现有安装目录后调用静默覆盖升级；失败恢复备份，成功启动新版本。worker 状态与已提醒版本持久化在用户目录，失效 worker 可恢复重试；活动任务、后台命令、子 Agent、压缩和会话保存均阻止更新。
+
 **v0.10.2 长会话首屏置底**：`static/app.js` 在初始最近 30 条窗口插入后添加 `history-initializing`，由 `static/styles.css` 临时将窗口内条目设为 `content-visibility: visible`；同步读取真实 `scrollHeight` 后置底并同步滚动基线，下一帧恢复 `content-visibility: auto` 后立即重新置底并同步基线，避免屏外条目按 `96px` 估值及恢复优化时高度缩回造成滚动漂移。布局令牌在会话重置与窗口重建时递增，旧窗口的恢复回调不会作用于新会话；用户主动上翻与渐进补渲染规则不变。
 
 ```bash
