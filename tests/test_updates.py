@@ -683,6 +683,27 @@ class UpdateServiceTests(unittest.TestCase):
         self.assertFalse(checked["reminder_visible"])
         self.assertEqual(checked["status"], "current")
 
+    def test_persisted_available_without_loaded_release_is_not_installable(self):
+        self.state_file.write_text(
+            json.dumps({
+                "available": True,
+                "latest_version": "0.11.1",
+                "asset_name": "Astra-macOS-arm64.dmg",
+                "asset_size": 3,
+                "sha256": "a" * 64,
+            }),
+            encoding="utf-8",
+        )
+        service = self.make_service()
+        initial = self.status_dict(service.get_status())
+        self.assertFalse(initial["available"])
+        self.assertIsNone(service._release)
+        with self.assertRaises(updates.UpdateError) as caught:
+            service.install_update()
+        self.assertEqual(caught.exception.code, "no_update")
+        self.assertEqual(self.install_calls, [])
+        self.assertEqual(self.restart_calls, [])
+
     def test_completed_worker_state_is_cleaned_and_does_not_resurrect_errors(self):
         worker_file = Path(updates._worker_state_path(self.state_file))
         worker_file.write_text(
@@ -957,6 +978,31 @@ class DesktopUpdateBridgeTests(unittest.TestCase):
 
 
 class DesktopRootAndWorkerTests(unittest.TestCase):
+    def test_windows_worker_schedules_delayed_self_cleanup_instead_of_removing_live_bundle(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            worker_root = root / "home" / ".astra" / "updates" / "123"
+            worker_root.mkdir(parents=True)
+            live_file = worker_root / "AstraUpdater.exe"
+            live_file.write_bytes(b"worker")
+            commands: list[list[str]] = []
+            processes: list[object] = []
+
+            def popen(command, **kwargs):
+                commands.append(command)
+                process = SimpleNamespace(pid=9876)
+                processes.append(process)
+                return process
+
+            with mock.patch.object(updates.subprocess, "Popen", side_effect=popen):
+                updates.schedule_worker_cleanup(worker_root)
+            self.assertEqual(len(commands), 1)
+            command = commands[0]
+            self.assertTrue(command[0].lower().endswith("cmd.exe") or command[0].lower() == "cmd")
+            self.assertIn(str(worker_root), " ".join(command))
+            self.assertIn("rd", " ".join(command).lower())
+            self.assertTrue(live_file.exists(), "运行中的worker目录不能被同步删除")
+
     def test_stale_nonterminal_worker_without_live_pid_recovers_to_retryable_error(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()

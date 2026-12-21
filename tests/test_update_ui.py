@@ -72,6 +72,94 @@ class UpdateUiStaticTests(unittest.TestCase):
 
 
 class UpdateUiStateMachineTests(unittest.TestCase):
+    def test_web_about_falls_back_to_state_version(self):
+        run_app_js_scenario(
+            """
+            h.clickElement(h.doc.getElementById("openToolsBtn"));
+            h.clickElement(h.doc.getElementById("toolsTabBtnAbout"));
+            h.assert.ok(h.doc.getElementById("updateCurrentVersion").textContent.includes("0.11.0"));
+            """,
+            initial_state={
+                "version": "0.11.0",
+                "update_capable": False,
+                "update_state": {"update_capable": False, "status": "unsupported"},
+            },
+        )
+
+    def test_asset_missing_shows_explicit_message_without_update_badge(self):
+        run_app_js_scenario(
+            """
+            h.clickElement(h.doc.getElementById("openToolsBtn"));
+            h.clickElement(h.doc.getElementById("toolsTabBtnAbout"));
+            h.assert.ok(h.doc.getElementById("updateStatusText").textContent.includes("缺少"));
+            h.assert.strictEqual(h.doc.getElementById("updateBadge").hidden, true);
+            h.assert.strictEqual(h.doc.getElementById("updateInstallBtn").disabled, true);
+            """,
+            initial_state={
+                "version": "0.11.0",
+                "update_capable": True,
+                "update_state": {
+                    **AVAILABLE_UPDATE,
+                    "status": "asset_missing",
+                    "available": False,
+                    "asset_name": "",
+                    "asset_size": 0,
+                    "reminder_visible": False,
+                },
+            },
+            desktop_notifications=True,
+            desktop_update_state={
+                **AVAILABLE_UPDATE,
+                "status": "asset_missing",
+                "available": False,
+                "asset_name": "",
+                "asset_size": 0,
+                "reminder_visible": False,
+            },
+        )
+
+    def test_stale_running_count_snapshot_does_not_lock_update(self):
+        run_app_js_scenario(
+            """
+            h.clickElement(h.doc.getElementById("openToolsBtn"));
+            h.clickElement(h.doc.getElementById("toolsTabBtnAbout"));
+            h.assert.strictEqual(h.doc.getElementById("updateInstallBtn").disabled, false, "旧running_count不得锁定无任务的更新按钮");
+            """,
+            initial_state={
+                "version": "0.11.0",
+                "update_capable": True,
+                "update_state": {**AVAILABLE_UPDATE, "running_count": 1, "reminder_visible": False},
+            },
+            desktop_notifications=True,
+            desktop_update_state={**AVAILABLE_UPDATE, "running_count": 1, "reminder_visible": False},
+        )
+
+    def test_background_job_and_subagent_activity_disable_update_immediately(self):
+        for source in ("jobs", "subagents"):
+            with self.subTest(source=source):
+                if source == "jobs":
+                    initial_jobs = [{"job_id": "job_live", "status": "running"}]
+                    initial_subagents = []
+                else:
+                    initial_jobs = []
+                    initial_subagents = [{"subagent_id": "sub_live", "status": "running"}]
+                run_app_js_scenario(
+                    """
+                    h.clickElement(h.doc.getElementById("openToolsBtn"));
+                    h.clickElement(h.doc.getElementById("toolsTabBtnAbout"));
+                    h.assert.strictEqual(h.doc.getElementById("updateInstallBtn").disabled, true, "后台任务运行时应立即禁用更新");
+                    """,
+                    initial_state={
+                        "version": "0.11.0",
+                        "update_capable": True,
+                        "jobs": initial_jobs,
+                        "subagents": initial_subagents,
+                    },
+                    desktop_notifications=True,
+                    desktop_update_state={**AVAILABLE_UPDATE, "reminder_visible": False},
+                    update_activity_source=source,
+                )
+
     def test_update_details_show_release_time_and_asset_size(self):
         run_app_js_scenario(
             """

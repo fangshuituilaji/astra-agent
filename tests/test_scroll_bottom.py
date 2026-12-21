@@ -1577,6 +1577,7 @@ const helpers = {
   evalApp(code) {
     return Function("h", `"use strict"; ${code}`)(helpers);
   },
+  updateActivitySource: payload.updateActivitySource,
 };
 
 (async () => {
@@ -1621,6 +1622,7 @@ def run_app_js_scenario(
     desktop_update_state: dict | None = None,
     desktop_check_result: dict | None = None,
     desktop_install_result: dict | None = None,
+    update_activity_source: str | None = None,
 ) -> None:
     """在 Node.js (vm) 轻量 DOM 沙箱中执行真实 static/app.js 并校验场景断言。"""
     dom_tree = _parse_html_tree(INDEX_HTML.read_text(encoding="utf-8"))
@@ -1634,6 +1636,7 @@ def run_app_js_scenario(
         "desktopUpdateState": desktop_update_state,
         "desktopCheckResult": desktop_check_result,
         "desktopInstallResult": desktop_install_result,
+        "updateActivitySource": update_activity_source,
         "scenarioCode": scenario_code,
     }
     with tempfile.TemporaryDirectory() as tmp_dir:
