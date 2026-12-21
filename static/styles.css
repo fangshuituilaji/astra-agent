@@ -176,7 +176,7 @@ button { cursor: pointer; }
 .ws-group-head {
   width: 100%;
   border: 0;
-  background: transparent;
+  background: #eef0fb;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -187,8 +187,12 @@ button { cursor: pointer; }
   font-weight: 600;
   text-align: left;
 }
-.ws-group-head:hover { background: var(--gray-pill); }
-.ws-group-head.current { color: var(--ink); }
+.ws-group-head:hover { background: #e4e8fa; }
+.ws-group-head.current {
+  background: #e5e9fb;
+  box-shadow: inset 0 0 0 1px #c7d2f7;
+  color: #303b75;
+}
 
 .ws-group-caret {
   width: 14px;
@@ -211,6 +215,7 @@ button { cursor: pointer; }
   display: grid;
   place-items: center;
 }
+.ws-group-head.current .ws-group-icon { color: #4f5fa8; }
 .ws-group-icon svg { width: 16px; height: 16px; }
 
 .ws-group-name {
