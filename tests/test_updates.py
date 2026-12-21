@@ -85,6 +85,15 @@ def manifest_payload(payload: bytes = b"dmg") -> dict:
     }
 
 
+def write_astra_app(app: Path, *, bundle_id: str = "com.astra.desktop", marker: str = "old") -> None:
+    import plistlib
+
+    contents = app / "Contents"
+    contents.mkdir(parents=True, exist_ok=True)
+    (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": bundle_id}))
+    (contents / f"{marker}.txt").write_text(marker, encoding="utf-8")
+
+
 class UpdateReleaseTests(unittest.TestCase):
     def test_semantic_version_compare_handles_prefix_build_and_validation(self):
         self.assertEqual(updates.parse_version("v0.11.1"), (0, 11, 1))
@@ -115,6 +124,47 @@ class UpdateReleaseTests(unittest.TestCase):
         self.assertIsNone(updates.select_asset(release, "linux", "x86_64"))
         release.assets = [windows]
         self.assertIsNone(updates.select_asset(release, "darwin", "arm64"))
+
+    def test_asset_url_must_belong_to_same_official_release_tag(self):
+        asset = updates.UpdateAsset(
+            name="Astra-macOS-arm64.dmg",
+            browser_download_url="https://github.com/fangshuituilaji/astra-agent/releases/download/v0.12.0/Astra-macOS-arm64.dmg",
+            size=3,
+        )
+        with self.assertRaises(updates.UpdateError) as caught:
+            updates.asset_release_url(asset, "v0.11.1")
+        self.assertEqual(caught.exception.code, "unsafe_url")
+
+    def test_official_asset_url_for_matching_tag_is_accepted(self):
+        asset = updates.select_asset(updates.ReleaseInfo.from_dict(release_payload()), "darwin", "arm64")
+        self.assertEqual(
+            updates.asset_release_url(asset, "v0.11.1"),
+            asset.browser_download_url,
+        )
+
+    def test_macos_package_requires_astra_bundle_identifier(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            app = root / "Applications" / "Astra.app"
+            write_astra_app(app)
+            dmg = root / "Astra-macOS-arm64.dmg"
+            dmg.write_bytes(b"dmg")
+            mount = root / "mounted"
+            write_astra_app(mount / "Astra.app", bundle_id="com.example.other", marker="new")
+
+            def runner(command, **kwargs):
+                if command[0].endswith("hdiutil") and "attach" in command:
+                    return SimpleNamespace(returncode=0, stdout=str(mount))
+                return SimpleNamespace(returncode=0, stdout="")
+
+            with self.assertRaises(updates.UpdateError) as caught:
+                updates.install_macos_update(
+                    dmg,
+                    app,
+                    command_runner=runner,
+                    mount_root=root / "mounts",
+                )
+            self.assertEqual(caught.exception.code, "invalid_package")
 
     def test_fetch_latest_release_uses_real_http_and_filters_response(self):
         payloads = [release_payload("v0.12.0", prerelease=True), release_payload()]
@@ -386,6 +436,62 @@ class UpdateServiceTests(unittest.TestCase):
         self.assertTrue(result["restart_required"])
         self.assertEqual(self.install_calls, ["Astra-macOS-arm64.dmg"])
         self.assertEqual(self.restart_calls, ["restart"])
+
+    def test_frozen_install_stages_independent_worker_only_after_verified_download(self):
+        staged: list[dict[str, object]] = []
+
+        def stager(destination, state_file, install_dir, user_home, *, wait_for_pid):
+            self.assertEqual(destination.read_bytes(), self.payload)
+            staged.append({
+                "destination": destination,
+                "state_file": state_file,
+                "install_dir": install_dir,
+                "user_home": user_home,
+                "wait_for_pid": wait_for_pid,
+            })
+            return state_file
+
+        app_root = self.root / "Astra.app"
+        service = self.make_service(
+            desktop_root=app_root,
+            frozen=True,
+            worker_stager=stager,
+            installer=lambda _asset, _destination: self.install_calls.append("sync-installer"),
+        )
+        service.check_for_updates(startup=True)
+        with mock.patch.object(updates.os, "getpid", return_value=4321), mock.patch.object(
+            updates.sys, "frozen", True, create=True
+        ):
+            result = self.status_dict(service.install_update())
+        self.assertEqual(result["status"], "restart_required")
+        self.assertEqual(self.install_calls, [], "冻结版不得在旧进程中同步安装")
+        self.assertEqual(self.restart_calls, ["restart"], "旧应用应退出，由独立 worker 接管")
+        self.assertEqual(len(staged), 1)
+        self.assertEqual(staged[0]["wait_for_pid"], 4321)
+        self.assertEqual(staged[0]["install_dir"], app_root)
+        self.assertEqual(staged[0]["destination"].name, "Astra-macOS-arm64.dmg")
+        self.assertTrue(staged[0]["destination"].is_file())
+
+    def test_invalid_download_never_stages_worker_or_exits_application(self):
+        staged: list[object] = []
+
+        def transport(url, timeout=30.0):
+            if url.endswith("Astra-update.json"):
+                return json.dumps(manifest_payload(self.payload)).encode("utf-8")
+            return b"bad"
+
+        service = self.make_service(
+            transport=transport,
+            frozen=True,
+            worker_stager=lambda *args, **kwargs: staged.append((args, kwargs)),
+        )
+        service.check_for_updates(startup=True)
+        with self.assertRaises(updates.UpdateError) as caught:
+            with mock.patch.object(updates.sys, "frozen", True, create=True):
+                service.install_update()
+        self.assertEqual(caught.exception.code, "checksum_mismatch")
+        self.assertEqual(staged, [])
+        self.assertEqual(self.restart_calls, [])
 
     def test_install_refuses_while_any_task_is_running(self):
         service = self.make_service()
@@ -727,11 +833,9 @@ class DesktopRootAndWorkerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             install = root / "Applications" / "Astra.app"
-            (install / "Contents").mkdir(parents=True)
-            (install / "Contents" / "old.txt").write_text("old", encoding="utf-8")
+            write_astra_app(install)
             mount = root / "mounted"
-            (mount / "Astra.app" / "Contents").mkdir(parents=True)
-            (mount / "Astra.app" / "Contents" / "new.txt").write_text("new", encoding="utf-8")
+            write_astra_app(mount / "Astra.app", marker="new")
             asset = root / "Astra-macOS-arm64.dmg"
             asset.write_bytes(b"dmg")
             state = root / "worker.json"
@@ -775,11 +879,9 @@ class DesktopRootAndWorkerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             install = root / "Applications" / "Astra.app"
-            (install / "Contents").mkdir(parents=True)
-            (install / "Contents" / "old.txt").write_text("old", encoding="utf-8")
+            write_astra_app(install)
             mount = root / "mounted"
-            (mount / "Astra.app" / "Contents").mkdir(parents=True)
-            (mount / "Astra.app" / "Contents" / "new.txt").write_text("new", encoding="utf-8")
+            write_astra_app(mount / "Astra.app", marker="new")
             asset = root / "Astra-macOS-arm64.dmg"
             asset.write_bytes(b"dmg")
             state = root / "worker.json"
@@ -824,14 +926,12 @@ class UpdateInstallerTests(unittest.TestCase):
 
     def test_macos_update_replaces_bundle_and_preserves_user_data(self):
         app = self.root / "Applications" / "Astra.app"
-        (app / "Contents").mkdir(parents=True)
-        (app / "Contents" / "old.txt").write_text("old", encoding="utf-8")
+        write_astra_app(app)
         user_home = self.root / "home" / ".astra"
         user_home.mkdir(parents=True)
         (user_home / "config.json").write_text('{"keep":true}', encoding="utf-8")
         mount = self.root / "mounted"
-        (mount / "Astra.app" / "Contents").mkdir(parents=True)
-        (mount / "Astra.app" / "Contents" / "new.txt").write_text("new", encoding="utf-8")
+        write_astra_app(mount / "Astra.app", marker="new")
         commands: list[list[str]] = []
 
         def runner(command, **kwargs):
@@ -859,11 +959,9 @@ class UpdateInstallerTests(unittest.TestCase):
 
     def test_macos_failure_restores_original_bundle_and_cleans_mount(self):
         app = self.root / "Applications" / "Astra.app"
-        (app / "Contents").mkdir(parents=True)
-        (app / "Contents" / "old.txt").write_text("old", encoding="utf-8")
+        write_astra_app(app)
         mount = self.root / "mounted"
-        (mount / "Astra.app" / "Contents").mkdir(parents=True)
-        (mount / "Astra.app" / "Contents" / "new.txt").write_text("new", encoding="utf-8")
+        write_astra_app(mount / "Astra.app", marker="new")
         mount_root = self.root / "mounts"
 
         def runner(command, **kwargs):
