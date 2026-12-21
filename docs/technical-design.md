@@ -145,6 +145,8 @@ astra/
 
 ## 7. 开发、测试与构建命令
 
+**v0.10.2 长会话首屏置底**：`static/app.js` 在初始最近 30 条窗口插入后添加 `history-initializing`，由 `static/styles.css` 临时将窗口内条目设为 `content-visibility: visible`；同步读取真实 `scrollHeight` 后置底并同步滚动基线，下一帧恢复 `content-visibility: auto` 后立即重新置底并同步基线，避免屏外条目按 `96px` 估值及恢复优化时高度缩回造成滚动漂移。布局令牌在会话重置与窗口重建时递增，旧窗口的恢复回调不会作用于新会话；用户主动上翻与渐进补渲染规则不变。
+
 ```bash
 # Windows：安装运行与构建依赖
 .venv/Scripts/pip install -r requirements.txt
