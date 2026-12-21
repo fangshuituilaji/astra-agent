@@ -477,7 +477,9 @@ def run_update_worker(
             _atomic_json(state_file, result)
     worker_root = Path(payload.get("worker_root") or state_file.parent)
     try:
-        if worker_root.parent.name == "updates":
+        if payload.get("platform") == "win32" and worker_root.parent.name == "updates":
+            schedule_worker_cleanup(worker_root)
+        elif worker_root.parent.name == "updates":
             shutil.rmtree(worker_root, ignore_errors=True)
     except OSError:
         pass
@@ -485,6 +487,18 @@ def run_update_worker(
     if download_dir.is_dir():
         shutil.rmtree(download_dir, ignore_errors=True)
     return result
+
+
+def schedule_worker_cleanup(worker_root: Path) -> None:
+    root = Path(worker_root)
+    if root.parent.name != "updates" or not root.is_dir():
+        return
+    command = f'ping 1.1.1.1 -n 2 >nul & rd /s /q "{root}"'
+    subprocess.Popen(
+        ["cmd.exe", "/c", command],
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        close_fds=True,
+    )
 
 
 def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
@@ -741,7 +755,7 @@ class UpdateService:
         except (OSError, ValueError):
             return
         if isinstance(payload, dict):
-            for key in ("available", "latest_version", "asset_name", "asset_size", "sha256", "release_notes", "published_at"):
+            for key in ("latest_version", "asset_name", "asset_size", "sha256", "release_notes", "published_at"):
                 if key in payload:
                     self._status[key] = payload[key]
             reminded_version = str(payload.get("reminded_version") or "").lstrip("vV")
@@ -763,8 +777,15 @@ class UpdateService:
                         })
                 except ValueError:
                     self._status.update({"status": "idle", "available": False, "reminder_visible": False})
-        if not self._status.get("available"):
-            self._status.update({"status": self._status.get("status") if self._status.get("status") != "error" else "idle", "available": False})
+        status = "idle"
+        latest_version = str(payload.get("latest_version") or "").lstrip("vV")
+        if latest_version:
+            try:
+                if compare_versions(latest_version, self.current_version) <= 0:
+                    status = "current"
+            except ValueError:
+                pass
+        self._status.update({"available": False, "status": status, "reminder_visible": False})
 
     def _save_state(self) -> None:
         _atomic_json(self.state_file, {

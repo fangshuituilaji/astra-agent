@@ -3993,6 +3993,9 @@
 
   function applyConfig(state) {
     updateState = state.update_state || null;
+    if (state.version && updateState && !updateState.current_version) {
+      updateState.current_version = state.version;
+    }
     applyModelState(state);
     if (state.context_usage) {
       applyContextUsage(state.context_usage);
@@ -4673,7 +4676,7 @@
     if (details) details.hidden = !(capable && latest);
     const busy = updateBusy || ["checking", "downloading", "installing"].includes(status);
     if (updateCheckBtn) updateCheckBtn.disabled = !capable || busy;
-    const anyRunning = running || runningSessions.length > 0 || (Number(updateState?.running_count) || 0) > 0;
+    const anyRunning = hasActiveUpdateWork();
     if (updateInstallBtn) updateInstallBtn.disabled = !capable || !state.available || busy || anyRunning || Boolean(state.restart_required);
     let message = "桌面版更新不可用";
     if (capable) {
@@ -4682,6 +4685,7 @@
       else if (status === "installing") message = "正在安装更新，请勿关闭应用…";
       else if (status === "restart_required" || state.restart_required) message = "更新已完成，等待应用重启";
       else if (status === "current") message = "当前已是最新版本";
+      else if (status === "asset_missing" || state.error_code === "asset_missing") message = "该版本缺少本平台安装包，请稍后重试";
       else if (anyRunning) message = "任务正在运行，请等待任务结束后更新";
       else if (state.error) message = `更新失败：${state.error}，可重试`;
       else if (state.available) message = `有新版本：${latest}，可以更新`;
@@ -4696,6 +4700,13 @@
         updateNotifyText.textContent = `当前 v${String(current).replace(/^v/, "")} · 最新 ${latest}${assetInfo}。可在「设置 → 关于与更新」中查看并更新。`;
       }
     }
+  }
+
+  function hasActiveUpdateWork() {
+    return running
+      || runningSessions.length > 0
+      || backgroundJobs.some((job) => job.status === "running")
+      || subagents.some((agent) => agent.status === "pending" || agent.status === "running");
   }
 
   function applyUpdateState(state) {
@@ -4758,7 +4769,7 @@
   async function installUpdate() {
     const api = desktopApi();
     if (!api || updateBusy) return;
-    if (running || runningSessions.length > 0 || (Number(updateState?.running_count) || 0) > 0) {
+    if (hasActiveUpdateWork()) {
       showToast("请先等待任务结束后再更新", { variant: "error" });
       return;
     }
@@ -5110,6 +5121,7 @@
     const nowMs = Date.now();
     const raw = Array.isArray(items) ? items : [];
     subagents = raw.filter((item) => !isSubagentExpired(item, nowMs));
+    renderUpdateState();
     updateTasksBadge();
     if (!subagentsListEl) {
       syncSubagentsPolling();
@@ -5451,6 +5463,7 @@
 
   function renderBackgroundJobs(jobs) {
     backgroundJobs = Array.isArray(jobs) ? jobs : [];
+    renderUpdateState();
     const runningCount = backgroundJobs.filter((j) => j.status === "running").length;
     updateTasksBadge();
     if (!jobsListEl) return;
