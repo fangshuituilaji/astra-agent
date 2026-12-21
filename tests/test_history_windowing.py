@@ -43,8 +43,170 @@ class HistoryWindowingStateMachineTests(unittest.TestCase):
             h.assert.ok(text.includes("history-0074"), "应渲染最新一条历史记录");
             h.assert.ok(!text.includes("history-0044"), "更早历史不得在首屏创建 DOM");
             h.assert.strictEqual(h.distanceToBottom(), 0, "首屏应定位最新底部");
+            h.assert.strictEqual(
+              h.messagesEl.scrollTop,
+              h.messagesEl.scrollHeight - h.messagesEl.clientHeight,
+              "首屏不得停留在最近 30 条窗口顶部",
+            );
+            h.assert.ok(h.messagesEl.__scrollTopAssignments.length > 0, "窗口插入后必须主动执行置底");
+            h.assert.strictEqual(
+              h.messagesEl.__scrollTopAssignments[h.messagesEl.__scrollTopAssignments.length - 1],
+              h.messagesEl.scrollHeight,
+              "必须在同一初始化任务内置底，不能等待之后的 scroll/resize 事件",
+            );
+            h.assertBtnHidden("长会话首屏置底后不应显示回到底部按钮");
             """,
             initial_state=history_state(),
+        )
+
+    def test_programmatic_scroll_and_resize_after_initial_load_keep_latest_bottom(self):
+        run_app_js_scenario(
+            """
+            const assignmentsBeforeEvents = h.messagesEl.__scrollTopAssignments.slice();
+            h.messagesEl.dispatchEvent(new h.DomEvent("scroll", { bubbles: false }));
+            h.assert.strictEqual(h.distanceToBottom(), 0, "首屏置底后的程序滚动事件不得移动视口");
+            h.messagesEl._clientHeight = 480;
+            h.triggerResize(h.messagesEl);
+            h.assert.strictEqual(h.distanceToBottom(), 0, "首屏布局高度变化后应继续保持最新底部");
+            h.assert.strictEqual(h.messagesEl.querySelectorAll(".message").length, 30, "程序滚动不得补渲染更早历史");
+            h.assertBtnHidden("首屏布局变化后仍应隐藏回到底部按钮");
+            h.assert.ok(
+              assignmentsBeforeEvents.length > 0,
+              "在浏览器可能派发 scroll/resize 之前，初始化任务内已经主动置底",
+            );
+            """,
+            initial_state=history_state(),
+        )
+
+    def test_switching_to_idle_long_session_starts_at_latest_bottom(self):
+        run_app_js_scenario(
+            """
+            const groups = [{
+              workspace: "/tmp/alpha",
+              label: "alpha",
+              sessions: [
+                { id: "sess_alpha", title: "alpha", workspace: "/tmp/alpha" },
+                { id: "sess_beta", title: "beta", workspace: "/tmp/alpha" },
+              ],
+            }];
+            const alpha = h.makeBaseState({
+              workspace_groups: groups,
+              session: {
+                id: "sess_alpha", title: "alpha", has_content: true,
+                workspace: "/tmp/alpha", transcript: h.makeLongTranscript(19),
+              },
+            });
+            const beta = h.makeBaseState({
+              workspace_groups: groups,
+              session: {
+                id: "sess_beta", title: "beta", has_content: true,
+                workspace: "/tmp/alpha", transcript: h.makeLongTranscript(19),
+              },
+            });
+            h.setRoute("POST /api/sessions/sess_alpha/select", alpha);
+            h.setRoute("POST /api/sessions/sess_beta/select", beta);
+            h.clickElement(h.doc.querySelector('.session-item[data-session-id="sess_alpha"]'));
+            await h.flushMicrotasks();
+            h.scrollMessagesTo(120);
+            h.assertBtnVisible("原会话已主动上翻");
+            h.clickElement(h.doc.querySelector('.session-item[data-session-id="sess_beta"]'));
+            await h.flushMicrotasks();
+            h.assert.strictEqual(h.messagesEl.querySelectorAll(".message").length, 30);
+            h.assert.ok(h.messagesEl.textContent.includes("第 19 轮"));
+            h.assert.ok(!h.messagesEl.textContent.includes("alpha-0018"), "切换后不得残留 alpha 的第 18 条消息");
+            h.assert.strictEqual(h.distanceToBottom(), 0, "切回空闲长会话必须直接显示最新底部");
+            h.assertBtnHidden("空闲长会话首屏不应残留原会话的回到底部按钮");
+            """,
+            initial_state={
+                **history_state(75, "initial", "sess_initial"),
+                "workspace_groups": [{
+                    "workspace": "/tmp/alpha",
+                    "label": "alpha",
+                    "sessions": [
+                        { "id": "sess_alpha", "title": "alpha", "workspace": "/tmp/alpha" },
+                        { "id": "sess_beta", "title": "beta", "workspace": "/tmp/alpha" },
+                    ],
+                }],
+            },
+        )
+
+    def test_switching_to_running_long_session_starts_at_latest_bottom_and_follows_sse(self):
+        run_app_js_scenario(
+            """
+            const groups = [{
+              workspace: "/tmp/alpha",
+              label: "alpha",
+              sessions: [
+                { id: "sess_alpha", title: "alpha", workspace: "/tmp/alpha" },
+                { id: "sess_beta", title: "beta", workspace: "/tmp/alpha", running: true },
+              ],
+            }];
+            const alpha = h.makeBaseState({
+              workspace_groups: groups,
+              session: {
+                id: "sess_alpha", title: "alpha", has_content: true,
+                workspace: "/tmp/alpha", transcript: h.makeLongTranscript(20),
+              },
+            });
+            const betaTranscript = h.makeLongTranscript(24);
+            betaTranscript.push({
+              kind: "user", task_id: "task_beta_live",
+              content: "beta 当前任务", timestamp: "2026-01-01T00:01:00Z",
+            });
+            const beta = h.makeBaseState({
+              workspace_groups: groups,
+              session: {
+                id: "sess_beta", title: "beta", has_content: true,
+                workspace: "/tmp/alpha", transcript: betaTranscript,
+              },
+              task: {
+                task_id: "task_beta_live", status: "running",
+                prompt: "beta 当前任务", created_at: "2026-01-01T00:01:00Z",
+              },
+              running_sessions: [{
+                session_id: "sess_beta", task_id: "task_beta_live",
+                title: "beta", status: "running", workspace: "/tmp/alpha",
+              }],
+            });
+            h.setRoute("POST /api/sessions/sess_alpha/select", alpha);
+            h.setRoute("POST /api/sessions/sess_beta/select", beta);
+            h.clickElement(h.doc.querySelector('.session-item[data-session-id="sess_alpha"]'));
+            await h.flushMicrotasks();
+            h.scrollMessagesTo(120);
+            h.clickElement(h.doc.querySelector('.session-item[data-session-id="sess_beta"]'));
+            await h.flushMicrotasks();
+            h.assert.strictEqual(
+              Array.from(h.messagesEl.querySelectorAll(".message"))
+                .filter((node) => !node.querySelector(".typing")).length,
+              31,
+              "运行中长会话应显示 30 条历史窗口与当前任务用户消息",
+            );
+            h.assert.strictEqual(h.distanceToBottom(), 0, "切入运行中长会话必须直接显示最新底部");
+            h.assertBtnHidden("运行中长会话首屏不应显示回到底部按钮");
+            h.emitSse({
+              task_id: "task_beta_live", type: "model.message.started",
+              data: { message_id: "msg_beta_live" }, timestamp: "2026-01-01T00:01:01Z",
+            });
+            h.emitSse({
+              task_id: "task_beta_live", type: "model.message.delta",
+              data: { message_id: "msg_beta_live", delta: "beta 实时输出".repeat(30) },
+              timestamp: "2026-01-01T00:01:02Z",
+            });
+            h.flushRaf();
+            h.assert.ok(h.messagesEl.textContent.includes("beta 实时输出"));
+            h.assert.strictEqual(h.distanceToBottom(), 0, "首屏置底后 SSE 增量应继续自动跟底");
+            """,
+            initial_state={
+                **history_state(75, "initial", "sess_initial"),
+                "workspace_groups": [{
+                    "workspace": "/tmp/alpha",
+                    "label": "alpha",
+                    "sessions": [
+                        { "id": "sess_alpha", "title": "alpha", "workspace": "/tmp/alpha" },
+                        { "id": "sess_beta", "title": "beta", "workspace": "/tmp/alpha", "running": True },
+                    ],
+                }],
+            },
         )
 
     def test_short_history_renders_completely(self):
@@ -216,15 +378,18 @@ class HistoryWindowingStateMachineTests(unittest.TestCase):
             await h.flushMicrotasks();
             h.assert.strictEqual(h.messagesEl.querySelectorAll(".message").length, 30);
             h.assert.ok(h.messagesEl.textContent.includes("第 38 轮"), h.messagesEl.textContent.slice(0, 500));
+            h.assert.strictEqual(h.distanceToBottom(), 0, "快速切到 alpha 长会话应位于最新底部");
             h.clickElement(h.doc.querySelector('.session-item[data-session-id="sess_beta"]'));
             await h.flushMicrotasks();
             h.assert.strictEqual(h.messagesEl.querySelectorAll(".message").length, 30);
             h.assert.ok(h.messagesEl.textContent.includes("第 23 轮"));
             h.assert.ok(!h.messagesEl.textContent.includes("第 38 轮"));
+            h.assert.strictEqual(h.distanceToBottom(), 0, "快速切到 beta 长会话应位于最新底部");
             h.clickElement(h.doc.querySelector('.session-item[data-session-id="sess_alpha"]'));
             await h.flushMicrotasks();
             h.assert.strictEqual(h.messagesEl.querySelectorAll(".message").length, 30);
             h.assert.ok(h.messagesEl.textContent.includes("第 38 轮"));
+            h.assert.strictEqual(h.distanceToBottom(), 0, "快速切回 alpha 长会话仍应位于最新底部");
             """,
             initial_state={
                 **history_state(75, "alpha", "sess_initial"),
