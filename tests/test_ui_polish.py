@@ -161,6 +161,31 @@ class UiPolishStaticTests(unittest.TestCase):
         self.assertIn("36px", rules[".task-return-btn"].values())
         self.assertIn("pointer-events", rules[".task-return-wrap"])
 
+    def test_minimal_sidebar_and_ring_only_layout(self):
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        tree = _parse_html_tree(html)
+        self.assertIsNone(_find_first_by_class(tree, "nav-label"), "侧栏不得再显示历史分类说明文字")
+        self.assertNotIn("按工作目录分类 · 历史会话", html)
+
+        entry = _find_by_id(tree, "openToolsBtn")
+        self.assertIsNotNone(entry)
+        self.assertIsNone(_find_first_by_class(entry, "sidebar-foot-chev"), "设置入口右侧不得再显示 > 箭头")
+        self.assertIsNotNone(_find_by_id(entry, "updateBadge"), "设置入口必须保留更新徽章槽位")
+
+        ring_trigger = _find_by_id(tree, "ctxRingTrigger")
+        self.assertIsNotNone(ring_trigger)
+        self.assertIsNone(_find_by_id(ring_trigger, "ctxRingPctLabel"), "输入栏圆环旁不得再渲染百分比文字节点")
+        self.assertIsNone(_find_first_by_class(ring_trigger, "ring-pct-label"))
+
+        rules = css_rules()
+        self.assertEqual(rules[".ring-svg-wrap"]["width"], "23px")
+        self.assertEqual(rules[".ring-svg-wrap"]["height"], "23px")
+        self.assertEqual(rules[".ring-svg"]["width"], "23px")
+        self.assertEqual(rules[".ring-svg"]["height"], "23px")
+        self.assertNotIn(".ring-trigger.show-pct", STYLES)
+        self.assertNotIn(".ring-pct-label", STYLES)
+        self.assertEqual(rules[".brand"]["font-size"], "18px")
+
 
 class UiPolishStateMachineTests(unittest.TestCase):
     def test_workspace_header_visual_state_preserves_current_running_and_collapsed_affordances(self):
@@ -282,6 +307,61 @@ class UiPolishStateMachineTests(unittest.TestCase):
                         {"kind": "user", "content": "保留草稿", "timestamp": "2026-01-01T00:00:00Z"},
                         {"kind": "assistant", "content": "保留会话", "timestamp": "2026-01-01T00:00:01Z"},
                     ],
+                },
+            },
+        )
+
+    def test_hero_intro_is_minimal_greeting_only(self):
+        run_app_js_scenario(
+            """
+            const intro = h.messagesEl.querySelector(".intro");
+            h.assert.ok(intro, "空会话必须展示 .intro");
+            h.assert.strictEqual(intro.querySelector("h1")?.textContent.trim(), "Hi,今天想完成什么？");
+            h.assert.strictEqual(intro.querySelector(".eyebrow"), null);
+            h.assert.strictEqual(intro.querySelector("p"), null);
+            h.assert.strictEqual(intro.querySelector(".suggestions"), null);
+            """,
+            initial_state={
+                "session": {
+                    "id": "sess_minimal_hero",
+                    "title": "新任务",
+                    "has_content": False,
+                    "workspace": "/tmp/astra-ui",
+                    "transcript": [],
+                },
+            },
+        )
+
+    def test_context_ring_never_expands_percentage_label(self):
+        run_app_js_scenario(
+            """
+            const trigger = h.doc.getElementById("ctxRingTrigger");
+            h.assert.ok(trigger);
+            h.assert.strictEqual(h.doc.getElementById("ctxRingPctLabel"), null);
+            h.assert.ok(!trigger.classList.contains("show-pct"), "高水位不得添加 show-pct 滑出文字");
+            h.assert.ok(trigger.classList.contains("level-warn"), "60%-84.9% 仍需保留琥珀预警样式");
+            h.assert.ok(h.doc.getElementById("ctxPctValue").textContent.includes("75"));
+            """,
+            initial_state={
+                "session": {
+                    "id": "sess_ring_only",
+                    "title": "纯圆环回归",
+                    "has_content": True,
+                    "workspace": "/tmp/astra-ui",
+                    "transcript": [
+                        {"kind": "user", "content": "测试高水位", "timestamp": "2026-01-01T00:00:00Z"},
+                    ],
+                },
+                "context_usage": {
+                    "used_tokens": 96000,
+                    "context_window": 128000,
+                    "breakdown": {
+                        "system": 12000,
+                        "history": 60000,
+                        "tools": 24000,
+                    },
+                    "cache_hit_rate": 0.5,
+                    "has_cache_metrics": True,
                 },
             },
         )

@@ -379,17 +379,6 @@ button { cursor: pointer; }
 .sidebar-foot-btn:hover,
 .sidebar-foot-btn.active { background: var(--gray-pill); color: var(--ink); }
 .sidebar-foot-btn svg { width: 15px; height: 15px; flex: none; color: #5f6368; }
-.sidebar-foot-chev {
-  margin-left: auto;
-  width: 14px;
-  height: 14px;
-  display: grid;
-  place-items: center;
-  opacity: 0.58;
-  transition: transform .22s var(--ease), opacity .15s ease;
-}
-.sidebar-foot-chev svg { width: 13px; height: 13px; }
-.sidebar-foot-btn:hover .sidebar-foot-chev { opacity: 0.9; transform: translateX(2px); }
 .settings-update-badge {
   margin-left: auto;
   padding: 0 7px;
@@ -400,7 +389,6 @@ button { cursor: pointer; }
   font-weight: 650;
   white-space: nowrap;
 }
-.sidebar-foot-btn.has-update .sidebar-foot-chev { margin-left: 0; }
 
 .dot {
   width: 6px;
@@ -1947,17 +1935,11 @@ kbd {
   gap: 0;
   background: transparent;
   color: var(--ink-2);
-  transition: background .18s ease, padding .24s var(--ease), gap .24s var(--ease), box-shadow .24s ease;
+  transition: background .18s ease, box-shadow .24s ease;
 }
 .ring-trigger:hover,
 .ring-trigger.open {
   background: var(--tonal);
-}
-.ring-trigger.show-pct,
-.ring-trigger:hover,
-.ring-trigger.open {
-  padding: 0 10px 0 7px;
-  gap: 6px;
 }
 .ring-trigger.level-warn { background: rgba(254, 247, 224, .78); }
 .ring-trigger.level-warn:hover,
@@ -1968,8 +1950,8 @@ kbd {
 
 .ring-svg-wrap {
   position: relative;
-  width: 20px;
-  height: 20px;
+  width: 23px;
+  height: 23px;
   flex: none;
   display: grid;
   place-items: center;
@@ -1993,8 +1975,8 @@ kbd {
 }
 
 .ring-svg {
-  width: 20px;
-  height: 20px;
+  width: 23px;
+  height: 23px;
   transform: rotate(-90deg);
 }
 .ring-track {
@@ -2021,22 +2003,6 @@ kbd {
 .ring-trigger.is-streaming .ring-center-dot {
   opacity: 1;
   animation: ctxPulse 1s ease-in-out infinite;
-}
-
-.ring-pct-label {
-  max-width: 0;
-  overflow: hidden;
-  opacity: 0;
-  white-space: nowrap;
-  font: 650 11.5px/1 ui-monospace, SFMono-Regular, Consolas, monospace;
-  color: var(--ring-color, var(--ink));
-  transition: max-width .24s var(--ease), opacity .2s ease;
-}
-.ring-trigger.show-pct .ring-pct-label,
-.ring-trigger:hover .ring-pct-label,
-.ring-trigger.open .ring-pct-label {
-  max-width: 48px;
-  opacity: 1;
 }
 
 .ctx-popover {
