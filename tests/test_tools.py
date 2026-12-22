@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import os
 import shlex
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -16,6 +19,11 @@ from app.tools.base import ToolContext
 from app.tools.commands import MAX_COMMAND_OUTPUT_BYTES, _read_stream
 from app.tools.files import MAX_READ_BYTES, MAX_WRITE_BYTES
 from app.tools.registry import build_default_registry
+
+_MAX_EDIT_FILE_BYTES = 10 * 1024 * 1024
+_TINY_PNG_BYTES = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
 
 
 def _posix_process_running(pid: int) -> bool:
@@ -176,6 +184,616 @@ class FileToolTests(ToolTestCase):
         result = self.execute("delete_everything", {})
         self.assertFalse(result.ok)
         self.assertEqual(result.error.code, "unknown_tool")
+
+
+class FileLineIOTests(ToolTestCase):
+    def _make_large_lf_file(self, name: str = "large.txt", lines: int = 10_000):
+        raw_lines = [f"line-{i:05d}-" + "x" * 30 + "\n" for i in range(1, lines + 1)]
+        raw_bytes = "".join(raw_lines).encode("utf-8")
+        self.assertGreater(len(raw_bytes), MAX_READ_BYTES)
+        target = self.workspace / name
+        target.write_bytes(raw_bytes)
+        return target, raw_lines, raw_bytes
+
+    def _assert_no_temp_files(self, directory: Path) -> None:
+        leftovers = list(directory.glob(".astra-write-*.tmp"))
+        self.assertEqual(leftovers, [], f"残留临时文件：{leftovers}")
+
+    def test_read_file_line_range_on_large_file(self):
+        _target, raw_lines, raw_bytes = self._make_large_lf_file()
+
+        result = self.execute(
+            "read_file", {"path": "large.txt", "offset": 9000, "limit": 21}
+        )
+        self.assertTrue(result.ok)
+        self.assertEqual(result.data["content"], "".join(raw_lines[8999:9020]))
+        self.assertEqual(result.data["start_line"], 9000)
+        self.assertEqual(result.data["end_line"], 9020)
+        self.assertEqual(result.data["total_lines"], 10_000)
+        self.assertFalse(result.data["truncated"])
+        self.assertTrue(result.data["has_more"])
+        self.assertEqual(result.data["line_ending"], "lf")
+        self.assertEqual(result.data["encoding"], "utf-8")
+        self.assertEqual(result.data["size_bytes"], len(raw_bytes))
+        self.assertNotIn("numbered_content", result.data)
+
+    def test_read_file_default_limit_and_offset_defaults(self):
+        _target, raw_lines, _raw_bytes = self._make_large_lf_file()
+
+        only_offset = self.execute("read_file", {"path": "large.txt", "offset": 1})
+        self.assertTrue(only_offset.ok)
+        self.assertEqual(only_offset.data["start_line"], 1)
+        self.assertEqual(only_offset.data["end_line"], 2000)
+        self.assertEqual(only_offset.data["total_lines"], 10_000)
+        self.assertTrue(only_offset.data["truncated"])
+        self.assertTrue(only_offset.data["has_more"])
+        self.assertEqual(only_offset.data["content"], "".join(raw_lines[:2000]))
+        self.assertNotIn("numbered_content", only_offset.data)
+
+        only_limit = self.execute("read_file", {"path": "large.txt", "limit": 5})
+        self.assertTrue(only_limit.ok)
+        self.assertEqual(only_limit.data["start_line"], 1)
+        self.assertEqual(only_limit.data["end_line"], 5)
+        self.assertEqual(only_limit.data["total_lines"], 10_000)
+        # 显式 limit 已完整返回请求行数，未触发默认上限或 256 KB 字节截断（与 offset=9000, limit=21 语义一致）
+        self.assertFalse(only_limit.data["truncated"])
+        self.assertTrue(only_limit.data["has_more"])
+        self.assertEqual(only_limit.data["content"], "".join(raw_lines[:5]))
+
+    def test_read_file_include_line_numbers_keeps_plain_content(self):
+        _target, raw_lines, _raw_bytes = self._make_large_lf_file()
+
+        result = self.execute(
+            "read_file",
+            {
+                "path": "large.txt",
+                "offset": 9000,
+                "limit": 3,
+                "include_line_numbers": True,
+            },
+        )
+        self.assertTrue(result.ok)
+        self.assertEqual(result.data["content"], "".join(raw_lines[8999:9002]))
+        expected_numbered = [
+            f"{lineno:>6}\t{raw_lines[lineno - 1].rstrip(chr(10))}"
+            for lineno in range(9000, 9003)
+        ]
+        self.assertEqual(
+            result.data["numbered_content"].splitlines(),
+            expected_numbered,
+        )
+
+    def test_read_file_batch_truncates_on_line_and_utf8_boundaries(self):
+        cn_lines = [
+            f"中文测试行-{i:04d}-" + "汉字" * 40 + "\n" for i in range(1, 2001)
+        ]
+        raw_bytes = "".join(cn_lines).encode("utf-8")
+        self.assertGreater(len(raw_bytes), MAX_READ_BYTES)
+        (self.workspace / "cn_big.txt").write_bytes(raw_bytes)
+
+        result = self.execute(
+            "read_file", {"path": "cn_big.txt", "offset": 1, "limit": 2000}
+        )
+        self.assertTrue(result.ok)
+        self.assertTrue(result.data["truncated"])
+        self.assertTrue(result.data["has_more"])
+        self.assertEqual(result.data["encoding"], "utf-8")
+        self.assertEqual(result.data["total_lines"], 2000)
+        content = result.data["content"]
+        self.assertNotIn("\ufffd", content)
+        self.assertLessEqual(len(content.encode("utf-8")), MAX_READ_BYTES)
+        self.assertTrue(content.endswith("\n"))
+        returned_lines = content.splitlines(keepends=True)
+        self.assertGreater(len(returned_lines), 0)
+        self.assertLess(len(returned_lines), 2000)
+        self.assertEqual(returned_lines, cn_lines[: len(returned_lines)])
+        self.assertEqual(result.data["end_line"], len(returned_lines))
+
+        # 超大单行中文多字节 UTF-8 不应劈断字符
+        single_raw = ("汉" * (MAX_READ_BYTES // 2)).encode("utf-8")
+        self.assertGreater(len(single_raw), MAX_READ_BYTES)
+        (self.workspace / "single_cn_big.txt").write_bytes(single_raw)
+
+        single = self.execute(
+            "read_file", {"path": "single_cn_big.txt", "offset": 1, "limit": 1}
+        )
+        self.assertTrue(single.ok)
+        self.assertTrue(single.data["truncated"])
+        self.assertTrue(single.data["has_more"])
+        self.assertEqual(single.data["encoding"], "utf-8")
+        self.assertEqual(single.data["total_lines"], 1)
+        self.assertEqual(single.data["start_line"], 1)
+        self.assertEqual(single.data["end_line"], 1)
+        self.assertNotIn("\ufffd", single.data["content"])
+        self.assertLessEqual(len(single.data["content"].encode("utf-8")), MAX_READ_BYTES)
+        self.assertGreater(len(single.data["content"]), 0)
+
+    def test_read_file_without_range_keeps_all_lines_within_256kb(self):
+        text = "".join(f"L{i}\n" for i in range(1, 2501))
+        raw = text.encode("utf-8")
+        self.assertLessEqual(len(raw), MAX_READ_BYTES)
+        (self.workspace / "many_short.txt").write_bytes(raw)
+
+        result = self.execute("read_file", {"path": "many_short.txt"})
+        self.assertTrue(result.ok)
+        self.assertEqual(result.data["content"], text)
+        self.assertEqual(result.data["start_line"], 1)
+        self.assertEqual(result.data["end_line"], 2500)
+        self.assertEqual(result.data["total_lines"], 2500)
+        self.assertFalse(result.data["truncated"])
+        self.assertFalse(result.data["has_more"])
+
+    def test_read_file_empty_and_out_of_bounds(self):
+        (self.workspace / "empty.txt").write_bytes(b"")
+
+        for args in ({"path": "empty.txt"}, {"path": "empty.txt", "offset": 1}):
+            result = self.execute("read_file", args)
+            self.assertTrue(result.ok, args)
+            self.assertEqual(result.data["content"], "")
+            self.assertEqual(result.data["start_line"], 0)
+            self.assertEqual(result.data["end_line"], 0)
+            self.assertEqual(result.data["total_lines"], 0)
+            self.assertFalse(result.data["truncated"])
+            self.assertFalse(result.data["has_more"])
+            self.assertEqual(result.data["line_ending"], "none")
+
+        oob_empty = self.execute("read_file", {"path": "empty.txt", "offset": 2})
+        self.assertFalse(oob_empty.ok)
+        self.assertEqual(oob_empty.error.code, "line_range_out_of_bounds")
+
+        (self.workspace / "three.txt").write_bytes(b"a\nb\nc\n")
+        oob_nonempty = self.execute("read_file", {"path": "three.txt", "offset": 4})
+        self.assertFalse(oob_nonempty.ok)
+        self.assertEqual(oob_nonempty.error.code, "line_range_out_of_bounds")
+
+    def test_read_file_rejects_invalid_line_arguments(self):
+        (self.workspace / "doc.txt").write_bytes(b"a\nb\n")
+
+        for extra in ({"offset": 0}, {"offset": -1}, {"limit": 0}):
+            result = self.execute("read_file", {"path": "doc.txt", **extra})
+            self.assertFalse(result.ok, extra)
+            self.assertEqual(result.error.code, "invalid_arguments", extra)
+
+    def test_read_file_image_rejects_line_range_options(self):
+        (self.workspace / "tiny.png").write_bytes(_TINY_PNG_BYTES)
+
+        for extra in ({"offset": 1}, {"limit": 1}, {"include_line_numbers": True}):
+            result = self.execute("read_file", {"path": "tiny.png", **extra})
+            self.assertFalse(result.ok, extra)
+            self.assertEqual(
+                result.error.code, "line_range_not_supported_for_image", extra
+            )
+
+        normal = self.execute("read_file", {"path": "tiny.png"})
+        self.assertTrue(normal.ok)
+        self.assertEqual(normal.data["kind"], "image")
+
+    def test_read_file_detects_line_endings(self):
+        cases = (
+            ("lf.txt", b"a\nb\n", "lf"),
+            ("crlf.txt", b"a\r\nb\r\n", "crlf"),
+            ("cr.txt", b"a\rb\r", "cr"),
+            ("mixed.txt", b"a\r\nb\nc\n", "mixed"),
+            ("none.txt", b"single line", "none"),
+        )
+        for name, raw, expected in cases:
+            (self.workspace / name).write_bytes(raw)
+            result = self.execute("read_file", {"path": name})
+            self.assertTrue(result.ok, name)
+            self.assertEqual(result.data["line_ending"], expected, name)
+
+    def test_write_file_rejects_read_mode_and_range_with_write_mode(self):
+        target = self.workspace / "doc.txt"
+        original = b"alpha\nbeta\n"
+        target.write_bytes(original)
+
+        for args in (
+            {"path": "doc.txt", "mode": "read"},
+            {"path": "doc.txt", "mode": "read", "start_line": 1, "end_line": 1},
+            {"path": "doc.txt", "content": "x", "start_line": 1},
+            {"path": "doc.txt", "content": "x", "end_line": 1},
+            {"path": "doc.txt", "mode": "write", "content": "x", "start_line": 1},
+            {"path": "doc.txt", "mode": "write", "content": "x", "end_line": 1},
+        ):
+            result = self.execute("write_file", args)
+            self.assertFalse(result.ok, args)
+            self.assertEqual(result.error.code, "invalid_arguments", args)
+            self.assertEqual(target.read_bytes(), original, args)
+
+    def test_write_file_replace_multiline_single_and_trailing_newline(self):
+        target = self.workspace / "multi.txt"
+        target.write_bytes(b"l1\nl2\nl3\nl4\n")
+
+        multi = self.execute(
+            "write_file",
+            {
+                "path": "multi.txt",
+                "mode": "replace",
+                "start_line": 2,
+                "end_line": 3,
+                "content": "n2\nn3\nn3b",
+            },
+        )
+        self.assertTrue(multi.ok)
+        expected_multi = b"l1\nn2\nn3\nn3b\nl4\n"
+        self.assertEqual(target.read_bytes(), expected_multi)
+        self.assertEqual(multi.data["mode"], "replace")
+        self.assertEqual(multi.data["lines_replaced"], 2)
+        self.assertEqual(multi.data["lines_written"], 3)
+        self.assertEqual(multi.data["total_lines"], 5)
+        self.assertEqual(multi.data["bytes_written"], len(expected_multi))
+        self.assertEqual(multi.data["encoding"], "utf-8")
+        self.assertEqual(multi.data["line_ending"], "lf")
+        self._assert_no_temp_files(self.workspace)
+
+        # 省略 end_line 替换单行；新内容无尾换行时不得把下一行粘连
+        single = self.execute(
+            "write_file",
+            {
+                "path": "multi.txt",
+                "mode": "replace",
+                "start_line": 2,
+                "content": "ONLY2",
+            },
+        )
+        self.assertTrue(single.ok)
+        self.assertEqual(target.read_bytes(), b"l1\nONLY2\nn3\nn3b\nl4\n")
+        self.assertEqual(single.data["lines_replaced"], 1)
+        self.assertEqual(single.data["lines_written"], 1)
+        self.assertEqual(single.data["total_lines"], 5)
+
+        # 原文件有尾换行时，替换末行不丢失尾换行
+        keep_eol = self.execute(
+            "write_file",
+            {
+                "path": "multi.txt",
+                "mode": "replace",
+                "start_line": 5,
+                "content": "END5",
+            },
+        )
+        self.assertTrue(keep_eol.ok)
+        self.assertEqual(target.read_bytes(), b"l1\nONLY2\nn3\nn3b\nEND5\n")
+
+        # 原文件无尾换行时，替换末行不强加尾换行
+        no_eol = self.workspace / "no_eol.txt"
+        no_eol.write_bytes(b"a\nb\nc")
+        replaced_no_eol = self.execute(
+            "write_file",
+            {
+                "path": "no_eol.txt",
+                "mode": "replace",
+                "start_line": 3,
+                "content": "C_NEW",
+            },
+        )
+        self.assertTrue(replaced_no_eol.ok)
+        self.assertEqual(no_eol.read_bytes(), b"a\nb\nC_NEW")
+
+    def test_write_file_replace_preserves_crlf_bom_and_gbk(self):
+        crlf_target = self.workspace / "crlf.txt"
+        crlf_target.write_bytes(b"a\r\nb\r\nc\r\n")
+        crlf_res = self.execute(
+            "write_file",
+            {
+                "path": "crlf.txt",
+                "mode": "replace",
+                "start_line": 2,
+                "content": "B1\nB2",
+            },
+        )
+        self.assertTrue(crlf_res.ok)
+        self.assertEqual(crlf_target.read_bytes(), b"a\r\nB1\r\nB2\r\nc\r\n")
+        self.assertEqual(crlf_res.data["line_ending"], "crlf")
+
+        bom_target = self.workspace / "bom.txt"
+        bom_target.write_bytes(b"\xef\xbb\xbf" + "甲\n乙\n丙\n".encode("utf-8"))
+        bom_res = self.execute(
+            "write_file",
+            {
+                "path": "bom.txt",
+                "mode": "replace",
+                "start_line": 2,
+                "content": "丁",
+            },
+        )
+        self.assertTrue(bom_res.ok)
+        bom_bytes = bom_target.read_bytes()
+        self.assertTrue(bom_bytes.startswith(b"\xef\xbb\xbf"))
+        self.assertEqual(bom_bytes, b"\xef\xbb\xbf" + "甲\n丁\n丙\n".encode("utf-8"))
+        self.assertEqual(bom_res.data["encoding"], "utf-8-sig")
+
+        gbk_target = self.workspace / "gbk.txt"
+        gbk_original = "第一行\n第二行\n第三行\n".encode("gbk")
+        gbk_target.write_bytes(gbk_original)
+        gbk_res = self.execute(
+            "write_file",
+            {
+                "path": "gbk.txt",
+                "mode": "replace",
+                "start_line": 2,
+                "content": "新二行",
+            },
+        )
+        self.assertTrue(gbk_res.ok)
+        expected_gbk = "第一行\n新二行\n第三行\n".encode("gbk")
+        self.assertEqual(gbk_target.read_bytes(), expected_gbk)
+        self.assertEqual(gbk_res.data["encoding"], "gbk")
+
+        # 向 GBK 文件写入无法编码字符应报错且保持原字节不变
+        bad_gbk = self.execute(
+            "write_file",
+            {
+                "path": "gbk.txt",
+                "mode": "replace",
+                "start_line": 2,
+                "content": "😀",
+            },
+        )
+        self.assertFalse(bad_gbk.ok)
+        self.assertEqual(bad_gbk.error.code, "encoding_error")
+        self.assertEqual(gbk_target.read_bytes(), expected_gbk)
+        self._assert_no_temp_files(self.workspace)
+
+    def test_write_file_insert_positions_and_validation(self):
+        target = self.workspace / "ins.txt"
+        target.write_bytes(b"a\nb\n")
+
+        at_start = self.execute(
+            "write_file",
+            {"path": "ins.txt", "mode": "insert", "start_line": 1, "content": "top"},
+        )
+        self.assertTrue(at_start.ok)
+        self.assertEqual(at_start.data["mode"], "insert")
+        self.assertEqual(at_start.data["total_lines"], 3)
+        self.assertEqual(target.read_bytes(), b"top\na\nb\n")
+
+        at_mid = self.execute(
+            "write_file",
+            {"path": "ins.txt", "mode": "insert", "start_line": 2, "content": "m1\nm2"},
+        )
+        self.assertTrue(at_mid.ok)
+        self.assertEqual(at_mid.data["total_lines"], 5)
+        self.assertEqual(target.read_bytes(), b"top\nm1\nm2\na\nb\n")
+
+        bad_end = self.execute(
+            "write_file",
+            {
+                "path": "ins.txt",
+                "mode": "insert",
+                "start_line": 1,
+                "end_line": 1,
+                "content": "x",
+            },
+        )
+        self.assertFalse(bad_end.ok)
+        self.assertEqual(bad_end.error.code, "invalid_arguments")
+        self.assertEqual(target.read_bytes(), b"top\nm1\nm2\na\nb\n")
+
+        # 原末行无换行符时在 total_lines + 1 追加应先补换行，不能粘连
+        no_eol = self.workspace / "append_no_eol.txt"
+        no_eol.write_bytes(b"a\nb")
+        appended = self.execute(
+            "write_file",
+            {
+                "path": "append_no_eol.txt",
+                "mode": "insert",
+                "start_line": 3,
+                "content": "c",
+            },
+        )
+        self.assertTrue(appended.ok)
+        self.assertEqual(appended.data["total_lines"], 3)
+        appended_bytes = no_eol.read_bytes()
+        self.assertNotIn(b"bc", appended_bytes)
+        self.assertIn(appended_bytes, (b"a\nb\nc", b"a\nb\nc\n"))
+
+        # 空文件允许在 start_line=1 插入
+        empty = self.workspace / "empty_ins.txt"
+        empty.write_bytes(b"")
+        ins_empty = self.execute(
+            "write_file",
+            {
+                "path": "empty_ins.txt",
+                "mode": "insert",
+                "start_line": 1,
+                "content": "first",
+            },
+        )
+        self.assertTrue(ins_empty.ok)
+        self.assertEqual(ins_empty.data["total_lines"], 1)
+        self.assertIn(empty.read_bytes(), (b"first", b"first\n"))
+        self._assert_no_temp_files(self.workspace)
+
+    def test_write_file_delete_single_range_all_and_validation(self):
+        target = self.workspace / "del.txt"
+        target.write_bytes(b"a\nb\nc\nd\n")
+
+        reject_content = self.execute(
+            "write_file",
+            {
+                "path": "del.txt",
+                "mode": "delete",
+                "start_line": 2,
+                "content": "unexpected",
+            },
+        )
+        self.assertFalse(reject_content.ok)
+        self.assertEqual(reject_content.error.code, "invalid_arguments")
+        self.assertEqual(target.read_bytes(), b"a\nb\nc\nd\n")
+
+        del_one = self.execute(
+            "write_file",
+            {"path": "del.txt", "mode": "delete", "start_line": 2},
+        )
+        self.assertTrue(del_one.ok)
+        self.assertEqual(del_one.data["mode"], "delete")
+        self.assertEqual(del_one.data["total_lines"], 3)
+        self.assertEqual(target.read_bytes(), b"a\nc\nd\n")
+
+        del_range = self.execute(
+            "write_file",
+            {"path": "del.txt", "mode": "delete", "start_line": 2, "end_line": 3},
+        )
+        self.assertTrue(del_range.ok)
+        self.assertEqual(del_range.data["total_lines"], 1)
+        self.assertEqual(target.read_bytes(), b"a\n")
+
+        del_all = self.execute(
+            "write_file",
+            {"path": "del.txt", "mode": "delete", "start_line": 1, "end_line": 1},
+        )
+        self.assertTrue(del_all.ok)
+        self.assertEqual(del_all.data["total_lines"], 0)
+        self.assertEqual(target.read_bytes(), b"")
+        self._assert_no_temp_files(self.workspace)
+
+    def test_write_file_line_edit_bounds_and_target_errors(self):
+        target = self.workspace / "bounds.txt"
+        original = b"one\ntwo\n"
+        target.write_bytes(original)
+
+        for args, expected_code in (
+            ({"mode": "replace", "start_line": 1, "end_line": 3, "content": "x"}, "line_range_out_of_bounds"),
+            ({"mode": "replace", "start_line": 3, "content": "x"}, "line_range_out_of_bounds"),
+            ({"mode": "replace", "start_line": 2, "end_line": 1, "content": "x"}, "invalid_arguments"),
+            ({"mode": "delete", "start_line": 1, "end_line": 3}, "line_range_out_of_bounds"),
+            ({"mode": "delete", "start_line": 3}, "line_range_out_of_bounds"),
+            ({"mode": "delete", "start_line": 2, "end_line": 1}, "invalid_arguments"),
+            ({"mode": "insert", "start_line": 4, "content": "x"}, "line_range_out_of_bounds"),
+        ):
+            res = self.execute("write_file", {"path": "bounds.txt", **args})
+            self.assertFalse(res.ok, args)
+            self.assertEqual(res.error.code, expected_code, args)
+            self.assertEqual(target.read_bytes(), original, args)
+
+        for mode in ("replace", "insert", "delete"):
+            extra = {"content": "x"} if mode != "delete" else {}
+            missing = self.execute(
+                "write_file", {"path": "nope.txt", "mode": mode, "start_line": 1, **extra}
+            )
+            self.assertFalse(missing.ok, mode)
+            self.assertEqual(missing.error.code, "path_not_found", mode)
+            self.assertFalse((self.workspace / "nope.txt").exists())
+
+        folder = self.workspace / "dir"
+        folder.mkdir()
+        for mode in ("replace", "insert", "delete"):
+            extra = {"content": "x"} if mode != "delete" else {}
+            on_dir = self.execute(
+                "write_file", {"path": "dir", "mode": mode, "start_line": 1, **extra}
+            )
+            self.assertFalse(on_dir.ok, mode)
+            self.assertEqual(on_dir.error.code, "not_a_file", mode)
+
+    def test_write_file_rejects_binary_lossy_and_image_line_edits(self):
+        bin_target = self.workspace / "bin.dat"
+        bin_raw = b"hello\x00world\n"
+        bin_target.write_bytes(bin_raw)
+        bin_res = self.execute(
+            "write_file",
+            {"path": "bin.dat", "mode": "replace", "start_line": 1, "content": "x"},
+        )
+        self.assertFalse(bin_res.ok)
+        self.assertIn(bin_res.error.code, ("binary_file", "unsupported_encoding"))
+        self.assertEqual(bin_target.read_bytes(), bin_raw)
+
+        lossy_target = self.workspace / "lossy.txt"
+        lossy_raw = b"\xff\xfe\x80\x81\nline2\n"
+        lossy_target.write_bytes(lossy_raw)
+        lossy_res = self.execute(
+            "write_file",
+            {"path": "lossy.txt", "mode": "replace", "start_line": 1, "content": "x"},
+        )
+        self.assertFalse(lossy_res.ok)
+        self.assertIn(lossy_res.error.code, ("binary_file", "unsupported_encoding"))
+        self.assertEqual(lossy_target.read_bytes(), lossy_raw)
+
+        img_target = self.workspace / "pic.png"
+        img_target.write_bytes(_TINY_PNG_BYTES)
+        img_res = self.execute(
+            "write_file",
+            {"path": "pic.png", "mode": "replace", "start_line": 1, "content": "x"},
+        )
+        self.assertFalse(img_res.ok)
+        self.assertIn(img_res.error.code, ("not_a_text_file", "binary_file"))
+        self.assertEqual(img_target.read_bytes(), _TINY_PNG_BYTES)
+
+    def test_line_io_blocks_workspace_escape(self):
+        outside = self.root / "outside.txt"
+        original = b"secret1\nsecret2\n"
+        outside.write_bytes(original)
+
+        for tool, args in (
+            ("read_file", {"path": "../outside.txt", "offset": 1, "limit": 1}),
+            ("write_file", {"path": "../outside.txt", "mode": "replace", "start_line": 1, "content": "x"}),
+            ("write_file", {"path": "../outside.txt", "mode": "insert", "start_line": 1, "content": "x"}),
+            ("write_file", {"path": "../outside.txt", "mode": "delete", "start_line": 1}),
+        ):
+            res = self.execute(tool, args)
+            self.assertFalse(res.ok, (tool, args))
+            self.assertEqual(res.error.code, "path_outside_workspace", (tool, args))
+            self.assertEqual(outside.read_bytes(), original)
+
+    def test_write_file_line_edit_enforces_size_limits(self):
+        small = self.workspace / "small.txt"
+        small_original = b"line1\nline2\n"
+        small.write_bytes(small_original)
+
+        too_big_content = self.execute(
+            "write_file",
+            {
+                "path": "small.txt",
+                "mode": "replace",
+                "start_line": 1,
+                "content": "x" * (MAX_WRITE_BYTES + 1),
+            },
+        )
+        self.assertFalse(too_big_content.ok)
+        self.assertEqual(too_big_content.error.code, "content_too_large")
+        self.assertEqual(small.read_bytes(), small_original)
+
+        huge = self.workspace / "huge.txt"
+        chunk = b"x" * 1023 + b"\n"
+        huge_bytes = chunk * (_MAX_EDIT_FILE_BYTES // len(chunk)) + b"z"
+        self.assertEqual(len(huge_bytes), _MAX_EDIT_FILE_BYTES + 1)
+        huge.write_bytes(huge_bytes)
+        expected_hash = hashlib.sha256(huge_bytes).hexdigest()
+
+        too_big_file = self.execute(
+            "write_file",
+            {
+                "path": "huge.txt",
+                "mode": "replace",
+                "start_line": 1,
+                "content": "short",
+            },
+        )
+        self.assertFalse(too_big_file.ok)
+        self.assertEqual(too_big_file.error.code, "file_too_large")
+        self.assertEqual(huge.stat().st_size, _MAX_EDIT_FILE_BYTES + 1)
+        self.assertEqual(hashlib.sha256(huge.read_bytes()).hexdigest(), expected_hash)
+        self._assert_no_temp_files(self.workspace)
+
+    @unittest.skipIf(os.name == "nt", "POSIX 权限位行为")
+    def test_posix_write_file_line_edit_preserves_executable_mode(self):
+        script = self.workspace / "run.sh"
+        script.write_bytes(b"#!/bin/sh\necho old\n")
+        os.chmod(script, 0o755)
+
+        res = self.execute(
+            "write_file",
+            {
+                "path": "run.sh",
+                "mode": "replace",
+                "start_line": 2,
+                "content": "echo new",
+            },
+        )
+        self.assertTrue(res.ok)
+        self.assertEqual(script.read_bytes(), b"#!/bin/sh\necho new\n")
+        self.assertEqual(stat.S_IMODE(script.stat().st_mode), 0o755)
+        self._assert_no_temp_files(self.workspace)
 
 
 class CommandToolTests(ToolTestCase):

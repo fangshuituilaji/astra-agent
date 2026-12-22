@@ -2863,6 +2863,33 @@
         .map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`);
       return truncate(pairs.join(" · "), 90);
     }
+    if (name === "read_file" && args.path) {
+      const hasOffset = Number.isInteger(args.offset) && args.offset >= 1;
+      const hasLimit = Number.isInteger(args.limit) && args.limit >= 1;
+      let rangeTag = "";
+      if (hasOffset && hasLimit) {
+        const end = args.offset + args.limit - 1;
+        rangeTag = end > args.offset ? ` (L${args.offset}-L${end})` : ` (L${args.offset})`;
+      } else if (hasOffset) {
+        rangeTag = ` (L${args.offset}+)`;
+      } else if (hasLimit) {
+        rangeTag = ` (L1-L${args.limit})`;
+      }
+      return truncate(args.path + rangeTag, 96);
+    }
+    if (name === "write_file" && args.path) {
+      const mode = args.mode || "write";
+      if (mode !== "write") {
+        const modeLabel = mode === "replace" ? "替换" : mode === "insert" ? "插入" : mode === "delete" ? "删除" : mode;
+        const start = Number.isInteger(args.start_line) ? args.start_line : null;
+        const end = Number.isInteger(args.end_line) ? args.end_line : null;
+        const range = start !== null
+          ? (end !== null && end !== start ? ` L${start}-L${end}` : ` L${start}`)
+          : "";
+        return truncate(`[${modeLabel}${range}] ${args.path}`, 96);
+      }
+      return truncate(args.path, 90);
+    }
     if (args.path) return truncate(args.path, 90);
     return "";
   }
@@ -2887,10 +2914,38 @@
       lines.push(`图片：${formatImageMeta(payload)}`);
       if (payload.note) lines.push(payload.note);
     } else if (name === "read_file" && typeof payload.content === "string") {
-      lines.push(payload.content);
+      if (typeof payload.total_lines === "number") {
+        if (payload.total_lines === 0) {
+          lines.push("(空文件 · 0 行)");
+        } else {
+          const rangeText = payload.start_line === payload.end_line
+            ? `第 ${payload.start_line} 行`
+            : `第 ${payload.start_line}–${payload.end_line} 行`;
+          lines.push(`${rangeText} / 共 ${payload.total_lines} 行`);
+        }
+      }
+      const body = typeof payload.numbered_content === "string"
+        ? payload.numbered_content
+        : payload.content;
+      if (body) lines.push(body);
       if (payload.truncated) lines.push("\n[内容已截断]");
     } else if (name === "write_file" && typeof payload.bytes_written === "number") {
-      lines.push(`已写入 ${payload.bytes_written} 字节：${payload.path || ""}`);
+      const mode = payload.mode || "write";
+      if (mode === "replace") {
+        const rangeText = payload.end_line && payload.end_line !== payload.start_line
+          ? `L${payload.start_line}–L${payload.end_line}`
+          : `L${payload.start_line}`;
+        lines.push(`已按行替换 ${payload.path || ""}（${rangeText}，替换 ${payload.lines_replaced ?? 0} 行 → 写入 ${payload.lines_written ?? 0} 行，共 ${payload.total_lines ?? "?"} 行，${payload.bytes_written} 字节）`);
+      } else if (mode === "insert") {
+        lines.push(`已按行插入 ${payload.path || ""}（L${payload.start_line} 前，插入 ${payload.lines_written ?? 0} 行，共 ${payload.total_lines ?? "?"} 行，${payload.bytes_written} 字节）`);
+      } else if (mode === "delete") {
+        const rangeText = payload.end_line && payload.end_line !== payload.start_line
+          ? `L${payload.start_line}–L${payload.end_line}`
+          : `L${payload.start_line}`;
+        lines.push(`已按行删除 ${payload.path || ""}（${rangeText}，删除 ${payload.lines_replaced ?? 0} 行，剩余 ${payload.total_lines ?? "?"} 行，${payload.bytes_written} 字节）`);
+      } else {
+        lines.push(`已写入 ${payload.bytes_written} 字节：${payload.path || ""}`);
+      }
     } else if (name === "list_files" && Array.isArray(payload.entries)) {
       if (payload.entries.length === 0) {
         lines.push("(空目录)");
