@@ -120,7 +120,7 @@ astra/
 ## 5. 核心数据格式与状态机
 
 - 会话 JSON（`~/.astra/sessions/<session_id>.json`）：含 `version`、`id`（正则 `^[A-Za-z0-9_-]{8,64}$`）、`title`、`title_source`（`draft`/`pending`/`auto`/`fallback`/`user`）、`workspace`、`created_at`/`updated_at`、`tool_count`、`system_prompt`/`system_prompt_workspace`、`model_selection`、`last_usage`、`compaction_epoch`、`messages`、`transcript`、`subagents`。
-- 内置工具统一返回：`{"ok": true|false, "data": {}, "error": null|{"code": ..., "message": ...}, "duration_ms": 12}`（主工具含 `read_file`、`write_file`、`list_files`、`run_command`、`command_status`、`stop_command`、`run_subagent`、`subagent_status`、`load_skill`、`read_skill_resource`，及按任务快照挂载的 `mcp__*` / `mcp_list_resources` / `mcp_read_resource`；子 Agent 挂载基础 6 工具与有效 MCP 工具/资源快照，不含递归与 Skills 工具）。
+- 内置工具统一返回：`{"ok": true|false, "data": {}, "error": null|{"code": ..., "message": ...}, "duration_ms": 12}`（主工具含 `read_file`（支持 1 起始 `offset`/`limit` 流式按行读取、行元数据与可选 `numbered_content`，保持 `asyncio.to_thread`）、`write_file`（仅写入且保持同步：支持 `write` 整写及 `replace`/`insert`/`delete` 按行修改，保留原编码/换行风格/POSIX 权限位并复用 `replace_with_retry` 原子替换）、`list_files`、`run_command`、`command_status`、`stop_command`、`run_subagent`、`subagent_status`、`load_skill`、`read_skill_resource`，及按任务快照挂载的 `mcp__*` / `mcp_list_resources` / `mcp_read_resource`；子 Agent 挂载基础 6 工具与有效 MCP 工具/资源快照，不含递归与 Skills 工具）。
 - 任务状态机（终态不可逆，停止操作幂等）：`pending → running → completed | failed | stopped`。
 
 ## 6. 配置项、路径分层与安全边界

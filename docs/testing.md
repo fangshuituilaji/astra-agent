@@ -20,7 +20,7 @@
 
 | 功能域 | 对应代码 | 聚焦测试模块 | 守住的核心底线 |
 |---|---|---|---|
-| 文件、命令、读图与后台任务 | `app/tools/`、`app/attachments.py`、`app/background_jobs.py` | `tests.test_tools`、`tests.test_multimodal_jobs` | 越界/软链拦截、**Windows 无黑框与 POSIX 独立进程组完整终止**、魔数校验、10 MB 上限、后台任务生命周期 |
+| 文件、命令、读图与后台任务 | `app/tools/`、`app/attachments.py`、`app/background_jobs.py` | `tests.test_tools`、`tests.test_multimodal_jobs` | 越界/软链拦截、按行流式读取（大文件靠后定位、UTF-8 边界截断、`cat -n` 视图、图片拒绝行号、`asyncio.to_thread`）与按行修改（禁 `mode="read"`、同步写、保留编码/CRLF/BOM/POSIX 权限位、拒改二进制/有损解码、`replace_with_retry` 原子替换）、**Windows 无黑框与 POSIX 独立进程组完整终止**、魔数校验、10 MB 上限、后台任务生命周期 |
 | Skills 渐进式披露与触发 | `app/skills.py`、`app/tools/skills.py`、`app/agent.py`、`app/main.py`、`static/` | `tests.test_skills` | 仅扫全局 `~/.agents/skills` 与 `<workspace>/skills`（禁扫 `.agents`）、首轮仅摘要进上下文、跨目录安全只读、技能根目录边界拦截、子 Agent 隔离与 `/` 向上菜单 |
 | 全局 MCP 客户端与保活 | `app/mcp.py`、`app/tools/mcp.py`、`app/subagents.py`、`app/agent.py`、`app/main.py`、`static/` | `tests.test_mcp` | 仅全局 `mcp.json`、密钥脱敏、`stdio` 无黑框/`Streamable HTTP`/`Legacy SSE`、三大原语与图片多模态、健康探查自动重启、主/子 Agent 调用与停止/插话/退服清理 |
 | **上下文自动压缩与接力** | **`app/compaction.py`、`app/context_usage.py`、`app/agent.py`、`app/model.py`、`app/tasks.py`、`app/main.py`、`static/`** | **`tests.test_compaction`** | **阈值弹窗配置与基础占用下限校验、低占用保缓存、去系统提示词/tools 突出用户原话、工具结束/发新消息前触发、同会话重置、超限报错即停与 `/compact`** |
