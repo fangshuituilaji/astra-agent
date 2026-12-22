@@ -158,7 +158,6 @@
   const ctxSlot = $("ctxSlot");
   const ctxRingTrigger = $("ctxRingTrigger");
   const ctxRingArc = $("ctxRingArc");
-  const ctxRingPctLabel = $("ctxRingPctLabel");
   const ctxRingPopover = $("ctxRingPopover");
   const ctxPctValue = $("ctxPctValue");
   const ctxRatioValue = $("ctxRatioValue");
@@ -217,14 +216,7 @@
   };
   const INTRO_HTML = `
     <div class="intro">
-      <div class="eyebrow">YOUR LOCAL AGENT</div>
-      <h1>今天想完成什么？</h1>
-      <p>描述你的任务，我会在当前工作目录内读取文件、执行命令，并把每一步进展都展示给你。</p>
-      <div class="suggestions">
-        <button class="suggestion" type="button" data-prompt="检查项目测试状态并总结结果">检查项目测试状态</button>
-        <button class="suggestion" type="button" data-prompt="列出项目目录结构">列出项目目录</button>
-        <button class="suggestion" type="button" data-prompt="读取 AGENTS.md 并总结要点">读取 AGENTS.md</button>
-      </div>
+      <h1>Hi,今天想完成什么？</h1>
     </div>`;
 
   let taskId = null;
@@ -944,10 +936,8 @@
     ctxRingTrigger.style.setProperty("--ring-color", color);
     ctxRingArc.setAttribute("stroke-dasharray", CTX_RING_CIRCUMFERENCE.toFixed(2));
     ctxRingArc.style.strokeDashoffset = offset.toFixed(2);
-    if (ctxRingPctLabel) ctxRingPctLabel.textContent = `${m.pctInt}%`;
     ctxRingTrigger.classList.toggle("level-warn", m.level === "warn");
     ctxRingTrigger.classList.toggle("level-danger", m.level === "danger");
-    ctxRingTrigger.classList.toggle("show-pct", m.pct >= 60 || m.streaming);
     ctxRingTrigger.classList.toggle("is-streaming", m.streaming);
     ctxRingTrigger.title = `上下文占用 ${formatTokens(m.used)} / ${formatTokens(m.limit)}（${m.pct}%）`;
 
@@ -2403,15 +2393,6 @@
 
   function showIntro() {
     messagesEl.innerHTML = INTRO_HTML;
-    messagesEl.querySelectorAll(".suggestion").forEach((button) => {
-      button.addEventListener("click", () => {
-        inputEl.value = button.dataset.prompt || "";
-        closeSlashMenu();
-        clearDocumentSelection();
-        inputEl.focus();
-        autoSize();
-      });
-    });
     syncHeroMode();
   }
 
