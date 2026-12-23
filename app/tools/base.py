@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app.schemas import PERMISSION_MODE_AUTO, PERMISSION_MODE_BYPASS
+
 if TYPE_CHECKING:
     from app.attachments import AttachmentStore
     from app.background_jobs import BackgroundJobManager
@@ -22,12 +24,21 @@ class ToolContext:
     task: "TaskRecord | None" = None
     session: "Session | None" = None
     tool_call_id: str = ""
+    permission_mode: str = PERMISSION_MODE_AUTO
     job_manager: "BackgroundJobManager | None" = None
     attachment_store: "AttachmentStore | None" = None
     subagent_manager: "SubAgentManager | None" = None
     subagent_model_factory: "SubAgentModelFactory | None" = None
     skill_manager: "SkillManager | None" = None
     subagent_registry: "ToolRegistry | None" = None
+
+
+def is_bypass_permissions(ctx: ToolContext | None) -> bool:
+    """判断当前工具调用是否运行在 Bypass Permission 无限制模式。"""
+    return (
+        ctx is not None
+        and getattr(ctx, "permission_mode", PERMISSION_MODE_AUTO) == PERMISSION_MODE_BYPASS
+    )
 
 
 class ToolError(Exception):

@@ -19,9 +19,10 @@ from app.compaction import (
     serialize_history_for_compaction,
     should_compact_context,
 )
+from app.config import normalize_permission_mode
 from app.context_usage import DEFAULT_CONTEXT_WINDOW, build_context_usage_snapshot
 from app.model import ModelClient, ModelError
-from app.schemas import TaskState, ToolCallRequest
+from app.schemas import PERMISSION_MODE_AUTO, PERMISSION_MODE_BYPASS, TaskState, ToolCallRequest
 from app.sessions import normalize_workspace_key
 from app.tasks import Session, TaskRecord
 from app.thinking import ThinkingConfig, ThinkingTracker
@@ -58,13 +59,22 @@ def build_system_prompt(
     workspace: str,
     available_models: list[dict[str, Any]] | None = None,
     available_skills: list[dict[str, Any]] | None = None,
+    permission_mode: str = PERMISSION_MODE_AUTO,
 ) -> str:
+    mode = normalize_permission_mode(permission_mode)
+    boundary_rule = (
+        "2. 当前处于 Bypass Permission（无限制）权限模式：read_file、write_file、list_files 与 "
+        "read_skill_resource 可访问当前工作目录外的本地绝对/父级路径及 .env 敏感文件；"
+        "run_command 可通过可选 cwd 参数在任意已存在目录中执行命令；请务必确认操作安全性。\n"
+        if mode == PERMISSION_MODE_BYPASS
+        else "2. 文件路径优先使用相对工作目录的路径；所有操作都限制在当前工作目录内。\n"
+    )
     prompt = (
         "你是 Astra，一个在用户本地工作目录中执行任务的个人 Agent。\n"
         f"当前工作目录：{workspace}\n\n"
         "工作规则：\n"
         "1. 使用提供的工具读取文件（支持文本与常见图片）、写入文件、列出目录或执行命令，不要编造工具结果。\n"
-        "2. 文件路径优先使用相对工作目录的路径；所有操作都限制在当前工作目录内。\n"
+        f"{boundary_rule}"
         "3. 普通短命令直接调用 run_command 执行；对于模型训练、长编译、持续构建等长时间运行的指令，"
         "使用 run_command(background=true) 在后台启动，并用 command_status 追踪日志进度或用 stop_command 终止；不要执行需要交互输入的命令。\n"
         "4. 当任务可以拆分、并行调研或需要不同专长模型协作时，你可以自主调用 run_subagent 派发子 Agent，"
@@ -137,6 +147,7 @@ class AgentRunner:
         model_display: str = "",
         compaction_config: dict[str, Any] | None = None,
         summary_model_display: str = "",
+        permission_mode: str | None = None,
     ) -> None:
         self.task = task
         self.session = session
@@ -150,6 +161,11 @@ class AgentRunner:
         self.subagent_model_factory = subagent_model_factory
         self.skill_manager = skill_manager
         self.subagent_registry = subagent_registry
+        self.permission_mode = normalize_permission_mode(
+            permission_mode
+            if permission_mode is not None
+            else getattr(session, "permission_mode", PERMISSION_MODE_AUTO)
+        )
         self._available_models = copy.deepcopy(available_models) if available_models else None
         self._context_window = (
             int(context_window)
@@ -586,11 +602,16 @@ class AgentRunner:
         return cleaned
 
     def _resolve_system_prompt(self) -> str:
-        """按会话冻结系统提示词，避免 Magpie 模型列表波动破坏已有会话的前缀缓存。"""
+        """按会话（及当前权限模式）冻结系统提示词，避免列表波动破坏已有会话前缀缓存。"""
         current_ws_key = normalize_workspace_key(self.task.workspace)
+        cached_perm = (
+            getattr(self.session, "system_prompt_permission_mode", "")
+            or PERMISSION_MODE_AUTO
+        )
         if (
             self.session.system_prompt
             and normalize_workspace_key(self.session.system_prompt_workspace) == current_ws_key
+            and cached_perm == self.permission_mode
         ):
             return self.session.system_prompt
         available_skills = (
@@ -602,9 +623,11 @@ class AgentRunner:
             self.task.workspace,
             self._available_models,
             available_skills=available_skills,
+            permission_mode=self.permission_mode,
         )
         self.session.system_prompt = prompt
         self.session.system_prompt_workspace = self.task.workspace
+        self.session.system_prompt_permission_mode = self.permission_mode
         self.session.save()
         return prompt
 
@@ -639,13 +662,14 @@ class AgentRunner:
         ]
 
     def _snapshot_reply_images(self, content: str) -> dict[str, str]:
-        """为助手回复中引用的工作区图片保存不可变快照，防止后续轮次覆盖破坏历史显示。"""
+        """为助手回复中引用的工作区（或 Bypass 模式外部）图片保存不可变快照，防止后续轮次覆盖破坏历史显示。"""
         if not content or self.attachment_store is None:
             return {}
         return snapshot_markdown_workspace_images(
             content,
             self.task.workspace,
             self.attachment_store,
+            allow_outside_workspace=(self.permission_mode == PERMISSION_MODE_BYPASS),
         )
 
     async def _finalize_partial_stream(self, *, append_to_messages: bool = True) -> str:
@@ -939,6 +963,7 @@ class AgentRunner:
             task=self.task,
             session=self.session,
             tool_call_id=tool_call_id,
+            permission_mode=self.permission_mode,
             job_manager=self.job_manager,
             attachment_store=self.attachment_store,
             subagent_manager=self.subagent_manager,

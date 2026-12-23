@@ -1632,6 +1632,10 @@ button { cursor: pointer; }
   flex: 0 1 auto;
   min-width: 0;
 }
+.permission-picker {
+  position: relative;
+  flex: none;
+}
 
 .composer-chip {
   display: inline-flex;
@@ -1648,9 +1652,13 @@ button { cursor: pointer; }
   line-height: 1.4;
   transition: background .16s ease, color .16s ease;
 }
+.workspace-chip { max-width: min(155px, 100%); }
+.model-picker-trigger { max-width: min(215px, 100%); }
+.permission-picker-trigger { max-width: none; white-space: nowrap; }
 .composer-chip:hover:not(:disabled),
 .workspace-picker.open .composer-chip,
-.model-picker.open .composer-chip {
+.model-picker.open .composer-chip,
+.permission-picker.open .composer-chip {
   background: var(--tonal-hover);
 }
 .composer-chip:disabled { opacity: 0.55; cursor: not-allowed; }
@@ -1668,7 +1676,29 @@ button { cursor: pointer; }
   transition: transform .22s var(--ease);
 }
 .workspace-picker.open .chip-caret,
-.model-picker.open .chip-caret { transform: rotate(180deg); }
+.model-picker.open .chip-caret,
+.permission-picker.open .chip-caret { transform: rotate(180deg); }
+
+.permission-picker.is-bypass .permission-picker-trigger,
+.permission-picker-trigger.is-bypass {
+  background: var(--red-soft);
+  color: var(--red);
+  box-shadow: inset 0 0 0 1px rgba(179, 38, 30, 0.24);
+}
+.permission-picker.is-bypass .permission-picker-trigger .chip-icon,
+.permission-picker.is-bypass .permission-picker-trigger .chip-caret,
+.permission-picker-trigger.is-bypass .chip-icon,
+.permission-picker-trigger.is-bypass .chip-caret {
+  color: var(--red);
+}
+.permission-picker.is-bypass .permission-picker-trigger:hover:not(:disabled),
+.permission-picker-trigger.is-bypass:hover:not(:disabled) {
+  background: #fad2cf;
+}
+
+.permission-picker-menu {
+  width: min(296px, calc(100vw - 48px));
+}
 
 .mp-trigger-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 560; }
 .mp-trigger-effort {
@@ -1878,7 +1908,7 @@ button { cursor: pointer; }
   transition: left .28s var(--ease), width .28s var(--ease);
 }
 
-.hint { font-size: 11px; color: #8b9199; display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+.hint { display: none; }
 kbd {
   border: 1px solid #e0e4ec;
   border-bottom-width: 2px;
@@ -2870,6 +2900,60 @@ kbd {
 .update-notify-card { width: min(420px, 92vw); background: #fff; border-radius: 20px; box-shadow: 0 24px 70px rgba(15, 23, 42, .24); padding: 22px; display: flex; flex-direction: column; gap: 12px; }
 .update-notify-card p { margin: 0; color: var(--ink-2); font-size: 12.5px; line-height: 1.7; }
 .update-notify-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+.perm-default-seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 14px;
+  background: #f3f6fb;
+}
+.perm-seg-btn {
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink-2);
+  padding: 7px 10px;
+  font-size: 12px;
+  font-weight: 560;
+  transition: background .15s ease, color .15s ease, box-shadow .15s ease;
+}
+.perm-seg-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.7); color: var(--ink); }
+.perm-seg-btn.active {
+  background: #ffffff;
+  color: var(--sky-active-ink);
+  font-weight: 650;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
+}
+.perm-seg-btn[data-default-permission="bypass"].active {
+  background: var(--red-soft);
+  color: var(--red);
+  box-shadow: inset 0 0 0 1px rgba(179, 38, 30, 0.22);
+}
+.perm-seg-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.perm-default-hint { font-size: 11.5px; color: var(--muted); line-height: 1.5; }
+
+.permission-confirm-card {
+  width: min(460px, 92vw);
+}
+.permission-confirm-body {
+  padding: 16px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.permission-confirm-body p {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.7;
+}
+.permission-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
 .tools-modal-body {
   padding: 12px 18px 18px;
   overflow-y: auto;

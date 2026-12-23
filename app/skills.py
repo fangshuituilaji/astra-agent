@@ -130,20 +130,46 @@ def read_bounded_skill_text(
     return text, encoding, stat.st_size, truncated
 
 
-def resolve_skill_resource_path(skill: SkillDefinition, raw_path: str) -> tuple[Path, str]:
-    """解析并强校验技能附带资源路径仍在技能根目录内且未命中敏感文件。"""
+def resolve_skill_resource_path(
+    skill: SkillDefinition,
+    raw_path: str,
+    *,
+    bypass_permissions: bool = False,
+) -> tuple[Path, str]:
+    """解析并校验技能附带资源路径；Bypass 模式下允许绝对/父级路径与 .env 敏感文件。"""
     if not raw_path or not raw_path.strip():
         raise ToolError("invalid_path", "资源路径不能为空。")
     cleaned = raw_path.strip()
     if "\x00" in cleaned:
         raise ToolError("invalid_path", "资源路径包含非法空字符。", {"path": raw_path})
 
-    if (
+    root_real = os.path.realpath(os.path.abspath(str(skill.root_dir)))
+    is_abs_input = (
         os.path.isabs(cleaned)
         or cleaned.startswith(("/", "\\"))
         or PureWindowsPath(cleaned).is_absolute()
         or (len(cleaned) >= 2 and cleaned[1] == ":")
-    ):
+    )
+
+    if bypass_permissions:
+        candidate = (
+            cleaned if is_abs_input else os.path.abspath(os.path.join(root_real, cleaned))
+        )
+        resolved = os.path.realpath(os.path.abspath(candidate))
+        if os.path.normcase(resolved) == os.path.normcase(root_real):
+            raise ToolError(
+                "not_a_file",
+                "目标路径是技能根目录本身，请指定具体文件相对路径。",
+                {"name": skill.name, "path": raw_path},
+            )
+        display = (
+            os.path.relpath(resolved, root_real).replace(os.sep, "/")
+            if _is_within_root(root_real, resolved)
+            else resolved
+        )
+        return Path(resolved), display
+
+    if is_abs_input:
         raise ToolError(
             "path_outside_skill",
             "禁止使用绝对路径读取技能资源，必须提供相对技能根目录的路径。",
@@ -157,7 +183,6 @@ def resolve_skill_resource_path(skill: SkillDefinition, raw_path: str) -> tuple[
             {"name": skill.name, "path": raw_path},
         )
 
-    root_real = os.path.realpath(os.path.abspath(str(skill.root_dir)))
     candidate = os.path.abspath(os.path.join(root_real, cleaned))
     resolved = os.path.realpath(candidate)
 

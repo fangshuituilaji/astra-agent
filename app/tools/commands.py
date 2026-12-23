@@ -11,8 +11,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from app.tools.base import ToolContext, ToolError
-from app.tools.files import resolve_workspace
+from app.tools.base import ToolContext, ToolError, is_bypass_permissions
+from app.tools.files import resolve_path, resolve_workspace
 from app.tools.registry import ToolSpec
 
 
@@ -57,6 +57,14 @@ class RunCommandArgs(BaseModel):
         ge=0.0,
         le=10.0,
         description="仅 background=true 时生效：启动后短暂等待秒数（默认 1 秒），用于捕获启动报错或初始输出。",
+    )
+    cwd: str | None = Field(
+        default=None,
+        max_length=1_000,
+        description=(
+            "可选命令工作目录；默认使用当前会话工作目录。"
+            "Auto 模式下仅允许当前工作目录及其子目录，Bypass 模式下可指定任意已存在目录。"
+        ),
     )
 
 
@@ -177,6 +185,25 @@ async def run_command(params: RunCommandArgs, ctx: ToolContext) -> dict:
     if not command:
         raise ToolError("invalid_arguments", "命令不能为空。")
     root = resolve_workspace(ctx.workspace)
+    workdir = root
+    if params.cwd is not None and params.cwd.strip():
+        workdir = resolve_path(
+            root,
+            params.cwd,
+            allow_outside_workspace=is_bypass_permissions(ctx),
+        )
+        if not os.path.exists(workdir):
+            raise ToolError(
+                "path_not_found",
+                "指定的命令工作目录不存在。",
+                {"cwd": workdir},
+            )
+        if not os.path.isdir(workdir):
+            raise ToolError(
+                "not_a_directory",
+                "指定的命令工作目录不是目录。",
+                {"cwd": workdir},
+            )
 
     if params.background:
         if ctx.job_manager is None:
@@ -194,7 +221,7 @@ async def run_command(params: RunCommandArgs, ctx: ToolContext) -> dict:
         try:
             job = await ctx.job_manager.start(
                 command=command,
-                workspace=root,
+                workspace=workdir,
                 initial_wait=params.initial_wait_seconds,
                 on_started=on_started_cb,
             )
@@ -210,7 +237,7 @@ async def run_command(params: RunCommandArgs, ctx: ToolContext) -> dict:
         return {
             "background": True,
             **job.snapshot(),
-            "workdir": root,
+            "workdir": workdir,
             "output": log_info["output"],
             "next_offset": log_info["next_offset"],
             "truncated": log_info["truncated"],
@@ -224,7 +251,7 @@ async def run_command(params: RunCommandArgs, ctx: ToolContext) -> dict:
     try:
         process = await asyncio.create_subprocess_exec(
             *program,
-            cwd=root,
+            cwd=workdir,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -306,7 +333,7 @@ async def run_command(params: RunCommandArgs, ctx: ToolContext) -> dict:
         "encoding": stdout_encoding,
         "timed_out": timed_out,
         "timeout_seconds": params.timeout_seconds,
-        "workdir": root,
+        "workdir": workdir,
     }
 
     if timed_out:
@@ -373,7 +400,7 @@ async def stop_command(params: StopCommandArgs, ctx: ToolContext) -> dict:
 RUN_COMMAND_SPEC = ToolSpec(
     name="run_command",
     description=(
-        "在当前工作目录内执行非交互式 Shell 命令。Windows 使用 cmd.exe /c，"
+        "在指定工作目录（默认当前会话工作目录，可通过 cwd 覆盖）执行非交互式 Shell 命令。Windows 使用 cmd.exe /c，"
         "其他平台使用 /bin/sh -c。前台模式返回退出码、标准输出和标准错误，"
         f"每条输出最多保留 {MAX_COMMAND_OUTPUT_BYTES} 字节，"
         f"超时默认 {DEFAULT_TIMEOUT_SECONDS:g} 秒、最大 {MAX_TIMEOUT_SECONDS:g} 秒。"

@@ -13,6 +13,10 @@ WORKSPACE_MAX_LENGTH = 1_000
 SESSION_TITLE_MAX_LENGTH = 60
 MAX_TASK_ATTACHMENTS = 6
 
+PERMISSION_MODE_AUTO = "auto"
+PERMISSION_MODE_BYPASS = "bypass"
+PERMISSION_MODES = (PERMISSION_MODE_AUTO, PERMISSION_MODE_BYPASS)
+
 
 class TaskState(str, Enum):
     PENDING = "pending"
@@ -271,3 +275,21 @@ class SessionCompactRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     instructions: str | None = Field(default=None, max_length=2000)
+
+
+class PermissionModeRequest(BaseModel):
+    """切换指定会话的权限模式请求体。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    permission_mode: Literal["auto", "bypass"]
+    confirmed: bool = False
+
+
+class DefaultPermissionConfigRequest(BaseModel):
+    """更新新会话默认权限模式请求体。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    default_permission_mode: Literal["auto", "bypass"]
+    confirmed: bool = False

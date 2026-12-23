@@ -320,8 +320,10 @@ def snapshot_markdown_workspace_images(
     content: str,
     workspace: str,
     attachment_store: AttachmentStore | None,
+    *,
+    allow_outside_workspace: bool = False,
 ) -> dict[str, str]:
-    """将助手回复 Markdown 引用的工作区图片按当前内容落盘为不可变附件快照。"""
+    """将助手回复 Markdown 引用的图片按当前内容落盘为不可变附件快照。"""
     if not content or not workspace or attachment_store is None:
         return {}
     from app.tools.base import ToolError  # noqa: PLC0415 - 避免与 tools.files 循环导入
@@ -338,7 +340,11 @@ def snapshot_markdown_workspace_images(
         if cleaned in snapshots:
             continue
         try:
-            target = resolve_path(workspace, cleaned)
+            target = resolve_path(
+                workspace,
+                cleaned,
+                allow_outside_workspace=allow_outside_workspace,
+            )
         except ToolError:
             continue
         if not os.path.isfile(target):

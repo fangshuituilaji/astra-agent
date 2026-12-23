@@ -162,6 +162,31 @@
                   </div>
                 </div>
 
+                <div class="permission-picker" id="permissionPicker">
+                  <button class="composer-chip permission-picker-trigger" id="permissionPickerTrigger" type="button" aria-haspopup="menu" aria-expanded="false" title="切换当前会话权限模式">
+                    <svg class="chip-icon"><use href="#shield"/></svg>
+                    <span class="chip-text" id="permissionModeLabel">Auto</span>
+                    <svg class="chip-caret"><use href="#chevronDown"/></svg>
+                  </button>
+                  <div class="composer-popover permission-picker-menu" id="permissionPickerMenu" role="menu" hidden>
+                    <div class="mp-section-label">当前会话权限模式</div>
+                    <button class="mp-item active" type="button" role="menuitemradio" aria-checked="true" data-permission-mode="auto">
+                      <div class="mp-item-main">
+                        <span class="mp-item-name">Auto</span>
+                        <span class="mp-item-effort">工作目录安全边界</span>
+                      </div>
+                      <svg class="mp-item-check"><use href="#check"/></svg>
+                    </button>
+                    <button class="mp-item" type="button" role="menuitemradio" aria-checked="false" data-permission-mode="bypass">
+                      <div class="mp-item-main">
+                        <span class="mp-item-name">Bypass Permission</span>
+                        <span class="mp-item-effort">无限制 · 需确认</span>
+                      </div>
+                      <svg class="mp-item-check"><use href="#check"/></svg>
+                    </button>
+                  </div>
+                </div>
+
                 <span class="hint"><kbd>Enter</kbd> 发送 · <kbd>Shift + Enter</kbd> 换行</span>
               </div>
               <div class="buttons">
@@ -265,7 +290,7 @@
               <div class="detail-row"><span>思考强度</span><span id="effortDetail">—</span></div>
               <div class="detail-row"><span>压缩模型</span><span id="compactionModelDetail">跟随主模型</span></div>
               <div class="detail-row"><span>标题模型</span><span id="titleModelDetail">跟随主模型</span></div>
-              <div class="detail-row"><span>运行模式</span><span>本地工作区</span></div>
+              <div class="detail-row"><span>运行模式</span><span id="permissionModeDetail">Auto</span></div>
               <div class="detail-row"><span>工作目录</span><span id="dirDetail" class="dir-detail" title="">—</span></div>
               <div class="detail-row"><span>可用工具</span><span id="toolTotal">10 个</span></div>
             </div>
@@ -343,6 +368,14 @@
     </div>
     <div class="tools-modal-body">
       <div class="tools-tab-panel" id="toolsTabBuiltin" data-tools-panel="builtin">
+        <div class="tools-modal-sec">
+          <div class="tools-modal-label">新开会话默认权限</div>
+          <div class="perm-default-seg" role="radiogroup" aria-label="新开会话默认权限">
+            <button class="perm-seg-btn active" id="defaultPermAutoBtn" type="button" role="radio" aria-checked="true" aria-pressed="true" data-default-permission="auto">Auto（工作目录边界）</button>
+            <button class="perm-seg-btn" id="defaultPermBypassBtn" type="button" role="radio" aria-checked="false" aria-pressed="false" data-default-permission="bypass">Bypass Permission（无限制）</button>
+          </div>
+          <div class="perm-default-hint">仅影响新开对话；在单次对话中切换权限不会改写此默认值。</div>
+        </div>
         <div class="tools-modal-sec">
           <div class="tools-modal-label">内置工具列表</div>
           <div id="toolList"></div>
@@ -555,6 +588,26 @@
     <div class="update-notify-actions">
       <button class="mcp-action-btn" id="updateNotifyLaterBtn" type="button">稍后</button>
       <button class="mcp-action-btn primary" id="updateNotifyInstallBtn" type="button">更新</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="permissionConfirmModal" role="dialog" aria-modal="true" aria-labelledby="permissionConfirmTitle" hidden>
+  <div class="modal-backdrop" id="permissionConfirmBackdrop"></div>
+  <div class="modal-card permission-confirm-card">
+    <div class="modal-head">
+      <div class="modal-title-wrap">
+        <strong id="permissionConfirmTitle">确认开启 Bypass Permission（无限制）？</strong>
+        <span class="modal-sub" id="permissionConfirmSub">高风险权限变更 · 需要二次确认</span>
+      </div>
+      <button class="modal-close" id="permissionConfirmClose" type="button" aria-label="关闭确认">×</button>
+    </div>
+    <div class="permission-confirm-body">
+      <p id="permissionConfirmDesc">开启 Bypass Permission 后，当前会话的 Astra 及其派发的子 Agent 将解除工作目录与技能安全边界限制，可直接读写系统任意本地路径、读取 .env 等敏感文件，并通过 run_command(cwd=...) 在任意目录执行命令。请仅在完全信任当前任务与工作环境时开启。</p>
+      <div class="permission-confirm-actions">
+        <button class="mcp-action-btn" id="permissionConfirmCancelBtn" type="button">保持 Auto</button>
+        <button class="mcp-action-btn danger" id="permissionConfirmApproveBtn" type="button">确认开启</button>
+      </div>
     </div>
   </div>
 </div>

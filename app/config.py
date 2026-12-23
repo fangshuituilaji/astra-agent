@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from app.schemas import PERMISSION_MODE_AUTO, PERMISSION_MODES
 from app.sessions import atomic_write_text
 
 
@@ -388,3 +389,31 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         magpie_api_key=(values.get("MAGPIE_API_KEY") or "").strip() or None,
         magpie_gateway_file=(values.get("MAGPIE_GATEWAY_FILE") or "").strip() or None,
     )
+
+
+def normalize_permission_mode(
+    value: Any,
+    *,
+    default: str = PERMISSION_MODE_AUTO,
+) -> str:
+    """将权限模式归一化为合法档位；未知或非字符串值回退至默认档位。"""
+    if isinstance(value, str) and value in PERMISSION_MODES:
+        return value
+    return default if default in PERMISSION_MODES else PERMISSION_MODE_AUTO
+
+
+def load_default_permission_mode(config_file: Path | None = None) -> str:
+    """读取用户配置的新会话默认权限模式；缺失或损坏时回退 auto。"""
+    config = load_user_config(config_file)
+    return normalize_permission_mode(config.get("default_permission_mode"))
+
+
+def save_default_permission_mode(
+    mode: Any,
+    config_file: Path | None = None,
+) -> str:
+    """校验并将新会话默认权限模式持久化到 config.json。"""
+    if not isinstance(mode, str) or mode not in PERMISSION_MODES:
+        raise ValueError("不支持的权限模式，仅允许 auto 或 bypass。")
+    update_user_config({"default_permission_mode": mode}, config_file=config_file)
+    return mode

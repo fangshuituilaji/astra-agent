@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Any, Callable
 from uuid import uuid4
 
+from app.schemas import PERMISSION_MODE_AUTO, PERMISSION_MODES
+
 
 logger = logging.getLogger("astra.sessions")
 
@@ -347,12 +349,19 @@ class SessionStore:
                     for item in (transcript if isinstance(transcript, list) else [])
                     if isinstance(item, dict) and item.get("kind") == "tool"
                 )
+            raw_perm = record.get("permission_mode")
+            permission_mode = (
+                raw_perm
+                if isinstance(raw_perm, str) and raw_perm in PERMISSION_MODES
+                else PERMISSION_MODE_AUTO
+            )
             summaries.append(
                 {
                     "id": str(record.get("id") or ""),
                     "title": str(record.get("title") or "").strip() or "新会话",
                     "title_source": str(record.get("title_source") or "fallback"),
                     "workspace": str(record.get("workspace") or ""),
+                    "permission_mode": permission_mode,
                     "created_at": str(record.get("created_at") or ""),
                     "updated_at": str(record.get("updated_at") or ""),
                     "tool_count": tool_count,
