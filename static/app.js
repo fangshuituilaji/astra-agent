@@ -4702,9 +4702,18 @@
     const status = String(state.status || (capable ? "idle" : "unsupported"));
     const latest = state.latest_version ? `v${String(state.latest_version).replace(/^v/, "")}` : "";
     const current = state.current_version || (window.__astraVersion || "");
-    if (updateCurrentVersion) updateCurrentVersion.textContent = current ? `Astra v${String(current).replace(/^v/, "")}` : "—";
+    const localShort = String(state.local_short_commit || state.current_short_commit || "").trim();
+    const remoteShort = String(state.remote_short_commit || state.latest_short_commit || "").trim();
+    const masterShort = String(state.master_short_commit || "").trim();
+    const reason = String(state.update_reason || "");
+    if (updateCurrentVersion) {
+      const baseVer = current ? `Astra v${String(current).replace(/^v/, "")}` : "—";
+      updateCurrentVersion.textContent = current && localShort ? `${baseVer} (${localShort})` : baseVer;
+    }
     if (updateBadge) updateBadge.hidden = !(capable && state.available);
-    if (updateLatestVersion) updateLatestVersion.textContent = latest || "—";
+    if (updateLatestVersion) {
+      updateLatestVersion.textContent = latest && remoteShort ? `${latest} (${remoteShort})` : (latest || "—");
+    }
     if (updatePublishedAt) updatePublishedAt.textContent = state.published_at ? `发布时间：${state.published_at}` : "";
     if (updateAssetInfo) updateAssetInfo.textContent = state.asset_name ? `${state.asset_name} · ${formatUpdateBytes(state.asset_size)}` : "";
     if (updateReleaseNotes) updateReleaseNotes.textContent = state.release_notes || "";
@@ -4720,12 +4729,34 @@
       else if (status === "downloading") message = `正在下载更新 ${Number(state.progress) || 0}%`;
       else if (status === "installing") message = "正在安装更新，请勿关闭应用…";
       else if (status === "restart_required" || state.restart_required) message = "更新已完成，等待应用重启";
-      else if (status === "current") message = "当前已是最新版本";
-      else if (status === "asset_missing" || state.error_code === "asset_missing") message = "该版本缺少本平台安装包，请稍后重试";
-      else if (anyRunning) message = "任务正在运行，请等待任务结束后更新";
-      else if (state.error) message = `更新失败：${state.error}，可重试`;
-      else if (state.available) message = `有新版本：${latest}，可以更新`;
-      else message = "点击检查更新查看最新版本";
+      else if (status === "current") {
+        message = state.build_verified && localShort
+          ? `当前已是最新版本（已核验构建 ${localShort} 与远端一致）`
+          : "当前已是最新版本";
+      } else if (status === "master_ahead") {
+        message = `已安装最新稳定 Release ${latest || "当前版本"}，但 GitHub master 主分支已有新提交${masterShort ? `（${masterShort}）` : ""}，最新稳定包尚未包含`;
+      } else if (status === "unverified") {
+        const detail = state.master_verification_error ? `（${state.master_verification_error}）` : "";
+        message = `已匹配稳定 Release ${latest || "当前版本"}，但未完成 master 主分支提交核验${detail}`;
+      } else if (status === "asset_missing" || state.error_code === "asset_missing") {
+        message = "该版本缺少本平台安装包，请稍后重试";
+      } else if (anyRunning) {
+        message = "任务正在运行，请等待任务结束后更新";
+      } else if (state.error) {
+        message = `更新失败：${state.error}，可重试`;
+      } else if (state.available) {
+        if (reason === "build_mismatch") {
+          const localTag = localShort ? `（${localShort}）` : "";
+          const remoteTag = remoteShort ? `（${remoteShort}）` : "";
+          message = `发现同版本最新构建：${latest}${remoteTag}，与本地构建${localTag}不一致，可以更新`;
+        } else if (reason === "unverified_local_build") {
+          message = `本地软件缺少构建指纹，无法核验是否与官方 ${latest} 最新构建一致，建议更新对齐`;
+        } else {
+          message = `有新版本：${latest}，可以更新`;
+        }
+      } else {
+        message = "点击检查更新查看最新版本";
+      }
     }
     updateStatusText.textContent = message;
     updateStatusText.classList.toggle("error", Boolean(state.error) && status !== "restart_required");
@@ -4733,7 +4764,13 @@
       updateNotifyDialog.hidden = !(capable && state.reminder_visible && state.available);
       if (updateNotifyText) {
         const assetInfo = state.asset_name ? ` · ${formatUpdateBytes(state.asset_size)}` : "";
-        updateNotifyText.textContent = `当前 v${String(current).replace(/^v/, "")} · 最新 ${latest}${assetInfo}。可在「设置 → 关于与更新」中查看并更新。`;
+        if (reason === "build_mismatch" || reason === "unverified_local_build") {
+          const localTag = localShort ? ` (${localShort})` : "";
+          const remoteTag = remoteShort ? ` (${remoteShort})` : "";
+          updateNotifyText.textContent = `当前 v${String(current).replace(/^v/, "")}${localTag} · 最新可用构建 ${latest}${remoteTag}${assetInfo}。可在「设置 → 关于与更新」中查看并更新。`;
+        } else {
+          updateNotifyText.textContent = `当前 v${String(current).replace(/^v/, "")} · 最新 ${latest}${assetInfo}。可在「设置 → 关于与更新」中查看并更新。`;
+        }
       }
     }
   }
