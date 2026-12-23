@@ -16,7 +16,7 @@
 - 全量单测：`<平台 Python> -m unittest discover -s tests -q`
 - 假模型端到端服务：终端 1 运行 `<平台 Python> tests/support/fake_openai_server.py 8765`，终端 2 设置隔离 `ASTRA_HOME` 及 `DEEPSEEK_BASE_URL=http://127.0.0.1:8765/v1` 启动 `<平台 Python> -m app.main`。
 
-## 2. 聚焦测试域映射（共 **25** 个模块）
+## 2. 聚焦测试域映射（共 25 个模块）
 
 | 功能域 | 对应代码 | 聚焦测试模块 | 守住的核心底线 |
 |---|---|---|---|
@@ -33,8 +33,8 @@
 | 会话持久化、标题与并发 | `app/sessions.py`、`app/tasks.py` | `tests.test_sessions`、`tests.test_concurrent_sessions` | 原子写入、坏文件跳过、**Windows/POSIX 路径语义分组**、手动标题锁、16 并发上限与模型/草稿/停止/删除隔离 |
 | 核心可靠性与前端流畅度 | `app/agent.py`、`app/tasks.py`、`app/sessions.py`、`app/background_jobs.py`、`app/mcp.py`、`app/subagents.py`、`static/app.js`、`static/markdown.js` | `tests.test_reliability_regressions` | Agent 停止/失败后的协议交替与部分回复保留、手动压缩占用互斥、后台监控异常清理进程树、MCP 写入总超时/单行上限/资源分页、子 Agent 初始化失败释放槽位、前端思考增量 rAF 合批、会话与日志竞态隔离及未闭合 Markdown 线性处理 |
 | **桌面壳与双平台安装包** | **`app/desktop.py`、`tools/build_desktop.py`、`tools/build_installer.py`、`tools/installer_app.py`、`Astra*.spec`** | **`tests.test_desktop`、`tests.test_installer`、`tests.test_macos_packaging`** | **Windows/macOS 后端与通知、静态 SHA256、零敏感内容、MyAgent→Astra 数据/安装迁移、最小所有权卸载与危险路径拒绝、Windows WebView2 运行时完整收集与载荷校验、macOS DMG Applications 拖拽入口** |
-| **两档权限模式（Auto / Bypass Permission）** | **`app/schemas.py`、`app/config.py`、`app/tasks.py`、`app/tools/`、`app/skills.py`、`app/attachments.py`、`app/agent.py`、`app/subagents.py`、`app/main.py`、`static/`** | **`tests.test_permissions`** | **`Auto`/`Bypass` 两档常量、默认偏好验证、会话独立持久化、跨目录/软链/外部 `cwd`/Skill `.env` 放行与技术护栏保留、二次确认 `422`/运行锁 `409`、提示词缓存切换刷新、主/子 Agent 继承、前端胶囊/弹窗/状态机** |
-| **桌面在线更新** | **`app/updates.py`、`app/desktop.py`、`app/main.py`、`static/`、`tools/build_desktop.py`、`tools/build_installer.py`、`tools/installer_app.py`** | **`tests.test_updates`、`tests.test_update_ui`、`tests.test_installer`** | **官方稳定 Release 与构建一致性四重核验（同版本新构建/`master_ahead`/`ETag` 降级）、首次提醒持久化、实时进度、活动任务阻断、独立 worker 退出后安装、Mac/Windows 失败回退、worker 失效恢复、双平台校验清单合并** |
+| 两档权限模式（Auto / Bypass Permission） | `app/schemas.py`、`app/config.py`、`app/tasks.py`、`app/tools/`、`app/skills.py`、`app/attachments.py`、`app/agent.py`、`app/subagents.py`、`app/main.py`、`static/` | `tests.test_permissions` | `Auto`/`Bypass` 两档常量、默认偏好验证、会话独立持久化、跨目录/软链/外部 `cwd`/Skill `.env` 放行与技术护栏保留、二次确认 `422`/运行锁 `409`、提示词缓存切换刷新、主/子 Agent 继承、前端胶囊/弹窗/状态机 |
+| 桌面在线更新 | `app/updates.py`、`app/desktop.py`、`app/main.py`、`static/`、`tools/build_desktop.py`、`tools/build_installer.py`、`tools/installer_app.py` | `tests.test_updates`、`tests.test_update_ui`、`tests.test_installer` | 官方稳定 Release 与构建一致性四重核验（同版本新构建/`master_ahead`/`ETag` 降级）、首次提醒持久化、实时进度、活动任务阻断、独立 worker 退出后安装、Mac/Windows 失败回退、worker 失效恢复、双平台校验清单合并 |
 
 ## 3. 通用交付红线
 
