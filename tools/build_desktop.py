@@ -152,10 +152,10 @@ def collect_build_info(
             cwd=source_root,
             capture_output=True,
             text=True,
-            check=False,
+            check=True,
         )
-        if head.returncode == 0:
-            candidate = head.stdout.strip()
+        if getattr(head, "returncode", 1) == 0:
+            candidate = (getattr(head, "stdout", None) or "").strip()
             if candidate:
                 commit = candidate
                 status = subprocess.run(
@@ -163,11 +163,11 @@ def collect_build_info(
                     cwd=source_root,
                     capture_output=True,
                     text=True,
-                    check=False,
+                    check=True,
                 )
-                if status.returncode == 0:
-                    dirty = bool(status.stdout.strip())
-    except OSError:
+                if getattr(status, "returncode", 1) == 0:
+                    dirty = bool((getattr(status, "stdout", None) or "").strip())
+    except (OSError, subprocess.CalledProcessError):
         pass
     built_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     return {

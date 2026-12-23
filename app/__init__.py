@@ -1,3 +1,3 @@
 """Astra：本地运行的个人 Agent Harness。"""
 
-__version__ = "0.12.0"
+__version__ = "0.13.0"

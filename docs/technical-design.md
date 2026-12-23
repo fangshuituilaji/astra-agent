@@ -97,7 +97,9 @@ astra/
 | `GET` | `/api/models` | 可用模型目录（`?refresh=1` 强刷）与目标会话模型选择 |
 | `PATCH` | `/api/models/selection` | 按 `session_id` 切换主模型、effort、独立压缩模型与标题模型（运行中 `409`，非法 `422`） |
 | `POST` / `GET` | `/api/attachments`、`/api/attachments/{attachment_id}` | 上传（魔数校验、10 MB）与读取持久化图片附件 |
-| `GET` | `/api/workspace/file` | 工作目录沙界内位图直读（`no-store`、无 `ETag`、`nosniff`，拒 `.env`/`.svg`） |
+| `GET` | `/api/workspace/file` | 工作目录沙界内位图直读（`no-store`、无 `ETag`、`nosniff`，拒 `.env`/`.svg`；**支持可选 `?session_id=` 按会话判定是否允许读工作区外真实位图**） |
+| `PATCH` | **`/api/sessions/{session_id}/permission`** | **切换指定会话权限模式（`auto` / `bypass`，`bypass` 须 `confirmed=true`、运行中/压缩中 `409`）** |
+| `GET` / `PUT` | **`/api/permissions/default`** | **读取与持久化新会话默认权限模式到 `~/.astra/config.json`（设 `bypass` 须 `confirmed=true`）** |
 | `GET` / `POST` | `/api/jobs`、`/api/jobs/{job_id}/log`、`/api/jobs/{job_id}/stop` | 后台长耗时命令列表、日志读取与终止进程树 |
 | `GET` / `POST` / `PATCH` | `/api/skills`、`/api/skills/refresh`、`/api/skills/{name}` | 扫描全局与项目 Skills、强制刷新与启停持久化 |
 | `GET` / `POST` / `PUT` / `PATCH` / `DELETE` | `/api/mcp`、`/api/mcp/servers`、`/api/mcp/servers/{id}`、`.../toggle`、`.../reconnect`、`/api/mcp/import`、`.../prompts/{prompt}` | 全局 MCP 管理、状态/工具/Prompts 查询、启停保活、重连测试与 JSON 导入（密钥脱敏） |
@@ -119,8 +121,8 @@ astra/
 
 ## 5. 核心数据格式与状态机
 
-- 会话 JSON（`~/.astra/sessions/<session_id>.json`）：含 `version`、`id`（正则 `^[A-Za-z0-9_-]{8,64}$`）、`title`、`title_source`（`draft`/`pending`/`auto`/`fallback`/`user`）、`workspace`、`created_at`/`updated_at`、`tool_count`、`system_prompt`/`system_prompt_workspace`、`model_selection`、`last_usage`、`compaction_epoch`、`messages`、`transcript`、`subagents`。
-- 内置工具统一返回：`{"ok": true|false, "data": {}, "error": null|{"code": ..., "message": ...}, "duration_ms": 12}`（主工具含 `read_file`（支持 1 起始 `offset`/`limit` 流式按行读取、行元数据与可选 `numbered_content`，保持 `asyncio.to_thread`）、`write_file`（仅写入且保持同步：支持 `write` 整写及 `replace`/`insert`/`delete` 按行修改，保留原编码/换行风格/POSIX 权限位并复用 `replace_with_retry` 原子替换）、`list_files`、`run_command`、`command_status`、`stop_command`、`run_subagent`、`subagent_status`、`load_skill`、`read_skill_resource`，及按任务快照挂载的 `mcp__*` / `mcp_list_resources` / `mcp_read_resource`；子 Agent 挂载基础 6 工具与有效 MCP 工具/资源快照，不含递归与 Skills 工具）。
+- 会话 JSON（`~/.astra/sessions/<session_id>.json`）：含 `version`、`id`（正则 `^[A-Za-z0-9_-]{8,64}$`）、`title`、`title_source`（`draft`/`pending`/`auto`/`fallback`/`user`）、`workspace`、**`permission_mode`（`auto`/`bypass`）**、`created_at`/`updated_at`、`tool_count`、`system_prompt`/`system_prompt_workspace`/ **`system_prompt_permission_mode`**、`model_selection`、`last_usage`、`compaction_epoch`、`messages`、`transcript`、`subagents`（**快照含继承的 `permission_mode`**）。
+- 内置工具统一返回：`{"ok": true|false, "data": {}, "error": null|{"code": ..., "message": ...}, "duration_ms": 12}`（主工具含 `read_file`（支持 1 起始 `offset`/`limit` 流式按行读取、行元数据与可选 `numbered_content`，保持 `asyncio.to_thread`）、`write_file`（仅写入且保持同步：支持 `write` 整写及 `replace`/`insert`/`delete` 按行修改，保留原编码/换行风格/POSIX 权限位并复用 `replace_with_retry` 原子替换）、`list_files`、`run_command`（**支持可选 `cwd` 覆盖**）、`command_status`、`stop_command`、`run_subagent`、`subagent_status`、`load_skill`、`read_skill_resource`，及按任务快照挂载的 `mcp__*` / `mcp_list_resources` / `mcp_read_resource`；子 Agent 挂载基础 6 工具与有效 MCP 工具/资源快照，不含递归与 Skills 工具；**`ToolContext` 携 `permission_mode` 全链路透传**）。
 - 任务状态机（终态不可逆，停止操作幂等）：`pending → running → completed | failed | stopped`。
 
 ## 6. 配置项、路径分层与安全边界
@@ -137,7 +139,7 @@ astra/
 三层路径模型：`resource_root()`（只读静态资源）、`data_root()`（程序目录与兼容回退 `.env`）、`user_home_dir()`（`~/.astra/` 存放 `.env`、`config.json`、`mcp.json`、`sessions/`、`attachments/`、`jobs/`、`logs/`、`webview/`），全局 Skills 目录位于 `~/.agents/skills/`。旧 `~/.myagent/` 在首次启动时非破坏性复制迁移。
 
 全局安全红线：
-- 默认绑定 `127.0.0.1`，不对外暴露；文件与工作区接口解析真实路径后强校验位于工作目录内，阻止 `..`、绝对路径与符号链接逃逸；命令固定工作目录非交互执行且有超时与截断。
+- 默认绑定 `127.0.0.1`，不对外暴露；**`Auto` 模式下**文件与工作区接口解析真实路径后强校验位于工作目录内，阻止 `..`、绝对路径与符号链接逃逸，命令固定工作目录非交互执行；**仅当用户在当前会话（或全局默认设置）通过二次风险确认显式开启 `Bypass Permission` 后，才对对应会话及其派发子 Agent 放开跨目录/`cwd`/Skill `.env` 限制（同时持续保留防内存溢出/二进制文件/非图片 415 技术护栏）**。
 - POSIX 前台命令、后台 job 与 MCP stdio 均创建独立进程组，统一执行整组 SIGTERM → 有界等待 → SIGKILL；Windows 继续 `CREATE_NO_WINDOW` 与 `taskkill /F /T /PID`。
 - 路径分组按 Windows/POSIX 语义分别归一化；安装与卸载仅处理 Astra 所有权文件（兼容旧 MyAgent），危险路径在任何删除前拒绝。
 - `DEEPSEEK_API_KEY` 等密钥不进入前端、HTTP 响应、日志或安装包载荷（绿色版目录与安装包仅含 `.env.example`）；原始 HTML 全转义防 XSS，KaTeX 强制 `trust: false`。两平台构建还拦截 `config.json`、`mcp.json`、会话、附件、日志与 WebView 用户数据。
@@ -145,7 +147,9 @@ astra/
 
 ## 7. 开发、测试与构建命令
 
-**v0.11.0 桌面在线更新**：`app/updates.py` 仅访问官方 GitHub Releases，选择稳定正式版本与本平台资产；下载使用临时文件与流式进度，并按同版本 `Astra-update.json` 校验大小和 SHA256。桌面更新由独立 worker 在旧进程退出后执行：Mac 验证并备份实际 `Astra.app`，Windows 备份现有安装目录后调用静默覆盖升级；失败恢复备份，成功启动新版本。worker 状态与已提醒版本持久化在用户目录，失效 worker 可恢复重试；活动任务、后台命令、子 Agent、压缩和会话保存均阻止更新。
+**v0.11.0 / v0.13.0 桌面在线更新与两档权限模式**：
+- `app/updates.py` 仅访问官方 GitHub Releases（稳定正式版及对应平台资产，带 `ETag` 缓存），**并结合打包内置 `build_info.json`、安装元数据 `install_meta.json`（`build_commit`/`build_asset_sha256`）、`Astra-update.json`（顶层与分平台 `commit`/`built_at`/`sha256`）、Release tag 提交及 `master` HEAD 进行四重构建一致性核验（支持同版本新构建重装与 `master_ahead` / `unverified` 状态分级）**；下载使用临时文件与流式进度，独立 worker 在旧进程退出后备份并安装（失败回退）。
+- **`app/config.py` / `app/tasks.py` / `app/agent.py` / `app/subagents.py` / `app/tools/` / `static/` 实现两档权限模式（`Auto` / `Bypass Permission`）：设置默认权限存 `~/.astra/config.json`（`default_permission_mode`），会话各自独立持久化 `permission_mode`，切入 `bypass` 前端弹窗确认且后端强制 `confirmed=true`，`AgentRunner` 按模式隔离提示词缓存在同模式下保持前缀稳定、切换模式即时刷新**。
 
 **v0.10.2 长会话首屏置底**：`static/app.js` 在初始最近 30 条窗口插入后添加 `history-initializing`，由 `static/styles.css` 临时将窗口内条目设为 `content-visibility: visible`；同步读取真实 `scrollHeight` 后置底并同步滚动基线，下一帧恢复 `content-visibility: auto` 后立即重新置底并同步基线，避免屏外条目按 `96px` 估值及恢复优化时高度缩回造成滚动漂移。布局令牌在会话重置与窗口重建时递增，旧窗口的恢复回调不会作用于新会话；用户主动上翻与渐进补渲染规则不变。
 

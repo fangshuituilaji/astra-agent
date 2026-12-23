@@ -157,7 +157,17 @@ def _build_macos_dmg(rebuild_desktop: bool = True) -> Path:
         raise SystemExit(f"未找到安装包产物：{DMG_PATH}")
     from app import __version__
 
-    write_update_manifest(version=__version__, artifact=DMG_PATH, asset_name=DMG_PATH.name)
+    manifest_output = (
+        DMG_PATH.parent / UPDATE_MANIFEST_PATH.name
+        if DMG_PATH.parent != UPDATE_MANIFEST_PATH.parent
+        else UPDATE_MANIFEST_PATH
+    )
+    write_update_manifest(
+        version=__version__,
+        artifact=DMG_PATH,
+        asset_name=DMG_PATH.name,
+        output_path=manifest_output,
+    )
     return DMG_PATH
 
 
@@ -193,7 +203,17 @@ def build(rebuild_desktop: bool = True) -> Path:
         raise SystemExit(f"未找到安装包产物：{INSTALLER_EXE}")
     from app import __version__
 
-    write_update_manifest(version=__version__, artifact=INSTALLER_EXE, asset_name=INSTALLER_EXE.name)
+    manifest_output = (
+        INSTALLER_EXE.parent / UPDATE_MANIFEST_PATH.name
+        if INSTALLER_EXE.parent != UPDATE_MANIFEST_PATH.parent
+        else UPDATE_MANIFEST_PATH
+    )
+    write_update_manifest(
+        version=__version__,
+        artifact=INSTALLER_EXE,
+        asset_name=INSTALLER_EXE.name,
+        output_path=manifest_output,
+    )
     return INSTALLER_EXE
 
 

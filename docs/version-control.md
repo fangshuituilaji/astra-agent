@@ -1,6 +1,6 @@
 # Astra 版本控制文档
 
-> 当前最新发布版本：`v0.12.0`（对应 `app/__init__.py`）；目标版本 `v0.10.2`、`v0.11.0` 与 `v0.11.1` 待统一验收（仍标“开发中”）。
+> 当前开发目标版本：`v0.13.0`（对应 `app/__init__.py`，基于已发布 `v0.12.0`，含 `v0.10.2`、`v0.11.0`、`v0.11.1` 与 `v0.13.0`，均待统一验收并暂标“开发中”）。
 
 ## 1. 版本号与文档联动规则
 
@@ -18,9 +18,10 @@
 
 | 版本 | 日期 | 状态 | 核心主题 |
 |---|---|---|---|
+| `v0.13.0` | 2026-12-23 | 开发中 | **两档权限模式（`Auto` / `Bypass Permission`）与在线更新构建一致性核验**：输入区新增会话级权限切换胶囊与风险二次确认弹窗、设置「新开会话默认权限」持久化、系统提示词按模式隔离缓存、主/子 Agent 全链路透传与工作区外读写/图片预览/`run_command(cwd=...)`/Skills `.env` 放行；升级 `v0.11.0` 更新检测同时核对 `build_info.json` 与远端 `Astra-update.json` `commit`/`sha256`、`Release tag commit` 及 `master HEAD`，支持同版本新构建重装与 `master_ahead` 提示 |
 | `v0.12.0` | 2026-12-22 | 已发布 | 内置文件工具按行读写升级：`read_file` 支持 1 起始 `offset`/`limit` 流式按行读取（含大文件靠后定位、行元数据、可选 `cat -n` 视图 `numbered_content` 与 `asyncio.to_thread` 异步执行）；`write_file`（仅写入，不含读取，保持同步防停止后写入）支持 `mode="replace"/"insert"/"delete"` 按行修改，保留原编码与 LF/CRLF 换行风格、拒改二进制/图片/有损解码、复用 `replace_with_retry` 同目录原子替换并保留 POSIX 权限位；前端同步展示行区间与修改行数（已合并 `origin/master` 的 `v0.11.1` 极简界面改动） |
 | `v0.11.1` | 2026-12-22 | 开发中 | **极简界面与纯圆环微表收口**：移除侧栏「按工作目录分类 · 历史会话」说明文字及「设置」入口右侧 `>` 箭头（保留 `18px` 品牌与更新徽章）；首页空态精简为仅居中展示 `Hi,今天想完成什么？`（移除 eyebrow、副标题与建议快捷胶囊）；输入栏上下文微表放大至 `23×23` 并全程仅展示纯圆环占比（移除旁边百分比文字与滑出动画，悬停/点击明细卡保留完整数值） |
-| `v0.11.0` | 2026-12-21 | 开发中 | **双端桌面在线更新**：启动检查官方 GitHub 稳定 Release，每个新版本首次打开仅提醒一次，侧栏设置与「关于与更新」持续显示可更新状态；用户确认后流式下载并校验大小/SHA256，Mac 与 Windows 由独立更新器在旧应用退出后备份、安装、失败回退并重启，全程保留用户数据且不打断运行中任务 |
+| `v0.11.0` | 2026-12-21 | 开发中 | **双端桌面在线更新**：启动检查官方 GitHub 稳定 Release，每个新版本首次打开仅提醒一次，侧栏设置与「关于与更新」持续显示可更新状态；**结合本地 `build_info.json`/`install_meta.json` 构建指纹与远端 `Astra-update.json`（含 `commit` 与 `sha256`）、Release tag 指向提交及 `master` 最新提交进行一致性核验（识别同版本新构建重装、`master_ahead` 源码领先与缺失本地构建元数据场景，带 `ETag` 降级保护）**；用户确认后流式下载并校验大小/SHA256，Mac 与 Windows 由独立更新器在旧应用退出后备份、安装、失败回退并重启，全程保留用户数据且不打断运行中任务 |
 | `v0.10.2` | 2026-12-21 | 开发中 | **侧栏交互修复**：工作目录分组标题增加浅蓝紫彩色底衬以强化目录层级；长会话首屏在真实布局后直接定位最新消息，避免屏外消息高度估算导致切换时从顶部自动下滑；运行中与空闲长会话行为一致 |
 | `v0.10.1` | 2026-12-20 | 已发布 | **可靠性与交互流畅度专项**：修复手动压缩并发占用、停止/失败后上下文协议交替、后台任务异常进程清理、MCP stdio 写入超时与输出上限、资源分页循环、子 Agent 初始化失败/取消槽位泄漏；前端新增会话切换串行化与 SSE 断线状态对账、长历史批量渲染免强制布局、Thinking 增量 rAF 合批、正文长内容自适应刷新、未闭合 Markdown 线性化、后台日志阅读保护；文件工具异步线程化只保留只读操作；**界面统一更名为设置、精细图标与品牌排版、任务视图返回会话按钮、macOS DMG Applications 拖拽入口、长会话首屏最近 30 条与上翻每批 20 条渐进渲染、Windows 安装后 WebView2 运行时缺失** |
 | `v0.10.0` | 2026-12-20 | 已发布 | 新增 **macOS 与 Windows 双平台桌面交付**（Windows WebView2、macOS WKWebView、arm64 `.app` 与 `.dmg`、macOS 系统通知与标准 Dock 图标）及 **独立压缩模型/标题模型**，删除思考摘要并将 Thinking 改为工具式原文折叠；修复 **POSIX 前台/后台命令与 MCP stdio 进程树残留**、**跨平台工作目录路径归一化**，并加固 **安装/升级/卸载最小所有权清理、危险目录拒绝、快捷方式与用户数据边界及全平台产物敏感内容防护** |
@@ -48,6 +49,15 @@
 
 ---
 
+### v0.13.0（2026-12-23 · 开发中）
+
+- **两档权限模式与 `Bypass Permission` 无限制执行**（`app/schemas.py`、`app/config.py`、`app/tasks.py`、`app/tools/base.py`、`app/tools/files.py`、`app/tools/commands.py`、`app/skills.py`、`app/tools/skills.py`、`app/attachments.py`、`app/agent.py`、`app/subagents.py`、`app/tools/subagents.py`、`app/main.py`、`static/`、`tests/test_permissions.py`）：
+  - **两档独立权限与偏好持久化**：提供 `Auto`（默认，保持现有工作目录/Skill 边界）与 `Bypass Permission`（无限制模式）；会话级独立持久化 `Session.permission_mode` 并保持互不干扰；设置「内置工具」新增新开会话默认权限分段按钮（`default_permission_mode` 落盘 `~/.astra/config.json`）。
+  - **二次确认与提示词前缀缓存**：切入 `Bypass Permission`（单会话或全局默认）强制弹出二次风险确认弹窗且服务端要求 `confirmed=true`；切回 `Auto` 免确认；运行中任务锁定切换。`AgentRunner` 按 `system_prompt_permission_mode` 与工作目录联合冻结/刷新系统提示词，`Auto` 保持字节级一致。
+  - **工具与子 Agent 全链路透传**：`Bypass Permission` 下放开 `read_file`/`write_file`/`list_files`（工作区外路径、`..`、跨盘符与符号链接，保留 256 KB/1 MB/10 MB/二进制拒绝技术防线，外部路径展示为规范绝对路径）、`read_skill_resource`（允许读 `.env` 与技能根目录外文件）、`run_command(cwd=...)`（允许任意已存在目录前台/后台执行）、同步/后台子 Agent 完整继承权限模式与提示词，以及 `/api/workspace/file`（`session_id`）和助手回复外部位图不可变快照（拒绝非图片 415）。
+
+---
+
 ### v0.12.0（2026-12-22 · 已发布）
 
 基于远端 `origin/master`（`v0.11.0`，并已合并 `v0.11.1` `5ada262`）原地扩展已有「文件读写工具」能力，兼顾 Windows 与 macOS/POSIX 跨平台语义（不新增独立工具名，主/子 Agent 自动同步生效）：
@@ -58,8 +68,8 @@
 
 ### v0.11.0（2026-12-21 · 开发中）
 
-- **桌面在线更新**（`app/updates.py`、`app/desktop.py`、`app/main.py`、`static/`、`tools/build_installer.py`）：仅读取官方仓库 `fangshuituilaji/astra-agent` 最新稳定 Release 并按语义化版本比较；每个目标版本只在首次启动检查时提醒一次，关闭后侧栏设置入口与设置「关于与更新」仍显示更新。用户点击后按本平台下载固定命名资产，实时报告进度并校验同版本 URL、文件大小与 SHA256。
-- **独立更新与回退**：Mac 解析实际 `Astra.app` 并验证 Bundle Identifier；Windows 定位现有安装目录并复用 `Astra-Setup.exe --silent` 覆盖升级。独立 worker 等待旧进程退出后备份和安装，失败恢复旧版，成功启动新版；运行中任务、后台命令、子 Agent、压缩或会话保存均阻止更新。构建生成同版本合并的 `Astra-update.json` 双平台校验清单。
+- **桌面在线更新**（`app/updates.py`、`app/desktop.py`、`app/main.py`、`static/`、`tools/build_desktop.py`、`tools/build_installer.py`、`tools/installer_app.py`）：仅读取官方仓库 `fangshuituilaji/astra-agent` 最新稳定 Release 并核验可用平台资产；**同时引入构建指纹（`build_info.json` 打包内置与 `install_meta.json` `build_commit`/`build_asset_sha256`、`Astra-update.json` 顶层及分平台 `commit`/`built_at`）、Release tag 指向提交与 `master` HEAD（带 `ETag` 缓存防限流）四重一致性核验，确保“同版本号重构建”“本地无构建指纹”“分支领先未发版”场景如实提示可更新/未验证状态**。每个目标版本/构建首次启动检查仅提醒一次，关闭后侧栏设置入口与设置「关于与更新」持续显示状态；用户确认后流式下载并校验 URL、文件大小与 SHA256。
+- **独立更新与回退**：Mac 解析实际 `Astra.app` 并验证 Bundle Identifier；Windows 定位现有安装目录并复用 `Astra-Setup.exe --silent` 覆盖升级（构建与安装期校验不误杀独立更新 worker）。独立 worker 等待旧进程退出后备份和安装，失败恢复旧版，成功启动新版；运行中任务、后台命令、子 Agent、压缩或会话保存均阻止更新。构建生成同版本合并的 `Astra-update.json` 双平台校验清单。
 
 ---
 
