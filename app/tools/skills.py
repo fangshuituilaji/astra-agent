@@ -13,7 +13,7 @@ from app.skills import (
     read_bounded_skill_text,
     resolve_skill_resource_path,
 )
-from app.tools.base import ToolContext, ToolError
+from app.tools.base import ToolContext, ToolError, is_bypass_permissions
 from app.tools.registry import ToolSpec
 
 
@@ -94,7 +94,11 @@ async def read_skill_resource(
     params: ReadSkillResourceArgs, ctx: ToolContext
 ) -> dict[str, Any]:
     skill = _require_active_skill(params.name, ctx)
-    resolved_path, rel_display = resolve_skill_resource_path(skill, params.path)
+    resolved_path, rel_display = resolve_skill_resource_path(
+        skill,
+        params.path,
+        bypass_permissions=is_bypass_permissions(ctx),
+    )
 
     if os.path.isdir(resolved_path):
         raise ToolError(

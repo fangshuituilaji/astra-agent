@@ -39,7 +39,10 @@ from app.config import (
     PROJECT_ROOT,
     RESOURCE_ROOT,
     Settings,
+    load_default_permission_mode,
     load_settings,
+    normalize_permission_mode,
+    save_default_permission_mode,
     user_attachments_dir,
     user_config_file,
     user_home_dir,
@@ -55,12 +58,15 @@ from app.mcp import McpManager
 from app.model import ModelClient, ModelError
 from app.model_manager import ModelManager, ModelSelection
 from app.schemas import (
+    PERMISSION_MODE_BYPASS,
     CompactionConfigPayload,
+    DefaultPermissionConfigRequest,
     McpImportRequest,
     McpPromptGetRequest,
     McpServerPayload,
     McpServerToggleRequest,
     ModelSelectionRequest,
+    PermissionModeRequest,
     SessionCompactRequest,
     SessionRenameRequest,
     SkillToggleRequest,
@@ -152,6 +158,9 @@ def create_app(
 ) -> FastAPI:
     resolved_settings = settings or load_settings()
     tool_registry = registry or build_default_registry()
+    resolved_config_file = (
+        Path(config_file).resolve() if config_file is not None else user_config_file()
+    )
     if manager is not None:
         task_manager = manager
     else:
@@ -160,12 +169,14 @@ def create_app(
             if sessions_dir is not None
             else user_sessions_dir()
         )
-        task_manager = TaskManager(store=SessionStore(store_dir))
+        task_manager = TaskManager(
+            store=SessionStore(store_dir),
+            default_permission_provider=lambda: load_default_permission_mode(
+                config_file=resolved_config_file
+            ),
+        )
     workspace_default = (
         Path(default_workspace).resolve() if default_workspace else PROJECT_ROOT
-    )
-    resolved_config_file = (
-        Path(config_file).resolve() if config_file is not None else user_config_file()
     )
     resolved_model_manager = model_manager or ModelManager(
         settings=resolved_settings,
@@ -347,6 +358,7 @@ def create_app(
             ws_skills,
             resolved_model_manager.describe_available_models(),
             available_skills=resolved_skill_manager.prompt_index(ws_skills),
+            permission_mode=session_obj.permission_mode,
         )
         context_usage = build_context_usage_snapshot(
             messages=session_obj.messages,
@@ -363,6 +375,10 @@ def create_app(
             {
                 "version": __version__,
                 **models_info,
+                "permission_mode": session_obj.permission_mode,
+                "default_permission_mode": load_default_permission_mode(
+                    config_file=resolved_config_file
+                ),
                 "context_usage": context_usage,
                 "compaction_config": load_compaction_config(config_file=resolved_config_file),
                 "tools": active_registry.describe(),
@@ -551,16 +567,35 @@ def create_app(
     async def get_workspace_image_file(
         path: str = Query(..., min_length=1, max_length=1000),
         workspace: str | None = Query(default=None),
+        session_id: str | None = Query(default=None, max_length=64),
         v: str | None = Query(default=None, max_length=64),
     ) -> Any:
         del v
+        target_session = (
+            task_manager.get_session_by_id(session_id)
+            if session_id
+            else task_manager.session
+        )
+        if session_id and target_session is None:
+            return JSONResponse(
+                status_code=404,
+                content=_error_detail(f"会话不存在：{session_id}"),
+            )
         ws_root = (
             (workspace or "").strip()
+            or (getattr(target_session, "workspace", "") or "").strip()
             or (task_manager.session.workspace or "").strip()
             or str(app.state.default_workspace)
         )
+        allow_outside = (
+            getattr(target_session, "permission_mode", "auto") == PERMISSION_MODE_BYPASS
+        )
         try:
-            target = resolve_path(ws_root, path)
+            target = resolve_path(
+                ws_root,
+                path,
+                allow_outside_workspace=allow_outside,
+            )
         except ToolError as exc:
             status_code = 403 if exc.code == "path_outside_workspace" else 400
             return JSONResponse(status_code=status_code, content=_error_detail(exc.message))
@@ -861,6 +896,68 @@ def create_app(
             **task_manager.list_sessions_payload(),
         }
 
+    @app.patch("/api/sessions/{session_id}/permission")
+    async def set_session_permission(
+        session_id: str, payload: PermissionModeRequest
+    ) -> Any:
+        if task_manager.get_session_by_id(session_id) is None:
+            return JSONResponse(
+                status_code=404,
+                content=_error_detail(f"会话不存在：{session_id}"),
+            )
+        if payload.permission_mode == PERMISSION_MODE_BYPASS and not payload.confirmed:
+            return JSONResponse(
+                status_code=422,
+                content=_error_detail("切换到 Bypass Permission 无限制模式需要先完成二次确认。"),
+            )
+        try:
+            updated = task_manager.set_session_permission_mode(
+                session_id,
+                payload.permission_mode,
+            )
+        except TaskConflictError as exc:
+            return JSONResponse(status_code=409, content=_error_detail(str(exc)))
+        except SessionNotFoundError as exc:
+            return JSONResponse(status_code=404, content=_error_detail(str(exc)))
+        except ValueError as exc:
+            return JSONResponse(status_code=422, content=_error_detail(str(exc)))
+        return {
+            "session": updated.summary(),
+            "session_id": updated.id,
+            "permission_mode": updated.permission_mode,
+            "default_permission_mode": load_default_permission_mode(
+                config_file=resolved_config_file
+            ),
+        }
+
+    @app.get("/api/permissions/default")
+    async def get_default_permission() -> dict[str, Any]:
+        return {
+            "default_permission_mode": load_default_permission_mode(
+                config_file=resolved_config_file
+            )
+        }
+
+    @app.put("/api/permissions/default")
+    async def update_default_permission(payload: DefaultPermissionConfigRequest) -> Any:
+        if (
+            payload.default_permission_mode == PERMISSION_MODE_BYPASS
+            and not payload.confirmed
+        ):
+            return JSONResponse(
+                status_code=422,
+                content=_error_detail("将新会话默认权限模式设为 Bypass Permission 需要先完成二次确认。"),
+            )
+        try:
+            saved = save_default_permission_mode(
+                payload.default_permission_mode,
+                config_file=resolved_config_file,
+            )
+        except ValueError as exc:
+            return JSONResponse(status_code=422, content=_error_detail(str(exc)))
+        task_manager.sync_untouched_draft_permission(saved)
+        return {"default_permission_mode": saved}
+
     @app.get("/api/compaction/config")
     async def get_compaction_config() -> dict[str, Any]:
         return {
@@ -880,6 +977,7 @@ def create_app(
             ws_skills,
             resolved_model_manager.describe_available_models(),
             available_skills=resolved_skill_manager.prompt_index(ws_skills),
+            permission_mode=task_manager.session.permission_mode,
         )
         baseline = estimate_system_baseline_tokens(sys_prompt, active_registry.definitions())
         min_required = minimum_valid_fixed_tokens(baseline)
@@ -1090,6 +1188,7 @@ def create_app(
             )
 
         task_session = task_manager.get_task_session(task)
+        task_permission_mode = normalize_permission_mode(task_session.permission_mode)
         if task_session.model_selection is None and task_selection.main_model:
             task_session.model_selection = task_selection.to_dict()
             task_session.save()
@@ -1177,6 +1276,7 @@ def create_app(
             model_display=resolved_model_manager.active_model_display(selection=task_selection),
             compaction_config=load_compaction_config(config_file=resolved_config_file),
             summary_model_display=resolved_model_manager.active_compaction_display(selection=task_selection),
+            permission_mode=task_permission_mode,
         )
         task_manager.start_runner(task, runner.run())
         return {

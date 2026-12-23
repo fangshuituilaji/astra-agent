@@ -111,6 +111,7 @@ async def run_subagent_tool(args: RunSubAgentArgs, ctx: ToolContext) -> dict[str
             reasoning_effort=args.reasoning_effort,
             system_prompt=args.system_prompt,
             background=args.background,
+            permission_mode=ctx.permission_mode,
             registry=ctx.subagent_registry,
         )
     except ValueError as exc:
@@ -130,6 +131,7 @@ async def run_subagent_tool(args: RunSubAgentArgs, ctx: ToolContext) -> dict[str
             "model_display": record.model_display,
             "reasoning_effort": record.reasoning_effort,
             "background": True,
+            "permission_mode": record.permission_mode,
             "status": record.status,
             "current_step": record.current_step,
             "uses_summary_model": False,

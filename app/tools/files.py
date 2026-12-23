@@ -20,7 +20,7 @@ from app.attachments import (
     is_image_filename,
 )
 from app.sessions import replace_with_retry
-from app.tools.base import ToolContext, ToolError
+from app.tools.base import ToolContext, ToolError, is_bypass_permissions
 from app.tools.registry import ToolSpec
 
 
@@ -120,15 +120,24 @@ def resolve_workspace(workspace: str) -> str:
     return root
 
 
-def resolve_path(workspace: str, raw_path: str) -> str:
-    """解析路径并确保真实路径仍位于工作目录内。"""
+def resolve_path(
+    workspace: str,
+    raw_path: str,
+    *,
+    allow_outside_workspace: bool = False,
+) -> str:
+    """解析路径；Auto 模式强制限制在工作目录内，Bypass 模式允许访问工作目录外路径。"""
     root = resolve_workspace(workspace)
     if not raw_path or not raw_path.strip():
         raise ToolError("invalid_path", "路径不能为空。")
+    if "\x00" in raw_path:
+        raise ToolError("invalid_path", "路径包含非法空字符。", {"path": raw_path})
     candidate = raw_path.strip()
     if not os.path.isabs(candidate):
         candidate = os.path.join(root, candidate)
     resolved = os.path.realpath(os.path.abspath(candidate))
+    if allow_outside_workspace:
+        return resolved
     root_key = os.path.normcase(root)
     target_key = os.path.normcase(resolved)
     try:
@@ -150,7 +159,16 @@ def resolve_path(workspace: str, raw_path: str) -> str:
 
 def relative_display(workspace: str, target: str) -> str:
     root = resolve_workspace(workspace)
-    relative = os.path.relpath(target, root)
+    resolved_target = os.path.realpath(os.path.abspath(target))
+    root_key = os.path.normcase(root)
+    target_key = os.path.normcase(resolved_target)
+    try:
+        inside = os.path.commonpath([root_key, target_key]) == root_key
+    except ValueError:
+        inside = False
+    if not inside:
+        return resolved_target
+    relative = os.path.relpath(resolved_target, root)
     if relative == ".":
         return "."
     return relative.replace(os.sep, "/")
@@ -609,7 +627,11 @@ def _map_os_error(exc: OSError, path: str) -> ToolError:
 
 
 def _read_file_sync(params: ReadFileArgs, ctx: ToolContext) -> dict:
-    target = resolve_path(ctx.workspace, params.path)
+    target = resolve_path(
+        ctx.workspace,
+        params.path,
+        allow_outside_workspace=is_bypass_permissions(ctx),
+    )
     display = relative_display(ctx.workspace, target)
     if os.path.isdir(target):
         raise ToolError("not_a_file", "目标路径是目录，请使用 list_files 查看目录。", {"path": display})
@@ -694,7 +716,11 @@ def _read_file_sync(params: ReadFileArgs, ctx: ToolContext) -> dict:
 
 def _write_file_sync(params: WriteFileArgs, ctx: ToolContext) -> dict:
     _validate_write_params(params)
-    target = resolve_path(ctx.workspace, params.path)
+    target = resolve_path(
+        ctx.workspace,
+        params.path,
+        allow_outside_workspace=is_bypass_permissions(ctx),
+    )
     display = relative_display(ctx.workspace, target)
 
     if params.mode == "write":
@@ -829,7 +855,11 @@ def _write_file_sync(params: WriteFileArgs, ctx: ToolContext) -> dict:
 
 
 def _list_files_sync(params: ListFilesArgs, ctx: ToolContext) -> dict:
-    target = resolve_path(ctx.workspace, params.path)
+    target = resolve_path(
+        ctx.workspace,
+        params.path,
+        allow_outside_workspace=is_bypass_permissions(ctx),
+    )
     display = relative_display(ctx.workspace, target)
     if not os.path.isdir(target):
         raise ToolError("not_a_directory", "目标路径不是目录。", {"path": display})

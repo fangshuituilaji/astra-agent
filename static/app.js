@@ -37,6 +37,7 @@
   const compactionModelDetail = $("compactionModelDetail");
   const titleModelDetail = $("titleModelDetail");
   const effortDetail = $("effortDetail");
+  const permissionModeDetail = $("permissionModeDetail");
   const modelPicker = $("modelPicker");
   const modelPickerTrigger = $("modelPickerTrigger");
   const pickerModelName = $("pickerModelName");
@@ -48,6 +49,20 @@
   const modelEffortSeg = $("modelEffortSeg");
   const compactionModelList = $("compactionModelList");
   const titleModelList = $("titleModelList");
+  const permissionPicker = $("permissionPicker");
+  const permissionPickerTrigger = $("permissionPickerTrigger");
+  const permissionModeLabel = $("permissionModeLabel");
+  const permissionPickerMenu = $("permissionPickerMenu");
+  const defaultPermAutoBtn = $("defaultPermAutoBtn");
+  const defaultPermBypassBtn = $("defaultPermBypassBtn");
+  const permissionConfirmModal = $("permissionConfirmModal");
+  const permissionConfirmBackdrop = $("permissionConfirmBackdrop");
+  const permissionConfirmClose = $("permissionConfirmClose");
+  const permissionConfirmTitle = $("permissionConfirmTitle");
+  const permissionConfirmSub = $("permissionConfirmSub");
+  const permissionConfirmDesc = $("permissionConfirmDesc");
+  const permissionConfirmCancelBtn = $("permissionConfirmCancelBtn");
+  const permissionConfirmApproveBtn = $("permissionConfirmApproveBtn");
   const composerEl = $("composer");
   const composerAttachmentsEl = $("composerAttachments");
   const attachImageBtn = $("attachImageBtn");
@@ -221,7 +236,14 @@
 
   let taskId = null;
   let activeSessionId = null;
+  let currentSessionId = null;
   let activeSessionTitle = "新任务";
+  let permissionMode = "auto";
+  let defaultPermissionMode = "auto";
+  let permissionOpen = false;
+  let savingPermission = false;
+  let pendingPermissionConfirm = null;
+  let hasModelConfigError = false;
   let workspaceGroups = [];
   const collapsedGroups = new Set();
   let editingSessionId = null;
@@ -862,6 +884,7 @@
     if (ctxPopoverOpen) {
       closeModelPicker();
       setWorkspaceOpen(false);
+      setPermissionOpen(false);
     }
     if (ctxRingTrigger) {
       ctxRingTrigger.classList.toggle("open", ctxPopoverOpen);
@@ -1031,6 +1054,7 @@
     stopBtn.disabled = false;
     stopBtn.textContent = "停止";
     syncModelControlsDisabled();
+    syncPermissionControlsDisabled();
     renderContextRing();
   }
 
@@ -1187,6 +1211,7 @@
     if (workspaceOpen) {
       closeModelPicker();
       setCtxPopoverOpen(false);
+      setPermissionOpen(false);
       renderWorkspaceRecentList();
     }
     if (workspacePicker) workspacePicker.classList.toggle("open", workspaceOpen);
@@ -2622,18 +2647,20 @@
       const hasSnapshots = Boolean(
         imageSnapshots && typeof imageSnapshots === "object" && Object.keys(imageSnapshots).length
       );
+      const sid = currentSessionId || activeSessionId || "";
+      const sessQuery = sid ? `&session_id=${encodeURIComponent(sid)}` : "";
       const mdOptions = {
         workspace: ws,
         cacheBust: target.dataset.imgBust,
-      };
-      if (hasSnapshots) {
-        mdOptions.resolveImageUrl = (cleaned) => {
-          const snapped = lookupImageSnapshot(imageSnapshots, cleaned);
-          if (snapped) return snapped;
+        resolveImageUrl: (cleaned) => {
+          if (hasSnapshots) {
+            const snapped = lookupImageSnapshot(imageSnapshots, cleaned);
+            if (snapped) return snapped;
+          }
           const wsQuery = ws ? `&workspace=${encodeURIComponent(ws)}` : "";
-          return `/api/workspace/file?path=${encodeURIComponent(cleaned)}${wsQuery}`;
-        };
-      }
+          return `/api/workspace/file?path=${encodeURIComponent(cleaned)}${wsQuery}${sessQuery}`;
+        },
+      };
       target.innerHTML = renderer.renderMarkdown(text, mdOptions);
       hydrateRenderedImages(target);
       return;
@@ -3869,6 +3896,7 @@
     if (running || savingModels || refreshingModels) return;
     setWorkspaceOpen(false);
     setCtxPopoverOpen(false);
+    setPermissionOpen(false);
     pickerOpen = true;
     modelPicker.classList.add("open");
     modelPickerMenu.hidden = false;
@@ -3945,18 +3973,246 @@
     }
 
     if (data.config_error) {
+      hasModelConfigError = true;
       configBanner.hidden = false;
       configBanner.textContent = data.config_error;
       securityNote.classList.add("warn");
       securityNote.textContent = "当前没有可用的模型连接，暂无法提交任务。请启动本地 Magpie 后在对话区模型菜单点击刷新，或在 ~/.astra/.env 中配置直连参数。";
     } else {
+      hasModelConfigError = false;
       configBanner.hidden = true;
       configBanner.textContent = "";
-      securityNote.classList.remove("warn");
-      if (DEFAULT_SECURITY_NOTE_HTML) securityNote.innerHTML = DEFAULT_SECURITY_NOTE_HTML;
+      renderPermissionSecurityNote();
     }
     syncModelControlsDisabled();
     syncContextWindowWithModelState(data);
+  }
+
+  function normalizePermissionModeValue(value) {
+    return value === "bypass" ? "bypass" : "auto";
+  }
+
+  function renderPermissionSecurityNote() {
+    if (!securityNote || hasModelConfigError) return;
+    if (permissionMode === "bypass") {
+      securityNote.classList.add("warn");
+      securityNote.innerHTML = `<svg class="note-icon"><use href="#shield"/></svg>当前会话已开启 Bypass Permission（无限制）模式：已解除工作目录与技能路径边界限制，可读写任意路径与 .env 并自定义命令 cwd；服务默认只监听 127.0.0.1。`;
+    } else {
+      securityNote.classList.remove("warn");
+      if (DEFAULT_SECURITY_NOTE_HTML) securityNote.innerHTML = DEFAULT_SECURITY_NOTE_HTML;
+    }
+  }
+
+  function renderDefaultPermissionUi() {
+    const isDefaultBypass = defaultPermissionMode === "bypass";
+    if (defaultPermAutoBtn) {
+      defaultPermAutoBtn.classList.toggle("active", !isDefaultBypass);
+      defaultPermAutoBtn.setAttribute("aria-checked", String(!isDefaultBypass));
+      defaultPermAutoBtn.setAttribute("aria-pressed", String(!isDefaultBypass));
+    }
+    if (defaultPermBypassBtn) {
+      defaultPermBypassBtn.classList.toggle("active", isDefaultBypass);
+      defaultPermBypassBtn.setAttribute("aria-checked", String(isDefaultBypass));
+      defaultPermBypassBtn.setAttribute("aria-pressed", String(isDefaultBypass));
+    }
+  }
+
+  function syncPermissionControlsDisabled() {
+    const lockSession = Boolean(running || savingPermission);
+    if (lockSession && permissionOpen) setPermissionOpen(false);
+    if (permissionPickerTrigger) {
+      permissionPickerTrigger.disabled = lockSession;
+      permissionPickerTrigger.title = running
+        ? "任务运行中，暂不可切换权限模式"
+        : "切换当前会话权限模式";
+    }
+    if (defaultPermAutoBtn) defaultPermAutoBtn.disabled = savingPermission;
+    if (defaultPermBypassBtn) defaultPermBypassBtn.disabled = savingPermission;
+  }
+
+  function renderPermissionUi() {
+    const isBypass = permissionMode === "bypass";
+    if (permissionModeLabel) {
+      permissionModeLabel.textContent = isBypass ? "Bypass Permission" : "Auto";
+    }
+    if (permissionModeDetail) {
+      permissionModeDetail.textContent = isBypass ? "Bypass Permission" : "Auto";
+    }
+    if (permissionPicker) {
+      permissionPicker.classList.toggle("is-bypass", isBypass);
+    }
+    if (permissionPickerTrigger) {
+      permissionPickerTrigger.classList.toggle("is-bypass", isBypass);
+    }
+    if (permissionPickerMenu) {
+      permissionPickerMenu.querySelectorAll("[data-permission-mode]").forEach((item) => {
+        const active = item.dataset.permissionMode === permissionMode;
+        item.classList.toggle("active", active);
+        item.setAttribute("aria-checked", String(active));
+      });
+    }
+    renderDefaultPermissionUi();
+    renderPermissionSecurityNote();
+    syncPermissionControlsDisabled();
+  }
+
+  function applyPermissionState(state) {
+    if (!state || typeof state !== "object") return;
+    const sess = state.session && typeof state.session === "object" ? state.session : null;
+    if (sess && sess.id) {
+      currentSessionId = sess.id;
+    }
+    if (sess && typeof sess.permission_mode === "string") {
+      permissionMode = normalizePermissionModeValue(sess.permission_mode);
+    } else if (typeof state.permission_mode === "string") {
+      permissionMode = normalizePermissionModeValue(state.permission_mode);
+    }
+    if (typeof state.default_permission_mode === "string") {
+      defaultPermissionMode = normalizePermissionModeValue(state.default_permission_mode);
+    }
+    renderPermissionUi();
+  }
+
+  function setPermissionOpen(open) {
+    if (open && (running || savingPermission)) return;
+    permissionOpen = Boolean(open);
+    if (permissionPicker) permissionPicker.classList.toggle("open", permissionOpen);
+    if (permissionPickerMenu) permissionPickerMenu.hidden = !permissionOpen;
+    if (permissionPickerTrigger) {
+      permissionPickerTrigger.setAttribute("aria-expanded", String(permissionOpen));
+    }
+    if (permissionOpen) {
+      setWorkspaceOpen(false);
+      closeModelPicker();
+      setCtxPopoverOpen(false);
+    }
+  }
+
+  function openPermissionConfirmModal(kind, targetMode) {
+    pendingPermissionConfirm = { kind, mode: targetMode };
+    if (permissionConfirmTitle) {
+      permissionConfirmTitle.textContent = kind === "default"
+        ? "确认将新会话默认设为 Bypass Permission？"
+        : "确认开启 Bypass Permission（无限制）？";
+    }
+    if (permissionConfirmSub) {
+      permissionConfirmSub.textContent = kind === "default"
+        ? "全局默认偏好变更 · 需要二次确认"
+        : "高风险权限变更 · 需要二次确认";
+    }
+    if (permissionConfirmDesc) {
+      permissionConfirmDesc.textContent = kind === "default"
+        ? "将全局默认权限设为 Bypass Permission 后，今后新开对话将默认处于无限制模式（已有会话保持各自原设置不变）。"
+        : "开启 Bypass Permission 后，当前会话的 Astra 及其派发的子 Agent 将解除工作目录与技能安全边界限制，可直接读写系统任意本地路径、读取 .env 等敏感文件，并通过 run_command(cwd=...) 在任意目录执行命令。请仅在完全信任当前任务与工作环境时开启。";
+    }
+    if (permissionConfirmModal) permissionConfirmModal.hidden = false;
+  }
+
+  function closePermissionConfirmModal() {
+    pendingPermissionConfirm = null;
+    if (permissionConfirmModal) permissionConfirmModal.hidden = true;
+  }
+
+  async function commitSessionPermission(mode, confirmed) {
+    const sid = currentSessionId || activeSessionId;
+    if (!sid || savingPermission || running) return;
+    savingPermission = true;
+    syncPermissionControlsDisabled();
+    try {
+      const response = await fetch(`/api/sessions/${encodeURIComponent(sid)}/permission`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          permission_mode: mode,
+          confirmed: Boolean(confirmed),
+        }),
+      });
+      const payload = await readJson(response);
+      if (!response.ok) {
+        throw new Error(payload.detail || `切换权限模式失败（HTTP ${response.status}）`);
+      }
+      permissionMode = normalizePermissionModeValue(payload.permission_mode || mode);
+      if (typeof payload.default_permission_mode === "string") {
+        defaultPermissionMode = normalizePermissionModeValue(payload.default_permission_mode);
+      }
+      renderPermissionUi();
+      showToast(
+        permissionMode === "bypass"
+          ? "当前会话已切换为 Bypass Permission（无限制）"
+          : "当前会话已切换回 Auto 权限模式",
+        { variant: permissionMode === "bypass" ? "warn" : "success" },
+      );
+    } catch (err) {
+      showToast(err.message, { variant: "error" });
+    } finally {
+      savingPermission = false;
+      syncPermissionControlsDisabled();
+    }
+  }
+
+  async function commitDefaultPermission(mode, confirmed) {
+    if (savingPermission) return;
+    savingPermission = true;
+    syncPermissionControlsDisabled();
+    try {
+      const response = await fetch("/api/permissions/default", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          default_permission_mode: mode,
+          confirmed: Boolean(confirmed),
+        }),
+      });
+      const payload = await readJson(response);
+      if (!response.ok) {
+        throw new Error(payload.detail || `保存默认权限失败（HTTP ${response.status}）`);
+      }
+      defaultPermissionMode = normalizePermissionModeValue(payload.default_permission_mode || mode);
+      renderPermissionUi();
+      showToast(
+        defaultPermissionMode === "bypass"
+          ? "新开会话默认权限已设为 Bypass Permission"
+          : "新开会话默认权限已设为 Auto",
+        { variant: defaultPermissionMode === "bypass" ? "warn" : "success" },
+      );
+    } catch (err) {
+      showToast(err.message, { variant: "error" });
+    } finally {
+      savingPermission = false;
+      syncPermissionControlsDisabled();
+    }
+  }
+
+  function handleSessionPermissionSelect(nextMode) {
+    const normalized = normalizePermissionModeValue(nextMode);
+    setPermissionOpen(false);
+    if (running || savingPermission || normalized === permissionMode) return;
+    if (normalized === "bypass") {
+      openPermissionConfirmModal("session", "bypass");
+      return;
+    }
+    commitSessionPermission("auto", false);
+  }
+
+  function handleDefaultPermissionSelect(nextMode) {
+    const normalized = normalizePermissionModeValue(nextMode);
+    if (savingPermission || normalized === defaultPermissionMode) return;
+    if (normalized === "bypass") {
+      openPermissionConfirmModal("default", "bypass");
+      return;
+    }
+    commitDefaultPermission("auto", false);
+  }
+
+  async function approvePermissionConfirm() {
+    const pending = pendingPermissionConfirm;
+    if (!pending) return;
+    closePermissionConfirmModal();
+    if (pending.kind === "default") {
+      await commitDefaultPermission(pending.mode, true);
+    } else {
+      await commitSessionPermission(pending.mode, true);
+    }
   }
 
   async function refreshModels() {
@@ -4033,6 +4289,7 @@
       updateState.current_version = state.version;
     }
     applyModelState(state);
+    applyPermissionState(state);
     if (state.context_usage) {
       applyContextUsage(state.context_usage);
     } else {
@@ -4573,6 +4830,8 @@
     const transcript = session.transcript || [];
     const hasContent = Boolean(session.has_content || transcript.length);
     activeSessionId = hasContent ? (session.id || null) : null;
+    if (session.id) currentSessionId = session.id;
+    applyPermissionState(state);
     if (Array.isArray(state.running_sessions)) {
       seedTrackedRunningTasks(state.running_sessions);
       renderRunningSessions(state.running_sessions);
@@ -5401,6 +5660,7 @@
       specBox.appendChild(row);
     };
     addSpecRow("定义模型", `${detail.model || modelLabel}${effText ? `（思考强度：${effText}）` : ""} · 由主模型定义，不可修改`);
+    addSpecRow("权限模式", detail.permission_mode === "bypass" ? "Bypass Permission（继承无限制）" : "Auto（工作目录边界）");
     addSpecRow("辅助模型", "不使用（子 Agent 直接保留思考原文）");
     addSpecRow("任务目标", detail.prompt || "");
     if (detail.system_prompt) addSpecRow("附加约束", detail.system_prompt);
@@ -5908,6 +6168,7 @@
       autoSize();
       taskId = payload.task_id;
       if (resolvedSessId) {
+        currentSessionId = resolvedSessId;
         activeSessionId = resolvedSessId;
         sessionDrafts.delete(draftKeyForSession(activeSessionId));
       }
@@ -5977,6 +6238,7 @@
       closeSlashMenu();
       taskId = null;
       activeSessionId = null;
+      currentSessionId = (payload.session && payload.session.id) ? payload.session.id : null;
       turnHasOutput = false;
       clearStreamingMessages();
       toolCards.clear();
@@ -5990,6 +6252,7 @@
       if (Array.isArray(payload.models)) {
         applyModelState(payload);
       }
+      applyPermissionState(payload);
       startedAt = null;
       finishedAt = null;
       stopTimer(null);
@@ -6198,6 +6461,43 @@
     if (modelPickerMenu) {
       modelPickerMenu.addEventListener("click", (event) => event.stopPropagation());
     }
+    if (permissionPickerTrigger) {
+      permissionPickerTrigger.addEventListener("click", (event) => {
+        event.stopPropagation();
+        setPermissionOpen(!permissionOpen);
+      });
+    }
+    if (permissionPickerMenu) {
+      permissionPickerMenu.addEventListener("click", (event) => event.stopPropagation());
+      permissionPickerMenu.querySelectorAll("[data-permission-mode]").forEach((btn) => {
+        btn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          handleSessionPermissionSelect(btn.dataset.permissionMode);
+        });
+      });
+    }
+    if (defaultPermAutoBtn) {
+      defaultPermAutoBtn.addEventListener("click", () => {
+        handleDefaultPermissionSelect("auto");
+      });
+    }
+    if (defaultPermBypassBtn) {
+      defaultPermBypassBtn.addEventListener("click", () => {
+        handleDefaultPermissionSelect("bypass");
+      });
+    }
+    if (permissionConfirmBackdrop) {
+      permissionConfirmBackdrop.addEventListener("click", closePermissionConfirmModal);
+    }
+    if (permissionConfirmClose) {
+      permissionConfirmClose.addEventListener("click", closePermissionConfirmModal);
+    }
+    if (permissionConfirmCancelBtn) {
+      permissionConfirmCancelBtn.addEventListener("click", closePermissionConfirmModal);
+    }
+    if (permissionConfirmApproveBtn) {
+      permissionConfirmApproveBtn.addEventListener("click", approvePermissionConfirm);
+    }
     if (ctxRingTrigger) {
       ctxRingTrigger.addEventListener("click", (event) => {
         event.stopPropagation();
@@ -6217,6 +6517,9 @@
       if (pickerOpen && modelPicker && (!(event.target instanceof Node) || !modelPicker.contains(event.target))) {
         closeModelPicker();
       }
+      if (permissionOpen && permissionPicker && (!(event.target instanceof Node) || !permissionPicker.contains(event.target))) {
+        setPermissionOpen(false);
+      }
       if (workspaceOpen && workspacePicker && (!(event.target instanceof Node) || !workspacePicker.contains(event.target))) {
         setWorkspaceOpen(false);
       }
@@ -6229,6 +6532,14 @@
     });
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
+        if (permissionConfirmModal && !permissionConfirmModal.hidden) {
+          closePermissionConfirmModal();
+          return;
+        }
+        if (permissionOpen) {
+          setPermissionOpen(false);
+          return;
+        }
         if (slashMenuOpen) {
           closeSlashMenu();
           return;

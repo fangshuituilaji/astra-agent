@@ -10,7 +10,7 @@ from typing import Any, Callable
 from uuid import uuid4
 
 from app.events import Event, utc_now_iso
-from app.schemas import TaskState
+from app.schemas import PERMISSION_MODE_AUTO, PERMISSION_MODES, TaskState
 from app.sessions import (
     SessionStore,
     fallback_session_title,
@@ -51,6 +51,8 @@ class Session:
     workspace: str = ""
     system_prompt: str | None = None
     system_prompt_workspace: str = ""
+    system_prompt_permission_mode: str = ""
+    permission_mode: str = PERMISSION_MODE_AUTO
     model_selection: dict[str, Any] | None = None
     messages: list[dict[str, Any]] = field(default_factory=list)
     transcript: list[dict[str, Any]] = field(default_factory=list)
@@ -62,6 +64,9 @@ class Session:
     updated_at: str = field(default_factory=utc_now_iso)
     _on_change: Callable[[Session], None] | None = field(
         default=None, repr=False, compare=False
+    )
+    _permission_overridden: bool = field(
+        default=False, repr=False, compare=False
     )
 
     @property
@@ -80,6 +85,7 @@ class Session:
             "title": self.title,
             "title_source": self.title_source,
             "workspace": self.workspace,
+            "permission_mode": self.permission_mode,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "tool_count": self.tool_count,
@@ -92,6 +98,7 @@ class Session:
             "title": self.title,
             "title_source": self.title_source,
             "workspace": self.workspace,
+            "permission_mode": self.permission_mode,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "tool_count": self.tool_count,
@@ -102,6 +109,10 @@ class Session:
         if self.system_prompt:
             payload["system_prompt"] = self.system_prompt
             payload["system_prompt_workspace"] = self.system_prompt_workspace
+            if self.system_prompt_permission_mode:
+                payload["system_prompt_permission_mode"] = (
+                    self.system_prompt_permission_mode
+                )
         if self.model_selection:
             payload["model_selection"] = (
                 copy.deepcopy(self.model_selection)
@@ -136,6 +147,19 @@ class Session:
             else None
         )
         system_prompt_workspace = str(data.get("system_prompt_workspace") or "")
+        raw_permission_mode = data.get("permission_mode")
+        permission_mode = (
+            raw_permission_mode
+            if isinstance(raw_permission_mode, str)
+            and raw_permission_mode in PERMISSION_MODES
+            else PERMISSION_MODE_AUTO
+        )
+        raw_sp_perm = data.get("system_prompt_permission_mode")
+        system_prompt_permission_mode = (
+            raw_sp_perm
+            if isinstance(raw_sp_perm, str) and raw_sp_perm in PERMISSION_MODES
+            else ""
+        )
         raw_last_usage = data.get("last_usage")
         last_usage = (
             copy.deepcopy(raw_last_usage)
@@ -161,6 +185,8 @@ class Session:
             workspace=str(data.get("workspace") or ""),
             system_prompt=system_prompt,
             system_prompt_workspace=system_prompt_workspace,
+            system_prompt_permission_mode=system_prompt_permission_mode,
+            permission_mode=permission_mode,
             model_selection=model_selection,
             messages=sanitize_loaded_messages(list(data.get("messages") or [])),
             transcript=transcript,
@@ -172,13 +198,21 @@ class Session:
             updated_at=updated_at,
         )
 
-    def reset(self) -> None:
+    def reset(self, default_permission_mode: str = PERMISSION_MODE_AUTO) -> None:
         self.id = uuid4().hex
         self.title = "新会话"
         self.title_source = "draft"
         self.workspace = ""
         self.system_prompt = None
         self.system_prompt_workspace = ""
+        self.system_prompt_permission_mode = ""
+        self.permission_mode = (
+            default_permission_mode
+            if isinstance(default_permission_mode, str)
+            and default_permission_mode in PERMISSION_MODES
+            else PERMISSION_MODE_AUTO
+        )
+        self._permission_overridden = False
         self.model_selection = None
         self.messages.clear()
         self.transcript.clear()
@@ -604,8 +638,14 @@ class TaskRecord:
 class TaskManager:
     """管理多会话并发运行任务与持久化多会话（同一会话内互斥，跨会话可并行）。"""
 
-    def __init__(self, store: SessionStore | None = None) -> None:
+    def __init__(
+        self,
+        store: SessionStore | None = None,
+        *,
+        default_permission_provider: Callable[[], str] | None = None,
+    ) -> None:
         self.store = store
+        self._default_permission_provider = default_permission_provider
         self._memory_records: dict[str, dict[str, Any]] = {}
         self._summaries: dict[str, dict[str, Any]] = {}
         self._live_sessions: dict[str, Session] = {}
@@ -618,8 +658,18 @@ class TaskManager:
         if self.store is not None:
             self._load_existing_summaries()
 
+    def _resolve_default_permission_mode(self) -> str:
+        if self._default_permission_provider is not None:
+            try:
+                raw = self._default_permission_provider()
+            except Exception:  # noqa: BLE001
+                return PERMISSION_MODE_AUTO
+            if isinstance(raw, str) and raw in PERMISSION_MODES:
+                return raw
+        return PERMISSION_MODE_AUTO
+
     def _new_draft_session(self) -> Session:
-        session = Session()
+        session = Session(permission_mode=self._resolve_default_permission_mode())
         session._on_change = self.persist_session
         return session
 
@@ -830,6 +880,48 @@ class TaskManager:
             loaded.save()
         return loaded
 
+    def set_session_permission_mode(
+        self,
+        session_id: str | None,
+        mode: str,
+    ) -> Session:
+        """为单个会话设置并持久化权限模式（不影响其他会话与全局默认值）。"""
+        if not isinstance(mode, str) or mode not in PERMISSION_MODES:
+            raise ValueError("不支持的权限模式，仅允许 auto 或 bypass。")
+        target_session_id = session_id or self.session.id
+        if self.is_session_running(target_session_id):
+            raise TaskConflictError("当前会话正在运行任务，暂不支持切换权限模式。")
+        if self.is_session_compacting(target_session_id):
+            raise TaskConflictError("该会话正在压缩上下文，请稍候再切换权限模式。")
+
+        if not session_id or session_id == self.session.id:
+            target = self.session
+        elif session_id in self._live_sessions:
+            target = self._live_sessions[session_id]
+        else:
+            record = self._load_stored_record(session_id)
+            if record is None:
+                raise SessionNotFoundError(f"会话不存在：{session_id}")
+            target = Session.from_dict(record)
+            target._on_change = self.persist_session
+
+        target.permission_mode = mode
+        target._permission_overridden = True
+        if target.has_content:
+            target.save()
+        return target
+
+    def sync_untouched_draft_permission(self, default_mode: str) -> None:
+        """更新全局默认权限模式时，若当前是尚未手动改写且为空的草稿，则同步刷新之。"""
+        if (
+            not self.session.has_content
+            and not self.session._permission_overridden
+            and not self.is_session_running(self.session.id)
+            and isinstance(default_mode, str)
+            and default_mode in PERMISSION_MODES
+        ):
+            self.session.permission_mode = default_mode
+
     def _resolve_target_session(
         self,
         *,
@@ -850,6 +942,8 @@ class TaskManager:
             return loaded
         if create_new_session:
             if not self.session.has_content and not self.is_session_running(self.session.id):
+                if not self.session._permission_overridden:
+                    self.session.permission_mode = self._resolve_default_permission_mode()
                 return self.session
             if self.session.has_content:
                 self.persist_session(self.session)
@@ -1154,12 +1248,15 @@ class TaskManager:
                 "title": target.title,
                 "title_source": target.title_source,
                 "workspace": target.workspace,
+                "permission_mode": target.permission_mode,
                 "created_at": target.created_at,
                 "updated_at": target.updated_at,
                 "tool_count": target.tool_count,
                 "has_content": target.has_content,
                 "transcript": list(target.transcript),
             },
+            "permission_mode": target.permission_mode,
+            "default_permission_mode": self._resolve_default_permission_mode(),
             "sessions": listing["sessions"],
             "workspace_groups": listing["workspace_groups"],
             "running_sessions": listing["running_sessions"],

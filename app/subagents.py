@@ -14,9 +14,10 @@ import time
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, TypeVar
 from uuid import uuid4
 
+from app.config import normalize_permission_mode
 from app.events import utc_now_iso
 from app.model import ModelClient, ModelError
-from app.schemas import ToolCallRequest
+from app.schemas import PERMISSION_MODE_AUTO, PERMISSION_MODE_BYPASS, PERMISSION_MODES, ToolCallRequest
 from app.tools.base import ToolContext, extract_tool_images
 from app.tools.commands import terminate_process
 from app.tools.registry import ToolRegistry, build_subagent_registry
@@ -46,13 +47,24 @@ class SubAgentStopped(Exception):
     """子 Agent 已被停止（随主任务停止或服务关闭）。"""
 
 
-def build_subagent_system_prompt(workspace: str, custom_prompt: str | None = None) -> str:
+def build_subagent_system_prompt(
+    workspace: str,
+    custom_prompt: str | None = None,
+    permission_mode: str = PERMISSION_MODE_AUTO,
+) -> str:
+    mode = normalize_permission_mode(permission_mode)
+    boundary_rule = (
+        "2. 当前继承主会话的 Bypass Permission（无限制）权限模式：read_file、write_file、list_files "
+        "可访问当前工作目录外的本地绝对/父级路径，run_command 可通过可选 cwd 参数在任意已存在目录中执行命令。\n"
+        if mode == PERMISSION_MODE_BYPASS
+        else "2. 文件路径优先使用相对工作目录的路径；所有操作都限制在当前工作目录内。\n"
+    )
     base = (
         "你是 Astra 派发的子 Agent，负责在指定工作目录内独立完成主 Agent 分配的子任务。\n"
         f"当前工作目录：{workspace}\n\n"
         "工作规则：\n"
         "1. 使用提供的工具读取文件（支持文本与常见图片）、写入文件、列出目录或执行命令，不要编造工具结果。\n"
-        "2. 文件路径优先使用相对工作目录的路径；所有操作都限制在当前工作目录内。\n"
+        f"{boundary_rule}"
         "3. 普通短命令直接调用 run_command 执行；长耗时命令可使用 run_command(background=true) 并用 command_status / stop_command 管理；不要执行需要交互输入的命令。\n"
         "4. 每次工具调用后根据返回结果决定下一步，直至完成任务目标。\n"
         "5. 工具失败时说明可读原因并调整方案或如实汇报。\n"
@@ -155,6 +167,8 @@ def sanitize_loaded_subagents(records: list[dict[str, Any]]) -> list[dict[str, A
             item["transcript"] = []
         item["user_modifiable"] = False
         item["uses_summary_model"] = False
+        if item.get("permission_mode") not in PERMISSION_MODES:
+            item["permission_mode"] = PERMISSION_MODE_AUTO
         cleaned.append(item)
     return cleaned
 
@@ -192,6 +206,7 @@ class SubAgentRecord:
     reasoning_effort: str | None = None
     system_prompt: str | None = None
     background: bool = False
+    permission_mode: str = PERMISSION_MODE_AUTO
     status: str = "pending"
     created_at: str = field(default_factory=utc_now_iso)
     started_at: str | None = None
@@ -250,6 +265,7 @@ class SubAgentRecord:
             "model_source": self.model_source,
             "reasoning_effort": self.reasoning_effort,
             "background": self.background,
+            "permission_mode": self.permission_mode,
             "status": self.status,
             "created_at": self.created_at,
             "started_at": self.started_at,
@@ -394,6 +410,7 @@ class SubAgentManager:
         reasoning_effort: str | None = None,
         system_prompt: str | None = None,
         background: bool = False,
+        permission_mode: str = PERMISSION_MODE_AUTO,
         registry: ToolRegistry | None = None,
     ) -> SubAgentRecord:
         if self._running_count() >= MAX_CONCURRENT_SUBAGENTS:
@@ -410,6 +427,7 @@ class SubAgentManager:
         resolved_display = str(meta.get("model_display") or resolved_model)
         resolved_source = str(meta.get("model_source") or "direct")
         resolved_effort = meta.get("reasoning_effort")
+        resolved_permission_mode = normalize_permission_mode(permission_mode)
 
         record = SubAgentRecord(
             subagent_id=subagent_id,
@@ -425,6 +443,7 @@ class SubAgentManager:
             model_source=resolved_source,
             reasoning_effort=resolved_effort,
             background=bool(background),
+            permission_mode=resolved_permission_mode,
             status="pending",
             current_step="准备启动",
         )
@@ -809,7 +828,9 @@ class SubAgentManager:
             {
                 "role": "system",
                 "content": build_subagent_system_prompt(
-                    record.workspace, record.system_prompt
+                    record.workspace,
+                    record.system_prompt,
+                    permission_mode=record.permission_mode,
                 ),
             },
             {"role": "user", "content": record.prompt},
@@ -1121,6 +1142,7 @@ class SubAgentManager:
                 ToolContext(
                     workspace=record.workspace,
                     task=record._tool_task,  # type: ignore[arg-type]
+                    permission_mode=record.permission_mode,
                     job_manager=self.job_manager,
                     attachment_store=self.attachment_store,
                 ),
