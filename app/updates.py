@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import hashlib
+import inspect
 import json
 import os
 import platform as runtime_platform
@@ -13,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,6 +28,7 @@ from app.sessions import atomic_write_text
 
 OFFICIAL_REPOSITORY = "fangshuituilaji/astra-agent"
 RELEASES_URL = f"https://api.github.com/repos/{OFFICIAL_REPOSITORY}/releases?per_page=100"
+MASTER_COMMIT_URL = f"https://api.github.com/repos/{OFFICIAL_REPOSITORY}/commits/master"
 MANIFEST_NAME = "Astra-update.json"
 MAC_ASSET_NAME = "Astra-macOS-arm64.dmg"
 WINDOWS_ASSET_NAME = "Astra-Setup.exe"
@@ -53,9 +57,20 @@ def _validate_official_url(url: str) -> None:
     parsed = urlparse(url)
     if parsed.scheme != "https" or parsed.username or parsed.password or parsed.port not in (None, 443):
         raise UpdateError("更新地址必须使用官方 HTTPS 地址", code="unsafe_url")
+    segments = [part for part in parsed.path.split("/") if part]
+    if ".." in segments:
+        raise UpdateError("拒绝非法更新路径", code="unsafe_url")
     release_prefix = f"/{OFFICIAL_REPOSITORY}/releases/download/"
     if parsed.hostname == "api.github.com":
-        if parsed.path != f"/repos/{OFFICIAL_REPOSITORY}/releases":
+        allowed_prefixes = (
+            f"/repos/{OFFICIAL_REPOSITORY}/commits/",
+            f"/repos/{OFFICIAL_REPOSITORY}/git/ref/tags/",
+            f"/repos/{OFFICIAL_REPOSITORY}/compare/",
+        )
+        if parsed.path != f"/repos/{OFFICIAL_REPOSITORY}/releases" and not any(
+            parsed.path.startswith(prefix) and len(parsed.path) > len(prefix)
+            for prefix in allowed_prefixes
+        ):
             raise UpdateError("拒绝非官方更新接口", code="unsafe_url")
     elif parsed.hostname == "github.com":
         if not parsed.path.startswith(release_prefix):
@@ -78,14 +93,35 @@ def asset_release_url(asset: UpdateAsset, release_tag: str) -> str:
     return asset.browser_download_url
 
 
+def _open_official_url(
+    url: str,
+    *,
+    headers: dict[str, str],
+    timeout: float,
+) -> tuple[bytes, Any]:
+    for attempt in range(2):
+        request = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return response.read(), getattr(response, "headers", None)
+        except urllib.error.HTTPError:
+            raise
+        except (OSError, ValueError) as exc:
+            if attempt == 0:
+                time.sleep(0.15)
+                continue
+            raise exc
+    raise RuntimeError("unreachable")
+
+
 def urlopen_bytes(url: str, timeout: float = 30.0) -> bytes:
-    request = urllib.request.Request(
-        url,
-        headers={"Accept": "application/vnd.github+json", "User-Agent": "Astra-Desktop-Updater"},
-    )
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.read()
+        payload, _headers = _open_official_url(
+            url,
+            headers={"Accept": "application/vnd.github+json", "User-Agent": "Astra-Desktop-Updater"},
+            timeout=timeout,
+        )
+        return payload
     except (OSError, ValueError) as exc:
         raise UpdateError(f"无法读取更新信息：{exc}", code="network_error") from exc
 
@@ -129,19 +165,97 @@ class ReleaseInfo:
         )
 
 
+def _parse_iso_epoch(value: str) -> float:
+    cleaned = str(value or "").strip()
+    if not cleaned:
+        return 0.0
+    if cleaned.endswith("Z"):
+        cleaned = cleaned[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(cleaned).timestamp()
+    except ValueError:
+        return 0.0
+
+
 def select_latest_stable_release(releases: list[dict[str, Any]]) -> ReleaseInfo:
-    candidates: list[tuple[tuple[int, int, int], ReleaseInfo]] = []
+    candidates: list[tuple[tuple[tuple[int, int, int], float], ReleaseInfo]] = []
     for payload in releases:
         if not isinstance(payload, dict) or payload.get("draft") or payload.get("prerelease"):
             continue
         release = ReleaseInfo.from_dict(payload)
         try:
-            candidates.append((parse_version(release.tag_name), release))
+            key = (parse_version(release.tag_name), _parse_iso_epoch(release.published_at))
+            candidates.append((key, release))
         except ValueError:
             continue
     if not candidates:
         raise UpdateError("未找到稳定正式版本", code="release_missing")
     return max(candidates, key=lambda item: item[0])[1]
+
+
+def _extract_commit_sha(raw: Any) -> str:
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8")
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if stripped.startswith("{"):
+            try:
+                raw = json.loads(stripped)
+            except ValueError:
+                return ""
+        else:
+            return stripped if re.fullmatch(r"[0-9a-fA-F]{7,40}", stripped) else ""
+    if isinstance(raw, dict):
+        sha = str(raw.get("sha") or raw.get("commit") or "").strip()
+        if not sha and isinstance(raw.get("object"), dict):
+            sha = str(raw["object"].get("sha") or "").strip()
+        return sha
+    return ""
+
+
+def _fetch_official_commit(
+    url: str,
+    *,
+    transport: Callable[..., bytes] | None = None,
+    etag: str | None = None,
+    cached_commit: str = "",
+    timeout: float = 10.0,
+) -> tuple[str, str]:
+    _validate_official_url(url)
+    if transport is not None and transport is not urlopen_bytes:
+        try:
+            raw = transport(url, timeout=timeout)
+        except TypeError:
+            raw = transport(url)
+        sha = _extract_commit_sha(raw)
+        if not sha:
+            raise UpdateError("无法解析 GitHub 提交信息", code="invalid_commit")
+        return sha, etag or ""
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "Astra-Desktop-Updater",
+    }
+    if etag and cached_commit:
+        headers["If-None-Match"] = etag
+    try:
+        payload, resp_headers = _open_official_url(url, headers=headers, timeout=timeout)
+        next_etag = (
+            str(resp_headers.get("ETag") or "").strip()
+            if resp_headers is not None
+            else ""
+        )
+    except urllib.error.HTTPError as exc:
+        if exc.code == 304 and cached_commit:
+            return cached_commit, etag or ""
+        if exc.code in (403, 429):
+            raise UpdateError("GitHub API 请求频率受限，暂无法核验提交", code="rate_limited") from exc
+        raise UpdateError(f"无法读取提交信息：HTTP {exc.code}", code="network_error") from exc
+    except (OSError, ValueError) as exc:
+        raise UpdateError(f"无法读取提交信息：{exc}", code="network_error") from exc
+    sha = _extract_commit_sha(payload)
+    if not sha:
+        raise UpdateError("无法解析 GitHub 提交信息", code="invalid_commit")
+    return sha, next_etag or (etag or "")
 
 
 def fetch_latest_release(
@@ -230,7 +344,7 @@ def download_asset(
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_name(target.name + ".part")
     try:
-        if stream and transport is None:
+        if stream and (transport is None or transport is urlopen_bytes):
             _validate_official_url(asset.browser_download_url)
             request = urllib.request.Request(asset.browser_download_url, headers={"User-Agent": "Astra-Desktop-Updater"})
             chunks = []
@@ -247,7 +361,12 @@ def download_asset(
                         progress_cb(min(99, int(received * 100 / total)) if total else 0)
             payload = b"".join(chunks)
         elif stream and transport is not None:
-            payload = b"".join(fetch(asset.browser_download_url, timeout=timeout))
+            raw_stream = fetch(asset.browser_download_url, timeout=timeout)
+            payload = (
+                bytes(raw_stream)
+                if isinstance(raw_stream, (bytes, bytearray, memoryview))
+                else b"".join(raw_stream)
+            )
         else:
             payload = fetch(asset.browser_download_url, timeout=timeout)
         size = expected_size if expected_size is not None else asset.size
@@ -278,6 +397,13 @@ def resolve_desktop_root(executable: Path, platform: str, frozen: bool) -> Path 
         for parent in executable.parents:
             if parent.name == "Astra.app":
                 return parent
+        if (
+            executable.parent.name == "MacOS"
+            and len(executable.parents) >= 3
+            and executable.parents[1].name == "Contents"
+            and executable.parents[2].suffix == ".app"
+        ):
+            return executable.parents[2]
         return None
     if platform == "win32":
         return executable.parent
@@ -360,6 +486,8 @@ def stage_update_worker(
     *,
     wait_for_pid: int,
     expected_version: str,
+    expected_commit: str = "",
+    expected_asset_sha256: str = "",
     spawner: Callable[[list[str]], Any] | None = None,
 ) -> Path:
     if not getattr(sys, "frozen", False):
@@ -387,6 +515,8 @@ def stage_update_worker(
         "state_file": str(state_file),
         "wait_for_pid": wait_for_pid,
         "expected_version": str(expected_version).lstrip("vV"),
+        "expected_commit": str(expected_commit or "").strip(),
+        "expected_asset_sha256": str(expected_asset_sha256 or "").strip().lower(),
         "platform": sys.platform,
         "asset_path": str(destination),
         "install_dir": str(install_dir),
@@ -459,10 +589,51 @@ def run_update_worker(
         result["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
         _atomic_json(state_file, result)
         main_state_file = Path(payload["state_file"])
+        expected_commit = str(payload.get("expected_commit") or "").strip()
+        expected_asset_sha256 = str(payload.get("expected_asset_sha256") or "").strip().lower()
+        if payload["platform"] == "win32" and (expected_commit or expected_asset_sha256):
+            meta_file = Path(payload["install_dir"]) / "install_meta.json"
+            try:
+                meta_obj = json.loads(meta_file.read_text(encoding="utf-8"))
+                if isinstance(meta_obj, dict):
+                    changed = False
+                    if expected_commit and not meta_obj.get("commit"):
+                        meta_obj["commit"] = expected_commit
+                        changed = True
+                    if expected_asset_sha256 and meta_obj.get("asset_sha256") != expected_asset_sha256:
+                        meta_obj["asset_sha256"] = expected_asset_sha256
+                        changed = True
+                    if changed:
+                        _atomic_json(meta_file, meta_obj)
+            except (OSError, ValueError):
+                pass
         try:
             main_state = json.loads(main_state_file.read_text(encoding="utf-8"))
             if isinstance(main_state, dict):
-                main_state.update({"available": False, "status": "current", "current_version": str(main_state.get("latest_version") or "").lstrip("vV"), "restart_required": False, "error": ""})
+                installed_version = str(
+                    payload.get("expected_version")
+                    or main_state.get("latest_version")
+                    or ""
+                ).lstrip("vV")
+                updates_patch: dict[str, Any] = {
+                    "available": False,
+                    "status": "current",
+                    "current_version": installed_version,
+                    "installed_version": installed_version,
+                    "restart_required": False,
+                    "error": "",
+                    "error_code": "",
+                }
+                final_commit = expected_commit or str(main_state.pop("pending_commit", "") or "").strip()
+                final_sha = expected_asset_sha256 or str(main_state.pop("pending_asset_sha256", "") or "").strip().lower()
+                if final_commit:
+                    updates_patch["installed_commit"] = final_commit
+                    updates_patch["current_commit"] = final_commit
+                    updates_patch["local_short_commit"] = final_commit[:7]
+                    updates_patch["current_short_commit"] = final_commit[:7]
+                if final_sha:
+                    updates_patch["installed_asset_sha256"] = final_sha
+                main_state.update(updates_patch)
                 _atomic_json(main_state_file, main_state)
         except (OSError, ValueError):
             pass
@@ -515,7 +686,7 @@ def _run_command(command: list[str], **kwargs: Any) -> subprocess.CompletedProce
 
 def _validate_app_path(app_path: Path) -> Path:
     app = Path(app_path).expanduser().resolve()
-    if app.name != "Astra.app" or not app.is_dir() or app == Path(app.anchor) or app == Path.home().resolve():
+    if not app.name.endswith(".app") or not app.is_dir() or app == Path(app.anchor) or app == Path.home().resolve():
         raise UpdateError("无效的 Astra.app 安装位置", code="invalid_install_target")
     home = Path.home().resolve()
     if app == home or app in home.parents:
@@ -666,6 +837,38 @@ def install_windows_update(
         shutil.rmtree(backup_root, ignore_errors=True)
 
 
+def _read_json_dict(path: Path) -> dict[str, Any]:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _load_disk_build_metadata(desktop_root: Path | None) -> tuple[dict[str, Any], dict[str, Any], bool]:
+    if desktop_root is None:
+        return {}, {}, False
+    root = Path(desktop_root)
+    build_info: dict[str, Any] = {}
+    has_files = False
+    for candidate in (
+        root / "_internal" / "build_info.json",
+        root / "Contents" / "Resources" / "build_info.json",
+        root / "build_info.json",
+    ):
+        if candidate.is_file():
+            has_files = True
+            build_info = _read_json_dict(candidate)
+            if build_info:
+                break
+    install_meta_path = root / "install_meta.json"
+    install_meta: dict[str, Any] = {}
+    if install_meta_path.is_file():
+        has_files = True
+        install_meta = _read_json_dict(install_meta_path)
+    return build_info, install_meta, has_files
+
+
 class UpdateService:
     def __init__(
         self,
@@ -682,6 +885,10 @@ class UpdateService:
         frozen: bool | None = None,
         worker_stager: Callable[..., Path] | None = None,
         task_running_provider: Callable[[], bool] | None = None,
+        local_build_info: dict[str, Any] | None = None,
+        tag_commit_provider: Callable[[str], str | None] | None = None,
+        master_commit_provider: Callable[[], Any] | None = None,
+        verify_build: bool | None = None,
     ) -> None:
         self.state_file = Path(state_file)
         self.current_version = current_version
@@ -695,13 +902,81 @@ class UpdateService:
         self.worker_stager = worker_stager or stage_update_worker
         self.task_running_provider = task_running_provider or (lambda: False)
         self.installer = installer or self._default_installer
+        self._explicit_local_build_info = dict(local_build_info) if isinstance(local_build_info, dict) else None
+        self.tag_commit_provider = tag_commit_provider
+        self.master_commit_provider = master_commit_provider
         self.lock = threading.Lock()
         self.operation_lock = threading.Lock()
         self._busy = False
         self._status = self._base_status()
         self._release: ReleaseInfo | None = None
+        self._persisted_state: dict[str, Any] = {}
         self._load_state()
         self._consume_worker_state()
+        _build_info, _install_meta, has_disk_meta = _load_disk_build_metadata(self.desktop_root)
+        self.verify_build = (
+            bool(verify_build)
+            if verify_build is not None
+            else bool(
+                self.frozen
+                or self._explicit_local_build_info is not None
+                or self.master_commit_provider is not None
+                or self.tag_commit_provider is not None
+                or has_disk_meta
+                or self._persisted_state.get("installed_commit")
+                or self._persisted_state.get("installed_asset_sha256")
+            )
+        )
+        self._refresh_local_identity()
+
+    def _resolve_local_identity(self) -> dict[str, Any]:
+        disk_build, install_meta, _has_disk = _load_disk_build_metadata(self.desktop_root)
+        explicit = self._explicit_local_build_info or {}
+        disk_commit = str(
+            explicit.get("commit")
+            or disk_build.get("commit")
+            or install_meta.get("commit")
+            or ""
+        ).strip()
+        disk_sha = str(
+            explicit.get("asset_sha256")
+            or install_meta.get("asset_sha256")
+            or ""
+        ).strip().lower()
+        dirty = bool(
+            explicit["dirty"]
+            if "dirty" in explicit
+            else disk_build.get("dirty", False)
+        )
+        state_ver = str(self._status.get("installed_version") or "").lstrip("vV")
+        state_matches_ver = True
+        if state_ver:
+            try:
+                state_matches_ver = compare_versions(state_ver, self.current_version) == 0
+            except ValueError:
+                state_matches_ver = False
+        state_commit = str(self._status.get("installed_commit") or "").strip() if state_matches_ver else ""
+        state_sha = str(self._status.get("installed_asset_sha256") or "").strip().lower() if state_matches_ver else ""
+        if disk_commit and state_commit and disk_commit.lower() != state_commit.lower():
+            state_sha = ""
+        resolved_commit = disk_commit or state_commit
+        resolved_sha = disk_sha or state_sha
+        return {
+            "commit": resolved_commit,
+            "short_commit": resolved_commit[:7] if resolved_commit else "",
+            "asset_sha256": resolved_sha,
+            "dirty": dirty,
+        }
+
+    def _refresh_local_identity(self) -> dict[str, Any]:
+        ident = self._resolve_local_identity()
+        self._set_status(
+            current_commit=ident["commit"],
+            current_short_commit=ident["short_commit"],
+            local_short_commit=ident["short_commit"],
+            installed_asset_sha256=ident["asset_sha256"],
+        )
+        return ident
 
     def _consume_worker_state(self) -> None:
         worker_file = _worker_state_path(self.state_file)
@@ -713,21 +988,46 @@ class UpdateService:
             return
         worker_file.unlink(missing_ok=True)
         if worker.get("status") == "failed":
+            expected_ver = str(worker.get("expected_version") or "0.0.0")
+            same_or_newer = True
+            try:
+                same_or_newer = compare_versions(expected_ver, self.current_version) >= 0
+            except ValueError:
+                same_or_newer = False
             self._status.update({
                 "status": "error",
-                "available": compare_versions(str(worker.get("expected_version") or "0.0.0"), self.current_version) > 0,
+                "available": same_or_newer,
                 "error": worker.get("error") or "更新失败",
                 "error_code": worker.get("error_code") or "install_failed",
             })
         else:
-            self._status.update({"status": "current", "available": False, "error": "", "error_code": "", "reminder_visible": False})
+            patch: dict[str, Any] = {
+                "status": "current",
+                "available": False,
+                "error": "",
+                "error_code": "",
+                "reminder_visible": False,
+            }
+            if worker.get("expected_commit"):
+                patch["installed_commit"] = str(worker["expected_commit"]).strip()
+            if worker.get("expected_asset_sha256"):
+                patch["installed_asset_sha256"] = str(worker["expected_asset_sha256"]).strip().lower()
+            if worker.get("expected_version"):
+                patch["installed_version"] = str(worker["expected_version"]).lstrip("vV")
+            self._status.update(patch)
         self._save_state()
 
     def _worker_is_stale(self, worker: dict[str, Any]) -> bool:
         if worker.get("status") not in ("waiting_exit", "installing"):
             return False
-        pid = int(worker.get("pid") or 0)
-        return pid <= 0 or not is_process_alive(pid)
+        pid = int(worker.get("pid") or worker.get("worker_pid") or 0)
+        if pid > 0:
+            return not is_process_alive(pid)
+        stamp = str(worker.get("updated_at") or worker.get("started_at") or "").strip()
+        epoch = _parse_iso_epoch(stamp)
+        if epoch <= 0:
+            return True
+        return (time.time() - epoch) > 15.0
 
     def _base_status(self) -> dict[str, Any]:
         capable = bool(self.desktop_root)
@@ -736,7 +1036,26 @@ class UpdateService:
             "status": "idle" if capable else "unsupported",
             "available": False,
             "current_version": self.current_version,
+            "current_commit": "",
+            "current_short_commit": "",
+            "local_short_commit": "",
+            "installed_version": "",
+            "installed_commit": "",
+            "installed_asset_sha256": "",
             "latest_version": "",
+            "latest_commit": "",
+            "latest_short_commit": "",
+            "remote_short_commit": "",
+            "latest_asset_sha256": "",
+            "master_commit": "",
+            "master_short_commit": "",
+            "master_ahead": False,
+            "build_verified": False,
+            "update_reason": "",
+            "master_verification_error": "",
+            "reminded_target_key": "",
+            "master_etag": "",
+            "master_cached_commit": "",
             "asset_name": "",
             "asset_size": 0,
             "sha256": "",
@@ -754,43 +1073,94 @@ class UpdateService:
             payload = json.loads(self.state_file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return
-        if isinstance(payload, dict):
-            for key in ("latest_version", "asset_name", "asset_size", "sha256", "release_notes", "published_at"):
-                if key in payload:
-                    self._status[key] = payload[key]
-            reminded_version = str(payload.get("reminded_version") or "").lstrip("vV")
-            if reminded_version:
-                self._status["reminded_version"] = reminded_version
-            latest_version = str(payload.get("latest_version") or "").lstrip("vV")
-            if latest_version:
-                try:
-                    if compare_versions(latest_version, self.current_version) <= 0:
-                        self._status.update({
-                            "status": "current",
-                            "available": False,
-                            "asset_name": "",
-                            "asset_size": 0,
-                            "sha256": "",
-                            "error": "",
-                            "error_code": "",
-                            "reminder_visible": False,
-                        })
-                except ValueError:
-                    self._status.update({"status": "idle", "available": False, "reminder_visible": False})
+        if not isinstance(payload, dict):
+            return
+        self._persisted_state = dict(payload)
+        for key in (
+            "latest_version",
+            "asset_name",
+            "asset_size",
+            "sha256",
+            "release_notes",
+            "published_at",
+            "reminded_target_key",
+            "installed_version",
+            "installed_commit",
+            "installed_asset_sha256",
+            "latest_commit",
+            "latest_short_commit",
+            "remote_short_commit",
+            "latest_asset_sha256",
+            "master_commit",
+            "master_short_commit",
+            "master_ahead",
+            "build_verified",
+            "update_reason",
+            "master_verification_error",
+            "master_etag",
+            "master_cached_commit",
+        ):
+            if key in payload:
+                self._status[key] = payload[key]
+        reminded_version = str(payload.get("reminded_version") or "").lstrip("vV")
+        if reminded_version:
+            self._status["reminded_version"] = reminded_version
         status = "idle"
         latest_version = str(payload.get("latest_version") or "").lstrip("vV")
         if latest_version:
             try:
                 if compare_versions(latest_version, self.current_version) <= 0:
+                    self._status.update({
+                        "status": "current",
+                        "available": False,
+                        "asset_name": "",
+                        "asset_size": 0,
+                        "sha256": "",
+                        "error": "",
+                        "error_code": "",
+                        "reminder_visible": False,
+                    })
                     status = "current"
             except ValueError:
-                pass
+                self._status.update({"status": "idle", "available": False, "reminder_visible": False})
         self._status.update({"available": False, "status": status, "reminder_visible": False})
 
     def _save_state(self) -> None:
         _atomic_json(self.state_file, {
             "reminded_version": self._status.get("reminded_version", ""),
-            **{key: self._status.get(key) for key in ("available", "latest_version", "asset_name", "asset_size", "sha256", "release_notes", "published_at")},
+            **{
+                key: self._status.get(key)
+                for key in (
+                    "reminded_target_key",
+                    "available",
+                    "latest_version",
+                    "latest_commit",
+                    "latest_short_commit",
+                    "remote_short_commit",
+                    "latest_asset_sha256",
+                    "installed_version",
+                    "installed_commit",
+                    "installed_asset_sha256",
+                    "current_commit",
+                    "current_short_commit",
+                    "local_short_commit",
+                    "master_commit",
+                    "master_short_commit",
+                    "master_ahead",
+                    "build_verified",
+                    "update_reason",
+                    "master_verification_error",
+                    "master_etag",
+                    "master_cached_commit",
+                    "pending_commit",
+                    "pending_asset_sha256",
+                    "asset_name",
+                    "asset_size",
+                    "sha256",
+                    "release_notes",
+                    "published_at",
+                )
+            },
         })
 
     def get_status(self) -> dict[str, Any]:
@@ -810,7 +1180,7 @@ class UpdateService:
                     status.update({"status": "error", "available": True, "error": "更新器已退出，请重试", "error_code": "worker_stopped"})
                     self._set_status(**status)
                     self._save_state()
-                else:
+                elif worker_status == "installing" or not status.get("restart_required"):
                     status["status"] = "installing"
             elif worker_status == "failed":
                 status.update({"status": "error", "available": True, "error": worker.get("error") or "更新失败", "error_code": worker.get("error_code") or "install_failed"})
@@ -819,6 +1189,65 @@ class UpdateService:
     def _set_status(self, **values: Any) -> None:
         with self.lock:
             self._status.update(values)
+
+    def _inspect_release_metadata(self, release: ReleaseInfo, asset_name: str) -> tuple[str, str]:
+        manifest_asset = next((item for item in release.assets if item.name == MANIFEST_NAME), None)
+        remote_commit = ""
+        remote_sha256 = ""
+        if manifest_asset is not None:
+            _validate_official_asset_url(manifest_asset, release.tag_name, MANIFEST_NAME)
+            raw = self.transport(manifest_asset.browser_download_url, timeout=10.0)
+            manifest = checksum_manifest(raw)
+            parsed = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+            if asset_name and asset_name in manifest:
+                remote_sha256 = str(manifest[asset_name].get("sha256") or "").lower()
+            raw_assets = parsed.get("assets") if isinstance(parsed, dict) else {}
+            if isinstance(raw_assets, dict) and asset_name in raw_assets and isinstance(raw_assets[asset_name], dict):
+                remote_commit = str(raw_assets[asset_name].get("commit") or "").strip()
+            if not remote_commit and isinstance(parsed, dict):
+                remote_commit = str(parsed.get("commit") or "").strip()
+        if not remote_commit:
+            if self.tag_commit_provider is not None:
+                remote_commit = str(self.tag_commit_provider(release.tag_name) or "").strip()
+            else:
+                tag_url = f"https://api.github.com/repos/{OFFICIAL_REPOSITORY}/commits/{release.tag_name}"
+                try:
+                    remote_commit, _ = _fetch_official_commit(
+                        tag_url,
+                        transport=self.transport if self.transport is not urlopen_bytes else None,
+                        timeout=10.0,
+                    )
+                except UpdateError:
+                    remote_commit = ""
+        return remote_commit, remote_sha256
+
+    def _fetch_master_commit_status(self) -> tuple[str, str]:
+        if self.master_commit_provider is not None:
+            try:
+                raw = self.master_commit_provider()
+                sha = _extract_commit_sha(raw)
+                if not sha:
+                    return "", "无法解析 master 主分支提交"
+                return sha, ""
+            except UpdateError as exc:
+                return "", str(exc)
+            except (OSError, ValueError) as exc:
+                return "", str(exc)
+        try:
+            sha, next_etag = _fetch_official_commit(
+                MASTER_COMMIT_URL,
+                transport=self.transport if self.transport is not urlopen_bytes else None,
+                etag=str(self._status.get("master_etag") or "") or None,
+                cached_commit=str(self._status.get("master_cached_commit") or ""),
+                timeout=10.0,
+            )
+            if next_etag or sha:
+                self._set_status(master_etag=next_etag, master_cached_commit=sha)
+            return sha, ""
+        except UpdateError as exc:
+            return "", str(exc)
+        except (OSError, ValueError) as exc:
+            return "", str(exc)
 
     def check_for_updates(
         self,
@@ -836,17 +1265,99 @@ class UpdateService:
             self.operation_lock.release()
             return self.get_status()
         try:
+            local_ident = self._refresh_local_identity()
             release = (release_provider or self.release_provider)()
             self._release = release
-            newer = compare_versions(release.tag_name, self.current_version) > 0
-            asset = select_asset(release, self.platform, self.arch) if newer else None
-            asset_missing = newer and asset is None
+            version_cmp = compare_versions(release.tag_name, self.current_version)
+            latest_ver = release.tag_name.lstrip("vV")
+            asset = select_asset(release, self.platform, self.arch)
+            if asset is not None:
+                _validate_official_asset_url(asset, release.tag_name, asset.name)
+
+            remote_commit = ""
+            remote_sha256 = ""
+            master_commit = ""
+            master_error = ""
+            if self.verify_build and asset is not None and version_cmp >= 0:
+                remote_commit, remote_sha256 = self._inspect_release_metadata(release, asset.name)
+                master_commit, master_error = self._fetch_master_commit_status()
+
+            asset_missing = version_cmp >= 0 and (version_cmp > 0 or self.verify_build) and asset is None
+            available = False
+            status = "current"
+            update_reason = ""
+            master_ahead = False
+            build_verified = False
+
+            if asset_missing:
+                status = "asset_missing"
+                available = False
+            elif version_cmp > 0:
+                status = "available"
+                available = True
+                update_reason = "new_version"
+            elif version_cmp == 0:
+                if not self.verify_build:
+                    status = "current"
+                    available = False
+                else:
+                    local_commit = local_ident["commit"]
+                    local_sha = local_ident["asset_sha256"]
+                    local_dirty = bool(local_ident["dirty"])
+                    sha_mismatch = bool(remote_sha256 and local_sha and local_sha != remote_sha256)
+                    commit_mismatch = bool(remote_commit and local_commit and local_commit.lower() != remote_commit.lower())
+                    unverified_local = not local_commit and not local_sha
+
+                    if sha_mismatch or commit_mismatch or local_dirty:
+                        status = "available"
+                        available = True
+                        update_reason = "build_mismatch"
+                    elif unverified_local:
+                        status = "available"
+                        available = True
+                        update_reason = "unverified_local_build"
+                    else:
+                        baseline_commit = remote_commit or local_commit
+                        if master_error or not master_commit:
+                            status = "unverified"
+                            available = False
+                            update_reason = "master_unverified"
+                        elif baseline_commit and master_commit.lower() != baseline_commit.lower():
+                            status = "master_ahead"
+                            available = False
+                            master_ahead = True
+                            update_reason = "master_ahead"
+                        elif not baseline_commit:
+                            status = "unverified"
+                            available = False
+                            update_reason = "master_unverified"
+                            master_error = master_error or "缺少基准提交标识，无法核验一致"
+                        else:
+                            status = "current"
+                            available = False
+                            build_verified = True
+            else:
+                status = "current"
+                available = False
+
+            fp = (remote_sha256[:12] if remote_sha256 else "") or (remote_commit[:12] if remote_commit else "")
+            target_key = f"{latest_ver}+{fp}" if fp else latest_ver
             self._set_status(
-                status="asset_missing" if asset_missing else ("available" if newer else "current"),
-                available=newer and not asset_missing,
-                latest_version=release.tag_name.lstrip("vV"),
-                asset_name=asset.name if asset else "",
-                asset_size=asset.size if asset else 0,
+                status=status,
+                available=available,
+                latest_version=latest_ver,
+                latest_commit=remote_commit,
+                latest_short_commit=remote_commit[:7] if remote_commit else "",
+                remote_short_commit=remote_commit[:7] if remote_commit else "",
+                latest_asset_sha256=remote_sha256,
+                master_commit=master_commit,
+                master_short_commit=master_commit[:7] if master_commit else "",
+                master_ahead=master_ahead,
+                build_verified=build_verified,
+                update_reason=update_reason,
+                master_verification_error=master_error if status == "unverified" else "",
+                asset_name=asset.name if (asset and (available or status in ("current", "master_ahead", "unverified"))) else "",
+                asset_size=asset.size if (asset and (available or status in ("current", "master_ahead", "unverified"))) else 0,
                 release_notes=release.body,
                 published_at=release.published_at,
                 error="",
@@ -854,16 +1365,22 @@ class UpdateService:
                 progress=0,
             )
             with self.lock:
-                reminded = self._status.get("reminded_version") == release.tag_name.lstrip("vV")
-                reminder = bool(startup and newer and not asset_missing and not reminded)
+                prev_key = str(self._status.get("reminded_target_key") or "")
+                prev_ver = str(self._status.get("reminded_version") or "").lstrip("vV")
+                if prev_key:
+                    reminded = prev_key == target_key
+                else:
+                    reminded = (not fp) and (prev_ver == latest_ver)
+                reminder = bool(startup and available and not asset_missing and not reminded)
                 self._status["reminder_visible"] = reminder
                 if reminder:
-                    self._status["reminded_version"] = release.tag_name.lstrip("vV")
+                    self._status["reminded_version"] = latest_ver
+                    self._status["reminded_target_key"] = target_key
             self._save_state()
             return self.get_status()
         except UpdateError as exc:
             self._set_status(status="error", error=str(exc), error_code=exc.code, reminder_visible=False)
-            if self._release is None:
+            if self._release is None or exc.code == "unsafe_url":
                 self._set_status(available=False)
             return self.get_status()
         except (OSError, ValueError) as exc:
@@ -884,11 +1401,22 @@ class UpdateService:
         raw = self.transport(asset.browser_download_url, timeout=30.0)
         manifest = checksum_manifest(raw)
         try:
-            manifest_version = parse_version(str(json.loads(raw).get("version") or "")) if isinstance(raw, (bytes, str)) else None
+            parsed = json.loads(raw) if isinstance(raw, (bytes, str)) else None
+            manifest_version = parse_version(str(parsed.get("version") or "")) if isinstance(parsed, dict) else None
         except (ValueError, TypeError, AttributeError) as exc:
             raise UpdateError("更新清单版本无效", code="invalid_manifest") from exc
         if manifest_version != parse_version(release.tag_name):
             raise UpdateError("更新清单与目标版本不一致", code="version_mismatch")
+        if isinstance(parsed, dict):
+            top_commit = str(parsed.get("commit") or "").strip()
+            raw_assets = parsed.get("assets")
+            if isinstance(raw_assets, dict):
+                for name, entry in manifest.items():
+                    raw_entry = raw_assets.get(name)
+                    if isinstance(raw_entry, dict) and raw_entry.get("commit"):
+                        entry["commit"] = str(raw_entry["commit"]).strip()
+                    elif top_commit:
+                        entry["commit"] = top_commit
         return manifest
 
     def _default_installer(self, asset: UpdateAsset, destination: Path) -> None:
@@ -903,18 +1431,36 @@ class UpdateService:
         else:
             raise UpdateError("当前平台不支持更新", code="unsupported_platform")
 
-    def _stage_installer(self, destination: Path) -> None:
+    def _stage_installer(
+        self,
+        destination: Path,
+        *,
+        expected_commit: str = "",
+        expected_asset_sha256: str = "",
+    ) -> None:
         if self.desktop_root is None or not self.frozen:
             self.installer(select_asset(self._release, self.platform, self.arch), destination)
             return
         install_dir = self.desktop_root
+        kwargs: dict[str, Any] = {
+            "wait_for_pid": os.getpid(),
+            "expected_version": self._release.tag_name.lstrip("vV"),
+        }
+        try:
+            sig = inspect.signature(self.worker_stager)
+            accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+            if accepts_var_kw or "expected_commit" in sig.parameters:
+                kwargs["expected_commit"] = expected_commit
+            if accepts_var_kw or "expected_asset_sha256" in sig.parameters:
+                kwargs["expected_asset_sha256"] = expected_asset_sha256
+        except (TypeError, ValueError):
+            pass
         self.worker_stager(
             destination,
             self.state_file,
             install_dir,
             user_home_dir(),
-            wait_for_pid=os.getpid(),
-            expected_version=self._release.tag_name.lstrip("vV"),
+            **kwargs,
         )
 
     def install_update(self, task_running: bool = False, task_running_provider: Callable[[], bool] | None = None) -> dict[str, Any]:
@@ -953,7 +1499,7 @@ class UpdateService:
             download_asset(
                 asset,
                 destination,
-                transport=self.transport,
+                transport=None if self.transport is urlopen_bytes else self.transport,
                 progress_cb=lambda value: self._set_status(progress=value),
                 expected_size=checksum["size"],
                 expected_sha256=checksum["sha256"],
@@ -961,9 +1507,45 @@ class UpdateService:
             )
             if active_check():
                 raise UpdateError("下载期间有新任务开始，请等待任务结束后重试", code="task_running")
-            self._set_status(status="installing", progress=100, sha256=checksum["sha256"])
-            self._stage_installer(destination)
-            self._set_status(status="restart_required", available=False, restart_required=True, error="", error_code="")
+            target_version = self._release.tag_name.lstrip("vV")
+            target_commit = str(checksum.get("commit") or self._status.get("latest_commit") or "").strip()
+            target_sha256 = str(checksum.get("sha256") or "").strip().lower()
+            self._set_status(
+                status="installing",
+                progress=100,
+                sha256=target_sha256,
+                pending_commit=target_commit,
+                pending_asset_sha256=target_sha256,
+            )
+            if self.frozen:
+                self._save_state()
+            self._stage_installer(
+                destination,
+                expected_commit=target_commit,
+                expected_asset_sha256=target_sha256,
+            )
+            status_patch: dict[str, Any] = {
+                "status": "restart_required",
+                "available": False,
+                "restart_required": True,
+                "error": "",
+                "error_code": "",
+            }
+            if not self.frozen:
+                status_patch.update({
+                    "installed_version": target_version,
+                    "installed_commit": target_commit,
+                    "installed_asset_sha256": target_sha256,
+                    "pending_commit": "",
+                    "pending_asset_sha256": "",
+                })
+                if target_commit:
+                    status_patch.update({
+                        "current_commit": target_commit,
+                        "current_short_commit": target_commit[:7],
+                        "local_short_commit": target_commit[:7],
+                    })
+            self._set_status(**status_patch)
             self._save_state()
             if self.restarter:
                 self.restarter()

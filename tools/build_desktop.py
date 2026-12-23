@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import json
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -120,6 +123,75 @@ def sync_dist_env_files(root: Path | None = None, dist_dir: Path | None = None) 
             shutil.copy2(source, target_dir / name)
 
 
+def _resolve_build_version(source_root: Path, version: str | None) -> str:
+    if version is not None and str(version).strip():
+        return str(version).strip().lstrip("vV")
+    init_file = source_root / "app" / "__init__.py"
+    if init_file.is_file():
+        for line in init_file.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if stripped.startswith("__version__"):
+                return stripped.split("=", 1)[1].strip().strip("'\"").lstrip("vV")
+    from app import __version__
+
+    return str(__version__).lstrip("vV")
+
+
+def collect_build_info(
+    version: str | None = None,
+    root: Path | None = None,
+) -> dict[str, Any]:
+    """收集当前构建版本、Git 提交与构建时间，供运行期与更新核验使用。"""
+    source_root = ROOT if root is None else Path(root)
+    resolved_version = _resolve_build_version(source_root, version)
+    commit = ""
+    dirty = False
+    try:
+        head = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=source_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if head.returncode == 0:
+            candidate = head.stdout.strip()
+            if candidate:
+                commit = candidate
+                status = subprocess.run(
+                    ["git", "status", "--porcelain"],
+                    cwd=source_root,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if status.returncode == 0:
+                    dirty = bool(status.stdout.strip())
+    except OSError:
+        pass
+    built_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {
+        "version": resolved_version,
+        "commit": commit,
+        "short_commit": commit[:7] if commit else "",
+        "dirty": dirty,
+        "built_at": built_at,
+    }
+
+
+def write_build_info(
+    output_path: Path,
+    *,
+    version: str | None = None,
+    root: Path | None = None,
+) -> Path:
+    target = Path(output_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = collect_build_info(version=version, root=root)
+    target.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return target
+
+
 def build() -> Path:
     ensure_icon()
     spec_path = ROOT / ("Astra-macOS.spec" if sys.platform == "darwin" else "Astra.spec")
@@ -139,12 +211,14 @@ def build() -> Path:
         if not APP_PATH.is_dir():
             raise SystemExit(f"未找到构建产物：{APP_PATH}")
         sync_dist_env_files(root=ROOT, dist_dir=APP_PATH)
+        write_build_info(APP_PATH / "Contents" / "Resources" / "build_info.json", root=ROOT)
         validate_macos_artifact_content(APP_PATH)
         _validate_static_assets(ROOT / "static", APP_PATH / "Contents" / "Resources" / "static")
         return APP_PATH
     if not EXE_PATH.is_file():
         raise SystemExit(f"未找到构建产物：{EXE_PATH}")
     sync_dist_env_files()
+    write_build_info(EXE_PATH.parent / "_internal" / "build_info.json", root=ROOT)
     _validate_static_assets(ROOT / "static", EXE_PATH.parent / "_internal" / "static")
     validate_windows_artifact_content(EXE_PATH.parent)
     return EXE_PATH

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -14,7 +15,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from tools import build_desktop
-from tools.build_installer import PAYLOAD_ZIP, create_payload_zip
+from tools.build_installer import PAYLOAD_ZIP, create_payload_zip, write_update_manifest
 from tools.installer_app import (
     META_FILE_NAME,
     UNINSTALLER_EXE_NAME,
@@ -816,6 +817,303 @@ class InstallerTests(unittest.TestCase):
         self.assertNotIn("/s", delayed_command)
         self.assertNotIn("/q", delayed_command.split("rmdir", 1)[1])
         self.assertEqual({item.name for item in install_dir.iterdir()}, {UNINSTALLER_EXE_NAME})
+
+
+class BuildInfoAndManifestMetadataTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name).resolve()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _init_git_repo(self, path: Path) -> str:
+        path.mkdir(parents=True, exist_ok=True)
+        (path / "README.md").write_text("astra\n", encoding="utf-8")
+        subprocess.run(["git", "init"], cwd=path, check=True, capture_output=True, text=True)
+        subprocess.run(
+            ["git", "config", "user.name", "Astra Test"],
+            cwd=path,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        subprocess.run(
+            ["git", "config", "user.email", "test@astra.local"],
+            cwd=path,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        subprocess.run(["git", "add", "README.md"], cwd=path, check=True, capture_output=True, text=True)
+        subprocess.run(
+            ["git", "commit", "-m", "initial commit"],
+            cwd=path,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=path,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    def _write_windows_webview_runtime(self, internal_dir: Path) -> None:
+        internal_dir.mkdir(parents=True, exist_ok=True)
+        for name in build_desktop.WINDOWS_WEBVIEW_ROOT_FILES:
+            (internal_dir / name).write_bytes(b"managed-dll")
+        for relative in build_desktop.WINDOWS_WEBVIEW_NATIVE_FILES:
+            target = internal_dir / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"native-dll")
+
+    def test_collect_and_write_build_info_from_git_repo_clean_dirty_and_non_git(self):
+        repo = self.root / "repo"
+        head_sha = self._init_git_repo(repo)
+
+        clean_info = build_desktop.collect_build_info(version="0.12.0", root=repo)
+        self.assertEqual(clean_info["version"], "0.12.0")
+        self.assertEqual(clean_info["commit"], head_sha)
+        self.assertTrue(len(clean_info["short_commit"]) >= 7)
+        self.assertTrue(head_sha.startswith(clean_info["short_commit"]))
+        self.assertIs(clean_info["dirty"], False)
+        self.assertTrue(isinstance(clean_info["built_at"], str) and bool(clean_info["built_at"]))
+
+        (repo / "README.md").write_text("astra-dirty\n", encoding="utf-8")
+        dirty_info = build_desktop.collect_build_info(version="0.12.0", root=repo)
+        self.assertEqual(dirty_info["commit"], head_sha)
+        self.assertIs(dirty_info["dirty"], True)
+
+        output_path = self.root / "nested" / "build_info.json"
+        written = build_desktop.write_build_info(output_path, version="0.12.0", root=repo)
+        self.assertEqual(written, output_path)
+        self.assertTrue(output_path.is_file())
+        parsed = json.loads(output_path.read_text(encoding="utf-8"))
+        self.assertEqual(parsed["version"], "0.12.0")
+        self.assertEqual(parsed["commit"], head_sha)
+        self.assertEqual(parsed["short_commit"], dirty_info["short_commit"])
+        self.assertIs(parsed["dirty"], True)
+        self.assertTrue(parsed["built_at"])
+
+        non_git = self.root / "non_git"
+        non_git.mkdir()
+        fallback = build_desktop.collect_build_info(version="0.12.0", root=non_git)
+        self.assertEqual(fallback["version"], "0.12.0")
+        self.assertEqual(fallback["commit"], "")
+        self.assertEqual(fallback["short_commit"], "")
+        self.assertTrue(fallback["built_at"])
+
+    def test_build_desktop_embeds_build_info_for_windows_and_macos_without_sensitive_block(self):
+        repo = self.root / "repo"
+        head_sha = self._init_git_repo(repo)
+        (repo / "static").mkdir()
+        (repo / "static" / "app.js").write_text("console.log('v0.12.0');", encoding="utf-8")
+        (repo / ".env.example").write_text("ASTRA_PORT=8000\n", encoding="utf-8")
+
+        real_run = subprocess.run
+
+        def fake_build_run(command, **kwargs):
+            if any("PyInstaller" in str(part) for part in command):
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            return real_run(command, **kwargs)
+
+        # Windows 打包写入 _internal/build_info.json 并保留在 payload zip 中
+        win_dist = self.root / "dist_win" / "Astra"
+        win_exe = win_dist / "Astra.exe"
+        win_static = win_dist / "_internal" / "static"
+        win_static.mkdir(parents=True)
+        win_exe.write_bytes(b"exe")
+        (win_static / "app.js").write_bytes((repo / "static" / "app.js").read_bytes())
+        self._write_windows_webview_runtime(win_dist / "_internal")
+
+        with mock.patch.object(build_desktop.sys, "platform", "win32"), mock.patch.object(
+            build_desktop, "ROOT", repo
+        ), mock.patch.object(build_desktop, "DIST_DIR", win_dist), mock.patch.object(
+            build_desktop, "EXE_PATH", win_exe
+        ), mock.patch.object(
+            build_desktop, "ensure_icon", return_value=repo / "assets" / "icon.ico"
+        ), mock.patch.object(build_desktop.subprocess, "run", side_effect=fake_build_run):
+            result = build_desktop.build()
+
+        self.assertEqual(result, win_exe)
+        win_build_info = win_dist / "_internal" / "build_info.json"
+        self.assertTrue(win_build_info.is_file())
+        win_meta = json.loads(win_build_info.read_text(encoding="utf-8"))
+        self.assertEqual(win_meta["commit"], head_sha)
+        self.assertEqual(win_meta["short_commit"], head_sha[: len(win_meta["short_commit"])])
+        self.assertIn("built_at", win_meta)
+        self.assertIn("dirty", win_meta)
+        self.assertFalse(build_desktop.is_sensitive_artifact_path(Path("_internal/build_info.json")))
+        self.assertEqual(build_desktop.find_sensitive_artifact_paths(win_dist), [])
+
+        payload_zip = self.root / "payload.zip"
+        create_payload_zip(win_dist, payload_zip)
+        with zipfile.ZipFile(payload_zip, "r") as archive:
+            self.assertIn("_internal/build_info.json", archive.namelist())
+            packed_meta = json.loads(archive.read("_internal/build_info.json").decode("utf-8"))
+        self.assertEqual(packed_meta["commit"], head_sha)
+
+        # macOS 打包写入 Astra.app/Contents/Resources/build_info.json 且不触发敏感文件拦截
+        mac_app = self.root / "dist_mac" / "Astra.app"
+        mac_static = mac_app / "Contents" / "Resources" / "static"
+        mac_static.mkdir(parents=True)
+        (mac_static / "app.js").write_bytes((repo / "static" / "app.js").read_bytes())
+
+        with mock.patch.object(build_desktop.sys, "platform", "darwin"), mock.patch.object(
+            build_desktop, "ROOT", repo
+        ), mock.patch.object(build_desktop, "APP_PATH", mac_app), mock.patch.object(
+            build_desktop, "ensure_icon", return_value=repo / "assets" / "icon.icns"
+        ), mock.patch.object(build_desktop.subprocess, "run", side_effect=fake_build_run):
+            mac_result = build_desktop.build()
+
+        self.assertEqual(mac_result, mac_app)
+        mac_build_info = mac_app / "Contents" / "Resources" / "build_info.json"
+        self.assertTrue(mac_build_info.is_file())
+        mac_meta = json.loads(mac_build_info.read_text(encoding="utf-8"))
+        self.assertEqual(mac_meta["commit"], head_sha)
+        self.assertFalse(
+            build_desktop.is_sensitive_artifact_path(Path("Contents/Resources/build_info.json"))
+        )
+        build_desktop.validate_macos_artifact_content(mac_app)
+
+    def test_write_update_manifest_records_top_level_and_per_platform_commit_and_built_at(self):
+        manifest = self.root / "Astra-update.json"
+        dmg = self.root / "Astra-macOS-arm64.dmg"
+        setup = self.root / "Astra-Setup.exe"
+        dmg.write_bytes(b"mac-binary")
+        setup.write_bytes(b"win-binary")
+        mac_commit = "1" * 40
+        win_commit = "2" * 40
+        mac_built_at = "2026-12-23T01:00:00Z"
+        win_built_at = "2026-12-23T02:00:00Z"
+
+        write_update_manifest(
+            version="0.12.0",
+            artifact=dmg,
+            asset_name=dmg.name,
+            output_path=manifest,
+            commit=mac_commit,
+            built_at=mac_built_at,
+        )
+        first = json.loads(manifest.read_text(encoding="utf-8"))
+        self.assertEqual(first["version"], "0.12.0")
+        self.assertEqual(first["commit"], mac_commit)
+        self.assertEqual(first["built_at"], mac_built_at)
+        self.assertEqual(first["assets"][dmg.name]["commit"], mac_commit)
+        self.assertEqual(first["assets"][dmg.name]["built_at"], mac_built_at)
+
+        write_update_manifest(
+            version="v0.12.0",
+            artifact=setup,
+            asset_name=setup.name,
+            output_path=manifest,
+            commit=win_commit,
+            built_at=win_built_at,
+        )
+        merged = json.loads(manifest.read_text(encoding="utf-8"))
+        self.assertEqual(merged["version"], "0.12.0")
+        self.assertEqual(merged["commit"], win_commit)
+        self.assertEqual(merged["built_at"], win_built_at)
+        self.assertEqual(merged["assets"][dmg.name]["commit"], mac_commit)
+        self.assertEqual(merged["assets"][dmg.name]["built_at"], mac_built_at)
+        self.assertEqual(merged["assets"][dmg.name]["size"], len(b"mac-binary"))
+        self.assertEqual(merged["assets"][setup.name]["commit"], win_commit)
+        self.assertEqual(merged["assets"][setup.name]["built_at"], win_built_at)
+        self.assertEqual(merged["assets"][setup.name]["size"], len(b"win-binary"))
+
+    def test_install_application_records_explicit_commit_asset_sha256_and_payload_build_info(self):
+        dist_plain = self.root / "dist_plain"
+        (dist_plain / "_internal" / "static").mkdir(parents=True)
+        (dist_plain / "Astra.exe").write_text("exe-v1", encoding="utf-8")
+        (dist_plain / ".env.example").write_text("ASTRA_PORT=8000\n", encoding="utf-8")
+        (dist_plain / "_internal" / "static" / "app.js").write_text("v1", encoding="utf-8")
+        zip_plain = create_payload_zip(dist_plain, self.root / "plain.zip")
+
+        install_dir = self.root / "installed_astra"
+        user_home = self.root / "user_home"
+        explicit_commit = "a" * 40
+        explicit_sha = "b" * 64
+
+        meta1 = install_application(
+            zip_plain,
+            install_dir,
+            version="0.12.0",
+            commit=explicit_commit,
+            asset_sha256=explicit_sha,
+            create_desktop_shortcut=False,
+            create_start_menu_shortcut=False,
+            user_home=user_home,
+            registry_subkey=None,
+            stop_running=False,
+            migrate_legacy=False,
+        )
+        self.assertEqual(meta1["commit"], explicit_commit)
+        self.assertEqual(meta1["asset_sha256"], explicit_sha)
+        disk_meta1 = json.loads((install_dir / META_FILE_NAME).read_text(encoding="utf-8"))
+        self.assertEqual(disk_meta1["commit"], explicit_commit)
+        self.assertEqual(disk_meta1["asset_sha256"], explicit_sha)
+
+        # 写入用户数据以验证覆盖更新保留数据且自动读取载荷内 _internal/build_info.json
+        (user_home / "config.json").write_text('{"workspace": "C:/Keep"}', encoding="utf-8")
+        dist_with_info = self.root / "dist_with_info"
+        (dist_with_info / "_internal" / "static").mkdir(parents=True)
+        (dist_with_info / "Astra.exe").write_text("exe-v2", encoding="utf-8")
+        (dist_with_info / ".env.example").write_text("ASTRA_PORT=8000\n", encoding="utf-8")
+        (dist_with_info / "_internal" / "static" / "app.js").write_text("v2", encoding="utf-8")
+        embedded_commit = "c" * 40
+        (dist_with_info / "_internal" / "build_info.json").write_text(
+            json.dumps(
+                {
+                    "version": "0.12.0",
+                    "commit": embedded_commit,
+                    "short_commit": embedded_commit[:7],
+                    "dirty": False,
+                    "built_at": "2026-12-23T03:00:00Z",
+                }
+            ),
+            encoding="utf-8",
+        )
+        zip_with_info = create_payload_zip(dist_with_info, self.root / "with_info.zip")
+        upgrade_sha = "d" * 64
+
+        meta2 = install_application(
+            zip_with_info,
+            install_dir,
+            version="0.12.0",
+            asset_sha256=upgrade_sha,
+            create_desktop_shortcut=False,
+            create_start_menu_shortcut=False,
+            user_home=user_home,
+            registry_subkey=None,
+            stop_running=False,
+            migrate_legacy=False,
+        )
+        self.assertEqual(meta2["commit"], embedded_commit)
+        self.assertEqual(meta2["asset_sha256"], upgrade_sha)
+        disk_meta2 = json.loads((install_dir / META_FILE_NAME).read_text(encoding="utf-8"))
+        self.assertEqual(disk_meta2["commit"], embedded_commit)
+        self.assertEqual(disk_meta2["asset_sha256"], upgrade_sha)
+        self.assertEqual((user_home / "config.json").read_text(encoding="utf-8"), '{"workspace": "C:/Keep"}')
+
+        # 显式传入 commit 时优先级高于载荷内 build_info.json
+        override_commit = "e" * 40
+        meta3 = install_application(
+            zip_with_info,
+            install_dir,
+            version="0.12.0",
+            commit=override_commit,
+            asset_sha256="f" * 64,
+            create_desktop_shortcut=False,
+            create_start_menu_shortcut=False,
+            user_home=user_home,
+            registry_subkey=None,
+            stop_running=False,
+            migrate_legacy=False,
+        )
+        self.assertEqual(meta3["commit"], override_commit)
 
 
 if __name__ == "__main__":

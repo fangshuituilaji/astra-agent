@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -414,11 +415,32 @@ def _validate_install_target(target_dir: Path) -> bool:
     return True
 
 
+def _read_extracted_build_commit(target_dir: Path) -> str:
+    build_info_path = target_dir / "_internal" / "build_info.json"
+    try:
+        payload = json.loads(build_info_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    return str(payload.get("commit") or "").strip()
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def install_application(
     payload_zip: Path,
     target_dir: Path,
     *,
     version: str = APP_VERSION,
+    commit: str | None = None,
+    asset_sha256: str | None = None,
     create_desktop_shortcut: bool = True,
     create_start_menu_shortcut: bool = True,
     user_home: Path | None = None,
@@ -543,7 +565,20 @@ def install_application(
     if legacy_registry_subkey and legacy_registry_subkey != registry_subkey:
         delete_install_registry(legacy_registry_subkey)
 
-    meta = {
+    resolved_commit = str(commit or "").strip() or _read_extracted_build_commit(resolved_target)
+    resolved_asset_sha256 = str(asset_sha256 or "").strip().lower()
+    if (
+        not resolved_asset_sha256
+        and getattr(sys, "frozen", False)
+        and source_installer is not None
+        and source_installer.is_file()
+    ):
+        try:
+            resolved_asset_sha256 = _sha256_file(source_installer)
+        except OSError:
+            resolved_asset_sha256 = ""
+
+    meta: dict[str, Any] = {
         "app": APP_NAME,
         "version": version,
         "install_dir": str(resolved_target),
@@ -551,6 +586,10 @@ def install_application(
         "shortcuts": shortcuts,
         "installed_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
     }
+    if resolved_commit:
+        meta["commit"] = resolved_commit
+    if resolved_asset_sha256:
+        meta["asset_sha256"] = resolved_asset_sha256
     (resolved_target / META_FILE_NAME).write_text(
         json.dumps(meta, ensure_ascii=False, indent=2),
         encoding="utf-8",

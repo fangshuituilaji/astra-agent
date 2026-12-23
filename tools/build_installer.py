@@ -38,6 +38,8 @@ def write_update_manifest(
     artifact: Path,
     asset_name: str,
     output_path: Path = UPDATE_MANIFEST_PATH,
+    commit: str | None = None,
+    built_at: str | None = None,
 ) -> Path:
     if not artifact.is_file():
         raise FileNotFoundError(f"未找到更新产物：{artifact}")
@@ -58,20 +60,32 @@ def write_update_manifest(
         if not isinstance(raw_assets, dict):
             raise ValueError(f"现有更新清单资产无效，拒绝覆盖：{output_path}")
         existing_assets = dict(raw_assets)
+    build_info = build_desktop.collect_build_info(version=normalized_version, root=ROOT)
+    resolved_commit = str(commit if commit is not None else build_info.get("commit") or "").strip()
+    resolved_built_at = str(built_at if built_at is not None else build_info.get("built_at") or "").strip()
     digest = hashlib.sha256()
     with artifact.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
-    payload = {
+    asset_entry: dict[str, object] = {
+        "size": artifact.stat().st_size,
+        "sha256": digest.hexdigest(),
+    }
+    if resolved_commit:
+        asset_entry["commit"] = resolved_commit
+    if resolved_built_at:
+        asset_entry["built_at"] = resolved_built_at
+    payload: dict[str, object] = {
         "version": normalized_version,
         "assets": {
             **existing_assets,
-            asset_name: {
-                "size": artifact.stat().st_size,
-                "sha256": digest.hexdigest(),
-            },
+            asset_name: asset_entry,
         },
     }
+    if resolved_commit:
+        payload["commit"] = resolved_commit
+    if resolved_built_at:
+        payload["built_at"] = resolved_built_at
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return output_path

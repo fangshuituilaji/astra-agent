@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+from urllib.parse import urlparse
 
 from app import updates
 
@@ -1486,6 +1487,897 @@ class UpdateInstallerTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "version_mismatch")
         self.assertTrue((app / "Contents" / "old.txt").is_file())
         self.assertFalse((app / "Contents" / "new.txt").exists())
+
+
+class UpdateBuildConsistencyTests(unittest.TestCase):
+    OLD_COMMIT = "1111111111111111111111111111111111111111"
+    NEW_COMMIT = "2222222222222222222222222222222222222222"
+    AHEAD_COMMIT = "3333333333333333333333333333333333333333"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name).resolve()
+        self.state_file = self.root / "update-state.json"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _release_dict(
+        self,
+        tag: str = "v0.12.0",
+        *,
+        published_at: str = "2026-12-22T00:00:00Z",
+        draft: bool = False,
+        prerelease: bool = False,
+        notes: str = "构建更新",
+        mac_payload: bytes = b"mac-v2",
+        win_payload: bytes = b"win-v2",
+    ) -> dict:
+        return {
+            "tag_name": tag,
+            "draft": draft,
+            "prerelease": prerelease,
+            "published_at": published_at,
+            "html_url": f"https://github.com/fangshuituilaji/astra-agent/releases/tag/{tag}",
+            "body": notes,
+            "assets": [
+                {
+                    "name": "Astra-macOS-arm64.dmg",
+                    "size": len(mac_payload),
+                    "browser_download_url": (
+                        f"https://github.com/fangshuituilaji/astra-agent/releases/download/{tag}/Astra-macOS-arm64.dmg"
+                    ),
+                },
+                {
+                    "name": "Astra-Setup.exe",
+                    "size": len(win_payload),
+                    "browser_download_url": (
+                        f"https://github.com/fangshuituilaji/astra-agent/releases/download/{tag}/Astra-Setup.exe"
+                    ),
+                },
+                {
+                    "name": "Astra-update.json",
+                    "size": 128,
+                    "browser_download_url": (
+                        f"https://github.com/fangshuituilaji/astra-agent/releases/download/{tag}/Astra-update.json"
+                    ),
+                },
+            ],
+        }
+
+    def _manifest_dict(
+        self,
+        *,
+        version: str = "0.12.0",
+        mac_payload: bytes = b"mac-v2",
+        win_payload: bytes = b"win-v2",
+        commit: str | None = NEW_COMMIT,
+        built_at: str = "2026-12-22T12:00:00Z",
+    ) -> dict:
+        data: dict = {
+            "version": version,
+            "assets": {
+                "Astra-macOS-arm64.dmg": {
+                    "size": len(mac_payload),
+                    "sha256": hashlib.sha256(mac_payload).hexdigest(),
+                },
+                "Astra-Setup.exe": {
+                    "size": len(win_payload),
+                    "sha256": hashlib.sha256(win_payload).hexdigest(),
+                },
+            },
+        }
+        if commit is not None:
+            data["commit"] = commit
+            data["built_at"] = built_at
+            data["assets"]["Astra-macOS-arm64.dmg"]["commit"] = commit
+            data["assets"]["Astra-macOS-arm64.dmg"]["built_at"] = built_at
+            data["assets"]["Astra-Setup.exe"]["commit"] = commit
+            data["assets"]["Astra-Setup.exe"]["built_at"] = built_at
+        return data
+
+    def _make_win_install(self, name: str = "AstraWin", *, version: str = "0.12.0", commit: str | None = None, asset_sha256: str | None = None) -> Path:
+        install_dir = self.root / name
+        (install_dir / "_internal").mkdir(parents=True, exist_ok=True)
+        (install_dir / "Astra.exe").write_bytes(b"old-exe")
+        meta = {
+            "app": "Astra",
+            "version": version,
+            "install_dir": str(install_dir.resolve()),
+        }
+        if commit is not None:
+            meta["commit"] = commit
+        if asset_sha256 is not None:
+            meta["asset_sha256"] = asset_sha256
+        (install_dir / "install_meta.json").write_text(
+            json.dumps(meta, ensure_ascii=False), encoding="utf-8"
+        )
+        return install_dir
+
+    def _make_mac_bundle(self, name: str = "Astra.app", *, version: str = "0.12.0", commit: str | None = None) -> Path:
+        app_dir = self.root / name
+        write_astra_app(app_dir, marker="old")
+        import plistlib
+
+        info_path = app_dir / "Contents" / "Info.plist"
+        info = plistlib.loads(info_path.read_bytes())
+        info["CFBundleShortVersionString"] = version
+        info_path.write_bytes(plistlib.dumps(info))
+        (app_dir / "Contents" / "MacOS").mkdir(parents=True, exist_ok=True)
+        (app_dir / "Contents" / "MacOS" / "Astra").write_bytes(b"bin")
+        if commit is not None:
+            res_dir = app_dir / "Contents" / "Resources"
+            res_dir.mkdir(parents=True, exist_ok=True)
+            (res_dir / "build_info.json").write_text(
+                json.dumps({"version": version, "commit": commit, "short_commit": commit[:7], "dirty": False, "built_at": "2026-12-20T00:00:00Z"}),
+                encoding="utf-8",
+            )
+        return app_dir
+
+    def test_select_latest_stable_release_picks_newest_published_at_for_same_version(self):
+        older = self._release_dict("0.12.0", published_at="2026-12-20T00:00:00Z", notes="旧构建")
+        newer = self._release_dict("v0.12.0", published_at="2026-12-22T12:00:00Z", notes="最新构建")
+        draft = self._release_dict("v0.13.0", draft=True, published_at="2026-12-25T00:00:00Z")
+        prerelease = self._release_dict("v0.12.1", prerelease=True, published_at="2026-12-24T00:00:00Z")
+
+        for order in ([older, draft, prerelease, newer], [newer, prerelease, draft, older]):
+            with self.subTest(first_tag=order[0]["tag_name"]):
+                selected = updates.select_latest_stable_release(order)
+                self.assertEqual(selected.tag_name, "v0.12.0")
+                self.assertEqual(selected.published_at, "2026-12-22T12:00:00Z")
+                self.assertEqual(selected.body, "最新构建")
+
+    def test_same_version_commit_mismatch_marks_available_and_allows_reinstall(self):
+        mac_payload = b"mac-new-build"
+        win_payload = b"win-new-build"
+        release = updates.ReleaseInfo.from_dict(
+            self._release_dict("v0.12.0", mac_payload=mac_payload, win_payload=win_payload)
+        )
+
+        # 1) 显式 local_build_info commit 不一致
+        install_calls: list[str] = []
+        manifest_with_commit = self._manifest_dict(mac_payload=mac_payload, win_payload=win_payload, commit=self.NEW_COMMIT)
+        service = updates.UpdateService(
+            self.state_file,
+            "0.12.0",
+            platform="darwin",
+            arch="arm64",
+            desktop_root=self._make_mac_bundle("MacExplicit.app"),
+            local_build_info={"version": "0.12.0", "commit": self.OLD_COMMIT},
+            release_provider=lambda: release,
+            master_commit_provider=lambda: self.NEW_COMMIT,
+            installer=lambda _asset, dst: install_calls.append(dst.name),
+            restarter=lambda: None,
+            transport=lambda url, timeout=30.0: (
+                json.dumps(manifest_with_commit).encode("utf-8")
+                if url.endswith("Astra-update.json")
+                else mac_payload
+            ),
+        )
+        res = service.check_for_updates(startup=True)
+        self.assertTrue(res["available"])
+        self.assertEqual(res["status"], "available")
+        self.assertEqual(res["update_reason"], "build_mismatch")
+        self.assertTrue(res["reminder_visible"])
+        installed = service.install_update()
+        self.assertEqual(installed["status"], "restart_required")
+        self.assertEqual(install_calls, ["Astra-macOS-arm64.dmg"])
+
+        # 2) Windows 磁盘 _internal/build_info.json + 清单无 commit 时通过 tag_commit_provider 核对
+        win_root = self._make_win_install("WinDisk", version="0.12.0")
+        (win_root / "_internal" / "build_info.json").write_text(
+            json.dumps({"version": "0.12.0", "commit": self.OLD_COMMIT}),
+            encoding="utf-8",
+        )
+        manifest_no_commit = self._manifest_dict(mac_payload=mac_payload, win_payload=win_payload, commit=None)
+        win_calls: list[str] = []
+        win_service = updates.UpdateService(
+            self.root / "win-state.json",
+            "0.12.0",
+            platform="win32",
+            arch="AMD64",
+            desktop_root=win_root,
+            release_provider=lambda: release,
+            tag_commit_provider=lambda tag: self.NEW_COMMIT if tag == "v0.12.0" else None,
+            master_commit_provider=lambda: self.NEW_COMMIT,
+            installer=lambda _asset, dst: win_calls.append(dst.name),
+            transport=lambda url, timeout=30.0: (
+                json.dumps(manifest_no_commit).encode("utf-8")
+                if url.endswith("Astra-update.json")
+                else win_payload
+            ),
+        )
+        win_res = win_service.check_for_updates(startup=True)
+        self.assertTrue(win_res["available"])
+        self.assertEqual(win_res["status"], "available")
+        self.assertEqual(win_res["update_reason"], "build_mismatch")
+        win_installed = win_service.install_update()
+        self.assertEqual(win_installed["status"], "restart_required")
+        self.assertEqual(win_calls, ["Astra-Setup.exe"])
+
+    def test_same_version_asset_sha256_mismatch_triggers_build_mismatch_even_with_matching_commit(self):
+        win_payload = b"win-rebuilt-binary"
+        release = updates.ReleaseInfo.from_dict(self._release_dict("v0.12.0", win_payload=win_payload))
+        manifest = self._manifest_dict(win_payload=win_payload, commit=self.NEW_COMMIT)
+        win_root = self._make_win_install(
+            "WinShaMismatch",
+            version="0.12.0",
+            commit=self.NEW_COMMIT,
+            asset_sha256="a" * 64,
+        )
+        (win_root / "_internal" / "build_info.json").write_text(
+            json.dumps({"version": "0.12.0", "commit": self.NEW_COMMIT}),
+            encoding="utf-8",
+        )
+        calls: list[str] = []
+        service = updates.UpdateService(
+            self.state_file,
+            "0.12.0",
+            platform="win32",
+            arch="AMD64",
+            desktop_root=win_root,
+            release_provider=lambda: release,
+            master_commit_provider=lambda: self.NEW_COMMIT,
+            installer=lambda _asset, dst: calls.append(dst.name),
+            transport=lambda url, timeout=30.0: (
+                json.dumps(manifest).encode("utf-8")
+                if url.endswith("Astra-update.json")
+                else win_payload
+            ),
+        )
+        res = service.check_for_updates(startup=True)
+        self.assertTrue(res["available"])
+        self.assertEqual(res["status"], "available")
+        self.assertEqual(res["update_reason"], "build_mismatch")
+        self.assertEqual(service.install_update()["status"], "restart_required")
+        self.assertEqual(calls, ["Astra-Setup.exe"])
+
+    def test_same_version_legacy_frozen_build_without_fingerprint_is_updatable(self):
+        mac_payload = b"mac-fingerprinted"
+        release = updates.ReleaseInfo.from_dict(self._release_dict("v0.12.0", mac_payload=mac_payload))
+        manifest = self._manifest_dict(mac_payload=mac_payload, commit=self.NEW_COMMIT)
+        legacy_mac = self._make_mac_bundle("LegacyMac.app", version="0.12.0", commit=None)
+        staged: list[Path] = []
+
+        service = updates.UpdateService(
+            self.state_file,
+            "0.12.0",
+            platform="darwin",
+            arch="arm64",
+            desktop_root=legacy_mac,
+            frozen=True,
+            release_provider=lambda: release,
+            master_commit_provider=lambda: self.NEW_COMMIT,
+            worker_stager=lambda destination, state_file, *_args, **_kwargs: staged.append(destination) or state_file,
+            restarter=lambda: None,
+            transport=lambda url, timeout=30.0: (
+                json.dumps(manifest).encode("utf-8")
+                if url.endswith("Astra-update.json")
+                else mac_payload
+            ),
+        )
+        res = service.check_for_updates(startup=True)
+        self.assertTrue(res["available"])
+        self.assertEqual(res["status"], "available")
+        self.assertIn(res["update_reason"], ("build_mismatch", "unverified_local_build"))
+        self.assertTrue(res["reminder_visible"])
+        installed = service.install_update()
+        self.assertEqual(installed["status"], "restart_required")
+        self.assertEqual(len(staged), 1)
+
+    def test_reminder_deduplicates_by_version_and_build_fingerprint(self):
+        payload_a = b"mac-build-a"
+        payload_b = b"mac-build-b"
+        release_a = updates.ReleaseInfo.from_dict(self._release_dict("v0.12.0", mac_payload=payload_a))
+        manifest_a = self._manifest_dict(mac_payload=payload_a, commit=self.NEW_COMMIT)
+
+        service_a = updates.UpdateService(
+            self.state_file,
+            "0.12.0",
+            platform="darwin",
+            arch="arm64",
+            desktop_root=self._make_mac_bundle("ReminderMac.app", commit=self.OLD_COMMIT),
+            release_provider=lambda: release_a,
+            master_commit_provider=lambda: self.NEW_COMMIT,
+            transport=lambda url, timeout=30.0: (
+                json.dumps(manifest_a).encode("utf-8")
+                if url.endswith("Astra-update.json")
+                else payload_a
+            ),
+        )
+        first = service_a.check_for_updates(startup=True)
+        second = service_a.check_for_updates(startup=True)
+        self.assertTrue(first["available"])
+        self.assertTrue(first["reminder_visible"])
+        self.assertTrue(second["available"])
+        self.assertFalse(second["reminder_visible"])
+
+        # 重启后同一构建仍不再重复弹提醒
+        service_a_restart = updates.UpdateService(
+            self.state_file,
+            "0.12.0",
+            platform="darwin",
+            arch="arm64",
+            desktop_root=self.root / "ReminderMac.app",
+            release_provider=lambda: release_a,
+            master_commit_provider=lambda: self.NEW_COMMIT,
+            transport=lambda url, timeout=30.0: (
+                json.dumps(manifest_a).encode("utf-8")
+                if url.endswith("Astra-update.json")
+                else payload_a
+            ),
+        )
+        self.assertFalse(service_a_restart.check_for_updates(startup=True)["reminder_visible"])
+
+        # 同版本号发布新构建（不同 commit/sha256）首次启动仍应提醒一次
+        release_b = updates.ReleaseInfo.from_dict(self._release_dict("v0.12.0", mac_payload=payload_b))
+        manifest_b = self._manifest_dict(mac_payload=payload_b, commit=self.AHEAD_COMMIT)
+        service_b = updates.UpdateService(
+            self.state_file,
+            "0.12.0",
+            platform="darwin",
+            arch="arm64",
+            desktop_root=self.root / "ReminderMac.app",
+            release_provider=lambda: release_b,
+            master_commit_provider=lambda: self.AHEAD_COMMIT,
+            transport=lambda url, timeout=30.0: (
+                json.dumps(manifest_b).encode("utf-8")
+                if url.endswith("Astra-update.json")
+                else payload_b
+            ),
+        )
+        third = service_b.check_for_updates(startup=True)
+        fourth = service_b.check_for_updates(startup=True)
+        self.assertTrue(third["available"])
+        self.assertTrue(third["reminder_visible"])
+        self.assertFalse(fourth["reminder_visible"])
+
+    def test_post_install_same_version_records_fingerprints_and_verifies_current_after_restart(self):
+        mac_payload = b"mac-aligned-v2"
+        expected_sha = hashlib.sha256(mac_payload).hexdigest()
+        release = updates.ReleaseInfo.from_dict(self._release_dict("v0.12.0", mac_payload=mac_payload))
+        manifest = self._manifest_dict(mac_payload=mac_payload, commit=self.NEW_COMMIT)
+
+        # 1) install_update 路径写入 installed_commit / installed_asset_sha256
+        mac_app = self._make_mac_bundle("AlignMac.app", version="0.12.0", commit=self.OLD_COMMIT)
+
+        def sync_install(_asset, _dst):
+            (mac_app / "Contents" / "Resources" / "build_info.json").write_text(
+                json.dumps({"version": "0.12.0", "commit": self.NEW_COMMIT}),
+                encoding="utf-8",
+            )
+
+        service = updates.UpdateService(
+            self.state_file,
+            "0.12.0",
+            platform="darwin",
+            arch="arm64",
+            desktop_root=mac_app,
+            release_provider=lambda: release,
+            master_commit_provider=lambda: self.NEW_COMMIT,
+            installer=sync_install,
+            transport=lambda url, timeout=30.0: (
+                json.dumps(manifest).encode("utf-8")
+                if url.endswith("Astra-update.json")
+                else mac_payload
+            ),
+        )
+        self.assertTrue(service.check_for_updates(startup=True)["available"])
+        service.install_update()
+
+        persisted = json.loads(self.state_file.read_text(encoding="utf-8"))
+        self.assertEqual(persisted["installed_commit"], self.NEW_COMMIT)
+        self.assertEqual(persisted["installed_asset_sha256"], expected_sha)
+
+        restarted = updates.UpdateService(
+            self.state_file,
+            "0.12.0",
+            platform="darwin",
+            arch="arm64",
+            desktop_root=mac_app,
+            release_provider=lambda: release,
+            master_commit_provider=lambda: self.NEW_COMMIT,
+            transport=lambda url, timeout=30.0: (
+                json.dumps(manifest).encode("utf-8")
+                if url.endswith("Astra-update.json")
+                else mac_payload
+            ),
+        )
+        after = restarted.check_for_updates(startup=True)
+        self.assertEqual(after["status"], "current")
+        self.assertFalse(after["available"])
+        self.assertTrue(after["build_verified"])
+        self.assertFalse(after["reminder_visible"])
+
+        # 2) worker 路径：旧冻结包无 build_info.json 时通过 installed_commit + installed_asset_sha256 对齐
+        worker_state_file = self.root / "worker-main-state.json"
+        legacy_app = self._make_mac_bundle("LegacyWorker.app", version="0.12.0", commit=None)
+        mount = self.root / "mounted_new"
+        mounted_app = mount / "Astra.app"
+        write_astra_app(mounted_app, marker="aligned")
+        import plistlib
+
+        info_path = mounted_app / "Contents" / "Info.plist"
+        info = plistlib.loads(info_path.read_bytes())
+        info["CFBundleShortVersionString"] = "0.12.0"
+        info_path.write_bytes(plistlib.dumps(info))
+
+        spawned_commands: list[list[str]] = []
+        frozen_service = updates.UpdateService(
+            worker_state_file,
+            "0.12.0",
+            platform="darwin",
+            arch="arm64",
+            desktop_root=legacy_app,
+            frozen=True,
+            release_provider=lambda: release,
+            master_commit_provider=lambda: self.NEW_COMMIT,
+            worker_stager=lambda destination, state_file, install_dir, user_home, **kwargs: updates.stage_update_worker(
+                destination,
+                state_file,
+                install_dir,
+                user_home,
+                spawner=spawned_commands.append,
+                **kwargs,
+            ),
+            transport=lambda url, timeout=30.0: (
+                json.dumps(manifest).encode("utf-8")
+                if url.endswith("Astra-update.json")
+                else mac_payload
+            ),
+        )
+        self.assertTrue(frozen_service.check_for_updates(startup=True)["available"])
+        with mock.patch.object(updates.sys, "frozen", True, create=True), mock.patch.object(
+            updates.sys, "platform", "darwin"
+        ), mock.patch.object(
+            updates.sys, "executable", str(legacy_app / "Contents" / "MacOS" / "Astra")
+        ), mock.patch("app.updates.user_home_dir", return_value=self.root / "home"):
+            frozen_service.install_update()
+
+        self.assertEqual(len(spawned_commands), 1)
+        worker_json_path = Path(spawned_commands[0][-1])
+
+        def runner(command, **kwargs):
+            if command[0].endswith("hdiutil") and "attach" in command:
+                return SimpleNamespace(returncode=0, stdout=str(mount))
+            if command[0].endswith("ditto"):
+                import shutil
+
+                shutil.copytree(mount / "Astra.app", Path(command[2]), symlinks=True)
+            return SimpleNamespace(returncode=0, stdout="")
+
+        with mock.patch.object(updates, "wait_for_process_exit"):
+            worker_result = updates.run_update_worker(worker_json_path, command_runner=runner)
+        self.assertEqual(worker_result["status"], "completed")
+
+        worker_main_persisted = json.loads(worker_state_file.read_text(encoding="utf-8"))
+        self.assertEqual(worker_main_persisted["installed_commit"], self.NEW_COMMIT)
+        self.assertEqual(worker_main_persisted["installed_asset_sha256"], expected_sha)
+
+        restarted_legacy = updates.UpdateService(
+            worker_state_file,
+            "0.12.0",
+            platform="darwin",
+            arch="arm64",
+            desktop_root=legacy_app,
+            frozen=True,
+            release_provider=lambda: release,
+            master_commit_provider=lambda: self.NEW_COMMIT,
+            transport=lambda url, timeout=30.0: (
+                json.dumps(manifest).encode("utf-8")
+                if url.endswith("Astra-update.json")
+                else mac_payload
+            ),
+        )
+        restarted_res = restarted_legacy.check_for_updates(startup=True)
+        self.assertEqual(restarted_res["status"], "current")
+        self.assertFalse(restarted_res["available"])
+        self.assertTrue(restarted_res["build_verified"])
+        self.assertFalse(restarted_res["reminder_visible"])
+
+    def test_master_ahead_never_reports_current_and_refuses_install(self):
+        mac_payload = b"mac-release"
+        release_sha = hashlib.sha256(mac_payload).hexdigest()
+        release = updates.ReleaseInfo.from_dict(self._release_dict("v0.12.0", mac_payload=mac_payload))
+        manifest = self._manifest_dict(mac_payload=mac_payload, commit=self.NEW_COMMIT)
+        self.state_file.write_text(
+            json.dumps(
+                {
+                    "installed_commit": self.NEW_COMMIT,
+                    "installed_asset_sha256": release_sha,
+                    "latest_version": "0.12.0",
+                }
+            ),
+            encoding="utf-8",
+        )
+        mac_app = self._make_mac_bundle("MasterAhead.app", version="0.12.0", commit=self.NEW_COMMIT)
+
+        for master_value in (self.AHEAD_COMMIT, {"sha": self.AHEAD_COMMIT}):
+            with self.subTest(master_type=type(master_value).__name__):
+                service = updates.UpdateService(
+                    self.state_file,
+                    "0.12.0",
+                    platform="darwin",
+                    arch="arm64",
+                    desktop_root=mac_app,
+                    release_provider=lambda: release,
+                    master_commit_provider=lambda mv=master_value: mv,
+                    transport=lambda url, timeout=30.0: (
+                        json.dumps(manifest).encode("utf-8")
+                        if url.endswith("Astra-update.json")
+                        else mac_payload
+                    ),
+                )
+                res = service.check_for_updates(startup=True)
+                self.assertEqual(res["status"], "master_ahead")
+                self.assertNotEqual(res["status"], "current")
+                self.assertFalse(res["available"])
+                self.assertTrue(res["master_ahead"])
+                self.assertFalse(res["build_verified"])
+                self.assertEqual(res["update_reason"], "master_ahead")
+                self.assertFalse(res["reminder_visible"])
+                with self.assertRaises(updates.UpdateError):
+                    service.install_update()
+
+    def test_master_commit_provider_error_returns_unverified_and_preserves_release_conclusion(self):
+        mac_payload = b"mac-release"
+        release_sha = hashlib.sha256(mac_payload).hexdigest()
+        release = updates.ReleaseInfo.from_dict(self._release_dict("v0.12.0", mac_payload=mac_payload))
+        manifest = self._manifest_dict(mac_payload=mac_payload, commit=self.NEW_COMMIT)
+
+        # 1) Release 已匹配但 master 核验失败/限流 -> status="unverified"，绝不返回 "current"
+        self.state_file.write_text(
+            json.dumps(
+                {
+                    "installed_commit": self.NEW_COMMIT,
+                    "installed_asset_sha256": release_sha,
+                    "latest_version": "0.12.0",
+                }
+            ),
+            encoding="utf-8",
+        )
+        matched_app = self._make_mac_bundle("MasterErrorMatched.app", version="0.12.0", commit=self.NEW_COMMIT)
+
+        def rate_limit_error():
+            raise updates.UpdateError("GitHub API rate limit exceeded", code="rate_limited")
+
+        service = updates.UpdateService(
+            self.state_file,
+            "0.12.0",
+            platform="darwin",
+            arch="arm64",
+            desktop_root=matched_app,
+            release_provider=lambda: release,
+            master_commit_provider=rate_limit_error,
+            transport=lambda url, timeout=30.0: (
+                json.dumps(manifest).encode("utf-8")
+                if url.endswith("Astra-update.json")
+                else mac_payload
+            ),
+        )
+        res = service.check_for_updates(startup=False)
+        self.assertEqual(res["status"], "unverified")
+        self.assertNotEqual(res["status"], "current")
+        self.assertFalse(res["available"])
+        self.assertFalse(res["build_verified"])
+        self.assertEqual(res["update_reason"], "master_unverified")
+        self.assertTrue(bool(res["master_verification_error"]))
+        self.assertEqual(res["latest_version"], "0.12.0")
+
+        # 2) 本地本身存在构建差异时，master 请求异常不得掩盖 Release 可更新结论
+        outdated_app = self._make_mac_bundle("MasterErrorMismatch.app", version="0.12.0", commit=self.OLD_COMMIT)
+        calls: list[str] = []
+        mismatch_service = updates.UpdateService(
+            self.root / "mismatch-state.json",
+            "0.12.0",
+            platform="darwin",
+            arch="arm64",
+            desktop_root=outdated_app,
+            release_provider=lambda: release,
+            master_commit_provider=lambda: (_ for _ in ()).throw(OSError("network timeout")),
+            installer=lambda _asset, dst: calls.append(dst.name),
+            transport=lambda url, timeout=30.0: (
+                json.dumps(manifest).encode("utf-8")
+                if url.endswith("Astra-update.json")
+                else mac_payload
+            ),
+        )
+        mismatch_res = mismatch_service.check_for_updates(startup=True)
+        self.assertTrue(mismatch_res["available"])
+        self.assertEqual(mismatch_res["status"], "available")
+        self.assertEqual(mismatch_res["update_reason"], "build_mismatch")
+        self.assertEqual(mismatch_service.install_update()["status"], "restart_required")
+        self.assertEqual(calls, ["Astra-macOS-arm64.dmg"])
+
+    def test_real_http_end_to_end_verification_and_official_url_guard(self):
+        # 1) 非官方域名与非法路径必须被 _validate_official_url 拦截
+        for bad_url in (
+            "https://evil.example.com/repos/fangshuituilaji/astra-agent/commits/master",
+            "https://evil.example.com/Astra-update.json",
+            "https://api.github.com/repos/attacker/astra-agent/commits/master",
+            "https://api.github.com/repos/fangshuituilaji/astra-agent/tarball/master",
+            "http://api.github.com/repos/fangshuituilaji/astra-agent/commits/master",
+        ):
+            with self.subTest(bad_url=bad_url):
+                with self.assertRaises(updates.UpdateError) as caught:
+                    updates._validate_official_url(bad_url)
+                self.assertEqual(caught.exception.code, "unsafe_url")
+
+        updates._validate_official_url(
+            "https://api.github.com/repos/fangshuituilaji/astra-agent/commits/master"
+        )
+
+        # 2) 使用 ThreadingHTTPServer 进行端到端只读官方路径与多维核验测试
+        mac_payload = b"real-http-dmg-payload"
+        release_data = [self._release_dict("v0.12.0", mac_payload=mac_payload)]
+        manifest_data = self._manifest_dict(mac_payload=mac_payload, commit=self.NEW_COMMIT)
+        server_state = {"master_sha": self.NEW_COMMIT}
+        requested_paths: list[str] = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802 - stdlib callback
+                path = urlparse(self.path).path
+                requested_paths.append(path)
+                if path == "/repos/fangshuituilaji/astra-agent/releases":
+                    body = json.dumps(release_data).encode("utf-8")
+                    ctype = "application/json"
+                elif path == "/fangshuituilaji/astra-agent/releases/download/v0.12.0/Astra-update.json":
+                    body = json.dumps(manifest_data).encode("utf-8")
+                    ctype = "application/json"
+                elif path == "/repos/fangshuituilaji/astra-agent/commits/master":
+                    body = json.dumps({"sha": server_state["master_sha"]}).encode("utf-8")
+                    ctype = "application/json"
+                elif path.startswith("/repos/fangshuituilaji/astra-agent/commits/"):
+                    body = json.dumps({"sha": manifest_data["commit"]}).encode("utf-8")
+                    ctype = "application/json"
+                elif path == "/fangshuituilaji/astra-agent/releases/download/v0.12.0/Astra-macOS-arm64.dmg":
+                    body = mac_payload
+                    ctype = "application/octet-stream"
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, _format: str, *_args: object) -> None:
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        real_urlopen = updates.urllib.request.urlopen
+        observed_urls: list[str] = []
+
+        def official_local_router(request, timeout=30.0):
+            url = request.full_url if hasattr(request, "full_url") else str(request)
+            observed_urls.append(url)
+            parsed = urlparse(url)
+            self.assertEqual(parsed.scheme, "https")
+            self.assertIn(parsed.hostname, ("api.github.com", "github.com"))
+            self.assertEqual(getattr(request, "get_method", lambda: "GET")(), "GET")
+            local_url = f"http://127.0.0.1:{server.server_port}{parsed.path}"
+            if parsed.query:
+                local_url += f"?{parsed.query}"
+            return real_urlopen(local_url, timeout=timeout)
+
+        mac_app = self._make_mac_bundle("HttpMac.app", version="0.12.0", commit=self.OLD_COMMIT)
+
+        def apply_mac_build(_asset, _dst):
+            (mac_app / "Contents" / "Resources" / "build_info.json").write_text(
+                json.dumps({"version": "0.12.0", "commit": self.NEW_COMMIT}),
+                encoding="utf-8",
+            )
+
+        try:
+            with mock.patch.object(updates.urllib.request, "urlopen", side_effect=official_local_router):
+                service = updates.UpdateService(
+                    self.state_file,
+                    "0.12.0",
+                    platform="darwin",
+                    arch="arm64",
+                    desktop_root=mac_app,
+                    installer=apply_mac_build,
+                )
+                first = service.check_for_updates(startup=True)
+                self.assertTrue(first["available"])
+                self.assertEqual(first["status"], "available")
+                self.assertEqual(first["update_reason"], "build_mismatch")
+                self.assertIn("/repos/fangshuituilaji/astra-agent/releases", requested_paths)
+                self.assertIn(
+                    "/fangshuituilaji/astra-agent/releases/download/v0.12.0/Astra-update.json",
+                    requested_paths,
+                )
+                self.assertIn("/repos/fangshuituilaji/astra-agent/commits/master", requested_paths)
+
+                installed = service.install_update()
+                self.assertEqual(installed["status"], "restart_required")
+
+                # master 领先时不得报 current
+                server_state["master_sha"] = self.AHEAD_COMMIT
+                restarted = updates.UpdateService(
+                    self.state_file,
+                    "0.12.0",
+                    platform="darwin",
+                    arch="arm64",
+                    desktop_root=mac_app,
+                )
+                ahead_res = restarted.check_for_updates(startup=False)
+                self.assertEqual(ahead_res["status"], "master_ahead")
+                self.assertFalse(ahead_res["available"])
+                self.assertTrue(ahead_res["master_ahead"])
+                self.assertFalse(ahead_res["build_verified"])
+
+                # master 与 Release 一致时才报 current
+                server_state["master_sha"] = self.NEW_COMMIT
+                synced_res = restarted.check_for_updates(startup=False)
+                self.assertEqual(synced_res["status"], "current")
+                self.assertFalse(synced_res["available"])
+                self.assertTrue(synced_res["build_verified"])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+        self.assertTrue(
+            all(
+                url.startswith("https://api.github.com/repos/fangshuituilaji/astra-agent/")
+                or url.startswith("https://github.com/fangshuituilaji/astra-agent/releases/download/")
+                for url in observed_urls
+            ),
+            observed_urls,
+        )
+
+        # 3) 恶意第三方 manifest URL 必须在检查阶段就被拒绝
+        evil_release_dict = self._release_dict("v0.12.0")
+        evil_release_dict["assets"][-1]["browser_download_url"] = "https://evil.example.com/Astra-update.json"
+        evil_release = updates.ReleaseInfo.from_dict(evil_release_dict)
+        evil_service = updates.UpdateService(
+            self.root / "evil-state.json",
+            "0.12.0",
+            platform="darwin",
+            arch="arm64",
+            desktop_root=mac_app,
+            release_provider=lambda: evil_release,
+            master_commit_provider=lambda: self.NEW_COMMIT,
+            transport=lambda url, timeout=30.0: (_ for _ in ()).throw(AssertionError(f"不得请求非官方地址: {url}")),
+        )
+        evil_res = evil_service.check_for_updates(startup=True)
+        self.assertEqual(evil_res["status"], "error")
+        self.assertEqual(evil_res["error_code"], "unsafe_url")
+        self.assertFalse(evil_res["available"])
+
+    def test_app_js_renders_build_verification_statuses_and_disables_uninstallable_states(self):
+        from tests.test_scroll_bottom import run_app_js_scenario
+
+        base_state = {
+            "update_capable": True,
+            "current_version": "0.12.0",
+            "latest_version": "0.12.0",
+            "asset_name": "Astra-Setup.exe",
+            "asset_size": 1024 * 1024,
+            "published_at": "2026-12-22T12:00:00Z",
+            "release_notes": "构建校验",
+            "progress": 0,
+            "error": "",
+            "error_code": "",
+            "restart_required": False,
+        }
+
+        # 1) master_ahead: 不得报最新，显示主分支领先并禁用更新按钮与徽标
+        run_app_js_scenario(
+            """
+            h.clickElement(h.doc.getElementById("openToolsBtn"));
+            h.clickElement(h.doc.getElementById("toolsTabBtnAbout"));
+            const text = h.doc.getElementById("updateStatusText").textContent;
+            h.assert.ok(!text.includes("当前已是最新版本"), text);
+            h.assert.ok(text.includes("master") || text.includes("主分支"), text);
+            h.assert.strictEqual(h.doc.getElementById("updateBadge").hidden, true);
+            h.assert.strictEqual(h.doc.getElementById("updateInstallBtn").disabled, true);
+            h.assert.strictEqual(h.doc.getElementById("updateNotifyDialog").hidden, true);
+            """,
+            initial_state={"version": "0.12.0", "update_capable": True},
+            desktop_notifications=True,
+            desktop_update_state={
+                **base_state,
+                "status": "master_ahead",
+                "available": False,
+                "master_ahead": True,
+                "build_verified": False,
+                "update_reason": "master_ahead",
+                "master_short_commit": "f9e8d7c",
+                "master_commit": self.AHEAD_COMMIT,
+                "reminder_visible": False,
+            },
+        )
+
+        # 2) unverified: 主分支核验失败/限流时绝不假装最新，禁用更新按钮
+        run_app_js_scenario(
+            """
+            h.clickElement(h.doc.getElementById("openToolsBtn"));
+            h.clickElement(h.doc.getElementById("toolsTabBtnAbout"));
+            const text = h.doc.getElementById("updateStatusText").textContent;
+            h.assert.ok(!text.includes("当前已是最新版本"), text);
+            h.assert.ok(text.includes("核验") || text.includes("未完成") || text.includes("校验"), text);
+            h.assert.strictEqual(h.doc.getElementById("updateBadge").hidden, true);
+            h.assert.strictEqual(h.doc.getElementById("updateInstallBtn").disabled, true);
+            h.assert.strictEqual(h.doc.getElementById("updateNotifyDialog").hidden, true);
+            """,
+            initial_state={"version": "0.12.0", "update_capable": True},
+            desktop_notifications=True,
+            desktop_update_state={
+                **base_state,
+                "status": "unverified",
+                "available": False,
+                "build_verified": False,
+                "update_reason": "master_unverified",
+                "master_verification_error": "GitHub API rate limit exceeded",
+                "reminder_visible": False,
+            },
+        )
+
+        # 3) build_mismatch 与 unverified_local_build: 允许同版本最新构建安装并展示徽标与首次提醒
+        for reason in ("build_mismatch", "unverified_local_build"):
+            with self.subTest(reason=reason):
+                run_app_js_scenario(
+                    """
+                    h.assert.strictEqual(h.doc.getElementById("updateNotifyDialog").hidden, false);
+                    h.assert.strictEqual(h.doc.getElementById("updateBadge").hidden, false);
+                    h.clickElement(h.doc.getElementById("openToolsBtn"));
+                    h.clickElement(h.doc.getElementById("toolsTabBtnAbout"));
+                    const text = h.doc.getElementById("updateStatusText").textContent;
+                    h.assert.ok(!text.includes("当前已是最新版本"), text);
+                    h.assert.ok(text.includes("构建") || text.includes("同版本") || text.includes("指纹"), text);
+                    h.assert.strictEqual(h.doc.getElementById("updateInstallBtn").disabled, false);
+                    """,
+                    initial_state={"version": "0.12.0", "update_capable": True},
+                    desktop_notifications=True,
+                    desktop_update_state={
+                        **base_state,
+                        "status": "available",
+                        "available": True,
+                        "update_reason": reason,
+                        "local_short_commit": "1111111",
+                        "remote_short_commit": "2222222",
+                        "reminder_visible": True,
+                    },
+                    desktop_check_result={
+                        **base_state,
+                        "status": "available",
+                        "available": True,
+                        "update_reason": reason,
+                        "local_short_commit": "1111111",
+                        "remote_short_commit": "2222222",
+                        "reminder_visible": True,
+                    },
+                )
+
+        # 4) current: 仅核验一致时显示当前已是最新版本并禁用更新按钮
+        run_app_js_scenario(
+            """
+            h.clickElement(h.doc.getElementById("openToolsBtn"));
+            h.clickElement(h.doc.getElementById("toolsTabBtnAbout"));
+            const text = h.doc.getElementById("updateStatusText").textContent;
+            h.assert.ok(text.includes("当前已是最新版本"), text);
+            h.assert.strictEqual(h.doc.getElementById("updateBadge").hidden, true);
+            h.assert.strictEqual(h.doc.getElementById("updateInstallBtn").disabled, true);
+            h.assert.strictEqual(h.doc.getElementById("updateNotifyDialog").hidden, true);
+            """,
+            initial_state={"version": "0.12.0", "update_capable": True},
+            desktop_notifications=True,
+            desktop_update_state={
+                **base_state,
+                "status": "current",
+                "available": False,
+                "build_verified": True,
+                "local_short_commit": "2222222",
+                "remote_short_commit": "2222222",
+                "reminder_visible": False,
+            },
+        )
 
 
 if __name__ == "__main__":
