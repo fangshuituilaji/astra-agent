@@ -367,6 +367,40 @@ class UiPolishStateMachineTests(unittest.TestCase):
         )
 
 
+class ModelPickerPopoverFitTests(unittest.TestCase):
+    def test_popover_max_height_never_extends_above_topbar_in_hero_mode(self):
+        run_app_js_scenario(
+            """
+            const doc = h.doc;
+            const trigger = doc.getElementById("modelPickerTrigger");
+            const menu = doc.getElementById("modelPickerMenu");
+            const topbar = doc.querySelector(".topbar");
+            h.assert.ok(trigger && menu && topbar, "模型选择器与顶栏必须存在");
+            topbar.getBoundingClientRect = () => ({ top: 0, bottom: 58, height: 58, left: 0, right: 1280, width: 1280 });
+            let triggerTop = 433;
+            trigger.getBoundingClientRect = () => ({
+              top: triggerTop, bottom: triggerTop + 30, height: 30, left: 570, right: 785, width: 215,
+            });
+
+            h.clickElement(trigger);
+            h.assert.strictEqual(menu.hidden, false, "点击后模型菜单应打开");
+            const parseMax = () => parseFloat(menu.style.maxHeight);
+            h.assert.ok(Number.isFinite(parseMax()), "打开时必须写入内联 maxHeight");
+            h.assert.ok(parseMax() <= 357, "hero 居中时 maxHeight 不得超过触发按钮上方可用高度");
+            h.assert.ok(triggerTop - 10 - parseMax() >= 66, "菜单顶部不得侵入顶栏区域");
+
+            triggerTop = 330;
+            h.sandbox.dispatchEvent(new h.DomEvent("resize"));
+            h.assert.ok(parseMax() <= 254, "窗口变矮后菜单必须随 resize 收缩而不超出顶部");
+            h.assert.ok(triggerTop - 10 - parseMax() >= 66, "resize 后菜单顶部仍不得侵入顶栏");
+
+            triggerTop = 760;
+            h.sandbox.dispatchEvent(new h.DomEvent("resize"));
+            h.assert.strictEqual(parseMax(), 500, "底部输入态空间充足时仍保持 500px 上限");
+            """,
+        )
+
+
 def json_text(node) -> str:
     return json.dumps(node, ensure_ascii=False)
 

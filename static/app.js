@@ -1217,6 +1217,7 @@
     if (workspacePicker) workspacePicker.classList.toggle("open", workspaceOpen);
     if (workspacePopover) workspacePopover.hidden = !workspaceOpen;
     if (workspaceChip) workspaceChip.setAttribute("aria-expanded", String(workspaceOpen));
+    if (workspaceOpen) fitComposerPopoverAboveTrigger(workspacePopover, workspaceChip, 440);
   }
 
   function applyWorkspaceValue(nextPath, { announce = false, closePopover = false } = {}) {
@@ -3691,6 +3692,21 @@
     return `${source}::${id}`;
   }
 
+  function fitComposerPopoverAboveTrigger(popover, trigger, maxCap) {
+    if (!popover || !trigger) return;
+    const topbar = document.querySelector(".topbar");
+    const topbarRect = topbar ? topbar.getBoundingClientRect() : null;
+    const minTop = Math.max(12, (topbarRect && topbarRect.height ? topbarRect.bottom : 0) + 8);
+    const available = trigger.getBoundingClientRect().top - 10 - minTop;
+    const maxHeight = Math.min(maxCap, Math.max(80, available));
+    popover.style.maxHeight = `${Math.floor(maxHeight)}px`;
+  }
+
+  function syncComposerPopoversFit() {
+    if (pickerOpen) fitComposerPopoverAboveTrigger(modelPickerMenu, modelPickerTrigger, 500);
+    if (workspaceOpen) fitComposerPopoverAboveTrigger(workspacePopover, workspaceChip, 440);
+  }
+
   function closeModelPicker() {
     pickerOpen = false;
     if (modelPicker) modelPicker.classList.remove("open");
@@ -3900,6 +3916,7 @@
     pickerOpen = true;
     modelPicker.classList.add("open");
     modelPickerMenu.hidden = false;
+    fitComposerPopoverAboveTrigger(modelPickerMenu, modelPickerTrigger, 500);
     modelPickerTrigger.setAttribute("aria-expanded", "true");
     requestAnimationFrame(() => moveSlidingInk(modelEffortSeg, ".seg-ink", "button.active"));
   }
@@ -6708,6 +6725,7 @@
     }
     if (chooseWorkspaceBtn) chooseWorkspaceBtn.addEventListener("click", chooseWorkspace);
     window.addEventListener("pywebviewready", setupDesktopShell);
+    window.addEventListener("resize", syncComposerPopoversFit);
     window.addEventListener("resize", syncAllViewSwitchInks);
     window.addEventListener("resize", syncAgentBrandAlignment);
     window.addEventListener("resize", () => scrollBottom(autoFollowBottom));
