@@ -1501,8 +1501,13 @@ function clickElement(el) {
 }
 
 function scrollMessagesTo(top) {
+  // 模拟真实用户拖动滚动条滑块上移/下移：按下滚动条轨道区域 -> 滚动并派发 scroll -> 松开鼠标
+  const rect = messagesEl.getBoundingClientRect();
+  const cw = messagesEl.clientWidth || rect.width || 760;
+  messagesEl.dispatchEvent(new DomEvent("mousedown", { bubbles: true, button: 0, clientX: rect.left + cw - 5 }));
   messagesEl.scrollTop = top;
   messagesEl.dispatchEvent(new DomEvent("scroll", { bubbles: false }));
+  windowTarget.dispatchEvent(new DomEvent("mouseup", { bubbles: false }));
 }
 
 function distanceToBottom() {
@@ -3153,6 +3158,127 @@ class ScrollBottomStateMachineTests(unittest.TestCase):
             h.clickElement(h.doc.getElementById("ctxRingTrigger"));
             h.assert.strictEqual(h.doc.getElementById("ctxRingPopover").hidden, false, "上下文明细浮层应正常打开");
             """
+        )
+
+
+class BrowserScrollAnchorFollowTests(unittest.TestCase):
+    """防退化：WebKit 不支持 overflow-anchor 时，原生锚定/合成器回拉 scrollTop 不得误判为用户上翻。"""
+
+
+    def test_browser_native_scroll_top_pullback_does_not_detach_autofollow(self):
+        run_app_js_scenario(
+            """
+            await h.flushMicrotasks(12);
+            const m = h.messagesEl;
+            h.assert.strictEqual(h.distanceToBottom(), 0, "加载后初始应在最底部");
+
+            // 模拟 WebKit 原生滚动锚定/合成器在发送后把 scrollTop 从底部拉回（无任何 wheel/key/mousedown 输入）
+            m._scrollTop = Math.max(0, m.scrollTop - 180);
+            m.dispatchEvent(new h.DomEvent("scroll", { bubbles: false }));
+
+            h.emitSse({
+              task_id: "task_anchor_1",
+              type: "model.message.started",
+              data: { message_id: "m_anchor_new" },
+              timestamp: "2026-01-01T00:00:02Z",
+            });
+            h.emitSse({
+              task_id: "task_anchor_1",
+              type: "model.message.delta",
+              data: { message_id: "m_anchor_new", delta: "浏览器回拉后继续流式输出正文段落。".repeat(20) },
+              timestamp: "2026-01-01T00:00:03Z",
+            });
+            h.flushRaf();
+            await h.flushMicrotasks(6);
+            h.flushRaf();
+            h.assert.strictEqual(h.distanceToBottom(), 0, "浏览器非用户回拉后仍须保持自动跟底，不得停留在旧回复");
+            """,
+            initial_state={
+                "workspace": "/tmp/ws-anchor",
+                "default_workspace": "/tmp/ws-anchor",
+                "session": {
+                    "id": "sess_anchor_1",
+                    "title": "长会话",
+                    "has_content": True,
+                    "workspace": "/tmp/ws-anchor",
+                    "transcript": [
+                        {
+                            "kind": "user" if i % 2 == 0 else "message",
+                            "content": f"第 {i} 轮内容 " + "历史正文。" * 40,
+                            "timestamp": "2026-01-01T00:00:00Z",
+                        }
+                        for i in range(20)
+                    ],
+                },
+                "task": {
+                    "task_id": "task_anchor_1",
+                    "status": "running",
+                    "prompt": "当前运行任务",
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "started_at": "2026-01-01T00:00:00Z",
+                },
+            },
+        )
+
+    def test_real_scrollbar_thumb_drag_up_still_detaches_follow(self):
+        run_app_js_scenario(
+            """
+            await h.flushMicrotasks(12);
+            const m = h.messagesEl;
+            h.assert.strictEqual(h.distanceToBottom(), 0);
+
+            // 真实用户按下滚动条滑块区域并向上拖动 200px
+            const rect = m.getBoundingClientRect();
+            const cw = m.clientWidth || rect.width;
+            m.dispatchEvent(new h.DomEvent("mousedown", { bubbles: true, button: 0, clientX: rect.left + cw - 4 }));
+            const targetTop = Math.max(0, m.scrollTop - 200);
+            m.scrollTop = targetTop;
+            m.dispatchEvent(new h.DomEvent("scroll", { bubbles: false }));
+            h.sandbox.dispatchEvent(new h.DomEvent("mouseup", { bubbles: false }));
+            h.assertBtnVisible("拖动滚动条离开底部后回到底部按钮显示");
+
+            h.emitSse({
+              task_id: "task_bar_1",
+              type: "model.message.started",
+              data: { message_id: "m_bar_new" },
+              timestamp: "2026-01-01T00:00:02Z",
+            });
+            h.emitSse({
+              task_id: "task_bar_1",
+              type: "model.message.delta",
+              data: { message_id: "m_bar_new", delta: "用户拖滚动条上翻期间不得拽回。".repeat(25) },
+              timestamp: "2026-01-01T00:00:03Z",
+            });
+            h.flushRaf();
+            await h.flushMicrotasks(6);
+            h.flushRaf();
+            h.assert.strictEqual(m.scrollTop, targetTop, "用户真实拖动滚动条上移后必须保留阅读位置不被拽回");
+            """,
+            initial_state={
+                "workspace": "/tmp/ws-bar",
+                "default_workspace": "/tmp/ws-bar",
+                "session": {
+                    "id": "sess_bar_1",
+                    "title": "滚动条测试会话",
+                    "has_content": True,
+                    "workspace": "/tmp/ws-bar",
+                    "transcript": [
+                        {
+                            "kind": "user" if i % 2 == 0 else "message",
+                            "content": f"第 {i} 轮内容 " + "历史正文。" * 40,
+                            "timestamp": "2026-01-01T00:00:00Z",
+                        }
+                        for i in range(20)
+                    ],
+                },
+                "task": {
+                    "task_id": "task_bar_1",
+                    "status": "running",
+                    "prompt": "当前运行任务",
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "started_at": "2026-01-01T00:00:00Z",
+                },
+            },
         )
 
 

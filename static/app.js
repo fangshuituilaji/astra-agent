@@ -332,6 +332,9 @@
   let streamingDeltaChars = 0;
   let ctxPopoverOpen = false;
   let autoFollowBottom = true;
+  let bottomSettleRafId = null;
+  let scrollbarDragActive = false;
+  let lastProgrammaticScrollAt = 0;
   let lastKnownScrollTop = 0;
   let lastTouchY = null;
   let imageBustSeq = 0;
@@ -682,8 +685,9 @@
     const currentTop = messagesEl.scrollTop;
     const previousTop = lastKnownScrollTop;
     const distance = distanceFromBottom();
-    if (currentTop < lastKnownScrollTop - 0.5 && distance > 1) {
-      // 用户主动上翻（含滚轮/触控/按键/拖动滚动条），任意距离立即解除自动跟底
+    const isUserScrollbarMove = scrollbarDragActive || Date.now() - lastProgrammaticScrollAt > 200;
+    if (isUserScrollbarMove && currentTop < lastKnownScrollTop - 0.5 && distance > 1) {
+      // 仅用户真实滚动输入（滚轮/触控/按键由各自监听直接解除，此处仅处理滚动条拖动或脱离程序化窗口的拖拽）
       autoFollowBottom = false;
     } else if (currentTop > lastKnownScrollTop + 0.5 && distance <= AUTO_REATTACH_THRESHOLD) {
       // 用户主动向下滚回最底部容差内，自动续上流式输出持续跟底
@@ -793,12 +797,28 @@
     inputEl.focus({ preventScroll: true });
   }
 
+  function scheduleBottomSettle() {
+    if (bottomSettleRafId !== null || typeof window.requestAnimationFrame !== "function") return;
+    bottomSettleRafId = window.requestAnimationFrame(() => {
+      bottomSettleRafId = null;
+      if (!autoFollowBottom || !messagesEl || !isChatScrollActive()) return;
+      if (distanceFromBottom() > 1) {
+        lastProgrammaticScrollAt = Date.now();
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+        syncScrollTopBaseline();
+      }
+      syncScrollBottomBtn();
+    });
+  }
+
   function scrollBottom(follow = true) {
     // 批量回放历史时禁止逐条读取 scrollHeight 触发同步布局，最后统一滚动一次。
     if (historyRenderTarget) return;
     if (follow && messagesEl) {
       if (isChatScrollActive()) {
+        lastProgrammaticScrollAt = Date.now();
         messagesEl.scrollTop = messagesEl.scrollHeight;
+        scheduleBottomSettle();
       }
       syncScrollTopBaseline();
     }
@@ -3679,6 +3699,7 @@
     const resolvedTaskId = finishedTaskId || taskId;
     clearTyping();
     clearStreamingMessages();
+    scrollBottom(autoFollowBottom);
     turnHasOutput = false;
     streamingDeltaChars = 0;
     if (data && data.finished_at) finishedAt = Date.parse(data.finished_at) || Date.now();
@@ -6694,7 +6715,7 @@
       messagesEl.addEventListener("click", handleDelegatedMarkdownImageClick);
       messagesEl.addEventListener("scroll", handleMessagesScroll, { passive: true });
       messagesEl.addEventListener("wheel", (event) => {
-        if (!isChatScrollActive()) return;
+        if (!isChatScrollActive() || event.ctrlKey) return;
         if (event.deltaY < 0) {
           autoFollowBottom = false;
         } else if (event.deltaY > 0 && distanceFromBottom() <= AUTO_REATTACH_THRESHOLD) {
@@ -6702,6 +6723,22 @@
           scrollBottom(true);
         }
       }, { passive: true });
+      messagesEl.addEventListener("mousedown", (event) => {
+        if (event.button === 2) return;
+        const rect = messagesEl.getBoundingClientRect();
+        const width = messagesEl.clientWidth || rect.width || 0;
+        const offsetX = (typeof event.clientX === "number" ? event.clientX : 0) - rect.left;
+        scrollbarDragActive = Boolean(width > 0 && offsetX >= width - 18);
+      });
+      window.addEventListener("mouseup", () => {
+        scrollbarDragActive = false;
+      });
+      if (typeof window.MutationObserver === "function") {
+        const followObserver = new window.MutationObserver(() => {
+          if (autoFollowBottom && isChatScrollActive()) scheduleBottomSettle();
+        });
+        followObserver.observe(messagesEl, { childList: true, subtree: true });
+      }
       messagesEl.addEventListener("touchstart", (event) => {
         const touch = event.touches && event.touches[0];
         lastTouchY = touch ? touch.clientY : null;
@@ -6727,6 +6764,17 @@
       if (typeof window.ResizeObserver === "function") {
         const messagesResizeObserver = new window.ResizeObserver(() => scrollBottom(autoFollowBottom));
         messagesResizeObserver.observe(messagesEl);
+      }
+      if (typeof window.requestAnimationFrame === "function") {
+        const followTick = () => {
+          if (autoFollowBottom && running && isChatScrollActive() && distanceFromBottom() > 1) {
+            lastProgrammaticScrollAt = Date.now();
+            messagesEl.scrollTop = messagesEl.scrollHeight;
+            syncScrollTopBaseline();
+          }
+          window.requestAnimationFrame(followTick);
+        };
+        window.requestAnimationFrame(followTick);
       }
     }
     if (scrollBottomBtn) {

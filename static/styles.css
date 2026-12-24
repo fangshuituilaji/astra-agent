@@ -4143,3 +4143,8 @@ kbd {
 }
 
 .mp-group-label { font-size: 10.5px; line-height: 1; color: #9aa8bd; padding: 6px 10px 4px; font-weight: 500; }
+
+/* 滚动可滚区底部由容器 padding 承担，避免末子元素底外边距超出 WebKit 最大 scrollTop 计算 */
+.messages { padding-bottom: 30px; }
+.messages > :last-child { margin-bottom: 0; }
+.main.hero-mode .messages { padding-bottom: 18px; }
