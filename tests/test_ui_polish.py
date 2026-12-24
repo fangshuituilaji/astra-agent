@@ -23,17 +23,15 @@ STYLES = STYLES_CSS.read_text(encoding="utf-8")
 
 
 class UiPolishStaticTests(unittest.TestCase):
-    def test_workspace_header_keeps_a_distinct_tinted_surface_in_all_states(self):
+    def test_workspace_header_drops_legacy_blue_pill_surface(self):
         rules = css_rules()
-        header_background = rules[".ws-group-head"].get("background", "")
-        hover_background = rules[".ws-group-head:hover"].get("background", "")
-        self.assertTrue(header_background)
-        self.assertNotIn("transparent", header_background)
-        self.assertNotIn("transparent", hover_background)
-        current_background = rules.get(".ws-group-head.current", {}).get("background", "")
-        if current_background:
-            self.assertNotIn("transparent", current_background)
-        self.assertNotIn("background", rules[".session-item"], "彩色底衬不得延伸到会话行")
+        for sel in (".ws-group-head", ".ws-group-head:hover", ".ws-group-head.current"):
+            bg = rules.get(sel, {}).get("background", "")
+            for legacy in ("#eef0fb", "#e4e8fa", "#e5e9fb"):
+                self.assertNotIn(legacy, bg.lower(), f"{sel} 不得再用蓝紫胶囊底")
+        current_shadow = rules.get(".ws-group-head.current", {}).get("box-shadow", "")
+        self.assertNotIn("#c7d2f7", current_shadow.lower())
+        self.assertNotIn("background", rules[".session-item"], "基础会话行选择器保持无底衬，由 hover/active 状态给底")
 
     def test_settings_label_replaces_legacy_tools_entry_everywhere(self):
         html = INDEX_HTML.read_text(encoding="utf-8")
@@ -75,7 +73,12 @@ class UiPolishStaticTests(unittest.TestCase):
 
         entry_icon = _find_by_id(tree, "newTask")
         self.assertIsNotNone(entry_icon)
-        self.assertEqual(svg_use_hrefs(entry_icon), ["#spark"])
+        self.assertEqual(svg_use_hrefs(entry_icon), ["#circlePlus"])
+        for symbol_id in ("panelLeft", "circlePlus", "lucideFolder", "shieldCheck", "settingsGear"):
+            sym = _find_by_id(tree, symbol_id)
+            self.assertIsNotNone(sym, f"缺少精细线性图标符号 #{symbol_id}")
+            self.assertEqual(sym["attrs"].get("stroke-width"), "1.5")
+            self.assertEqual(sym["attrs"].get("stroke-linejoin"), "round")
         crumb_edit = _find_by_id(tree, "editCrumbTitle")
         self.assertEqual(svg_use_hrefs(crumb_edit), ["#edit"])
 
@@ -90,32 +93,32 @@ class UiPolishStaticTests(unittest.TestCase):
 
     def test_action_icons_and_touch_targets_are_large_enough(self):
         rules = css_rules()
-        self.assertEqual(rules[".session-item-icon"]["width"], "18px")
-        self.assertEqual(rules[".session-item-icon svg"]["width"], "18px")
+        self.assertEqual(rules[".session-running-spin"]["width"], "12px")
+        self.assertEqual(rules[".session-running-spin"]["height"], "12px")
         self.assertEqual(rules[".session-action"]["width"], "30px")
         self.assertEqual(rules[".session-action"]["height"], "30px")
         self.assertEqual(rules[".session-action svg"]["width"], "17px")
         self.assertEqual(rules[".session-action svg"]["height"], "17px")
         self.assertEqual(rules[".ws-group-icon"]["width"], "16px")
-        self.assertEqual(rules[".ws-group-icon svg"]["width"], "16px")
+        self.assertEqual(rules[".ws-group-icon svg"]["width"], "15px")
         self.assertEqual(rules[".crumb-edit"]["width"], "30px")
         self.assertEqual(rules[".crumb-edit"]["height"], "30px")
         self.assertEqual(rules[".crumb-edit svg"]["width"], "17px")
         self.assertEqual(rules[".crumb-edit svg"]["height"], "17px")
-        self.assertEqual(rules[".new-task svg"]["width"], "18px")
-        self.assertEqual(rules[".new-task svg"]["height"], "18px")
+        self.assertEqual(rules[".new-task svg"]["width"], "16px")
+        self.assertEqual(rules[".new-task svg"]["height"], "16px")
 
     def test_agent_brand_is_centered_and_larger_than_tool_label(self):
         rules = css_rules()
         brand = rules[".brand"]
         self.assertIn("height", brand)
-        self.assertIn("28px", brand.values())
+        self.assertIn("26px", brand.values())
         self.assertEqual(brand.get("align-items"), "center")
-        self.assertIn("18px", brand.values())
+        self.assertIn("14px", brand.values())
         logo = rules[".logo"]
-        self.assertIn("28px", logo.values())
+        self.assertIn("24px", logo.values())
         self.assertEqual(logo.get("line-height"), "1")
-        self.assertIn("26px", rules[".logo svg"].values())
+        self.assertIn("16px", rules[".logo svg"].values())
         agent_font = parse_px(rules[".meta"]["font-size"])
         tool_font = parse_px(rules[".tool-name"]["font-size"])
         self.assertGreater(agent_font, tool_font)
@@ -178,13 +181,13 @@ class UiPolishStaticTests(unittest.TestCase):
         self.assertIsNone(_find_first_by_class(ring_trigger, "ring-pct-label"))
 
         rules = css_rules()
-        self.assertEqual(rules[".ring-svg-wrap"]["width"], "23px")
-        self.assertEqual(rules[".ring-svg-wrap"]["height"], "23px")
-        self.assertEqual(rules[".ring-svg"]["width"], "23px")
-        self.assertEqual(rules[".ring-svg"]["height"], "23px")
+        self.assertEqual(rules[".ring-svg-wrap"]["width"], "20px")
+        self.assertEqual(rules[".ring-svg-wrap"]["height"], "20px")
+        self.assertEqual(rules[".ring-svg"]["width"], "20px")
+        self.assertEqual(rules[".ring-svg"]["height"], "20px")
         self.assertNotIn(".ring-trigger.show-pct", STYLES)
         self.assertNotIn(".ring-pct-label", STYLES)
-        self.assertEqual(rules[".brand"]["font-size"], "18px")
+        self.assertEqual(rules[".brand"]["font-size"], "14px")
 
 
 class UiPolishStateMachineTests(unittest.TestCase):
@@ -198,7 +201,7 @@ class UiPolishStateMachineTests(unittest.TestCase):
               "10",
             );
             h.assert.strictEqual(heads[0].querySelector(".ws-group-caret use").getAttribute("href"), "#chevronDown");
-            h.assert.strictEqual(heads[0].querySelector(".ws-group-icon use").getAttribute("href"), "#folder");
+            h.assert.strictEqual(heads[0].querySelector(".ws-group-icon use").getAttribute("href"), "#lucideFolder");
             h.assert.strictEqual(heads[0].querySelector(".ws-group-name").textContent, "alpha");
             h.assert.strictEqual(heads[0].querySelector(".ws-group-count").textContent, "2");
             h.assert.ok(heads[0].querySelector(".ws-group-running-dot"));
@@ -398,6 +401,111 @@ class ModelPickerPopoverFitTests(unittest.TestCase):
             h.sandbox.dispatchEvent(new h.DomEvent("resize"));
             h.assert.strictEqual(parseMax(), 500, "底部输入态空间充足时仍保持 500px 上限");
             """,
+        )
+
+
+class SidebarComposerAestheticTests(unittest.TestCase):
+    def test_static_positions_palette_and_capsule_geometry(self):
+        from datetime import datetime, timedelta, timezone  # noqa: F401
+
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        tree = _parse_html_tree(html)
+        composer_left = _find_first_by_class(tree, "composer-left")
+        self.assertIsNotNone(composer_left)
+        left_walk = list(_walk_elements(composer_left))
+        left_ids = [el["attrs"].get("id") for el in left_walk if el["attrs"].get("id")]
+        self.assertIn("attachImageBtn", left_ids)
+        self.assertIn("permissionPicker", left_ids)
+        self.assertNotIn("modelPicker", left_ids, "模型选择器移到右侧控制簇")
+        self.assertLess(left_ids.index("attachImageBtn"), left_ids.index("permissionPicker"), "权限选择器紧跟 + 右侧")
+
+        topbar = _find_first_by_class(tree, "topbar")
+        self.assertIsNotNone(_find_by_id(topbar, "workspaceChip"), "工作目录切换器迁入顶栏面包屑")
+        self.assertIsNone(_find_by_id(composer_left, "workspaceChip"))
+
+        buttons_cls = _find_first_by_class(tree, "buttons")
+        btn_ids = [el["attrs"].get("id") for el in _walk_elements(buttons_cls) if el["attrs"].get("id")]
+        self.assertLess(btn_ids.index("ctxRingTrigger"), btn_ids.index("modelPickerTrigger"), "上下文圆环在模型选择器左侧")
+        self.assertLess(btn_ids.index("modelPickerTrigger"), btn_ids.index("send"), "模型选择器在发送键左侧")
+
+        rules = css_rules()
+        self.assertIn("#e8edf4", rules[".sidebar"]["background"])
+        self.assertIn("#ced9e8", rules[".sidebar"]["border-right"])
+        self.assertEqual(rules[".topbar"]["height"], "44px")
+        self.assertIn("840px", rules[".composer"]["width"])
+        self.assertEqual(rules[".composer"]["min-height"], "128px")
+        self.assertEqual(rules[".composer"]["padding"], "18px 20px 14px")
+        self.assertEqual(rules[".composer-chip"]["background"], "transparent")
+        self.assertNotIn("#ffffff", rules[".mp-trigger-effort"].get("background", "#ffffff"))
+        self.assertEqual(rules[".mp-trigger-effort"]["color"].lower(), "#2b6de8")
+        hero_crumb = rules.get(".main.hero-mode .crumb strong", {})
+        self.assertNotEqual(hero_crumb.get("opacity"), "0")
+
+    def test_session_rows_iconless_relative_time_and_running_spin(self):
+        from datetime import datetime, timedelta, timezone
+
+        ts_7m = (datetime.now(timezone.utc) - timedelta(minutes=7, seconds=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        run_app_js_scenario(
+            """
+            h.assert.strictEqual(h.doc.querySelectorAll(".session-item-icon").length, 0, "会话行禁止再渲染气泡图标");
+            const idle = h.doc.querySelector('.session-item[data-session-id="s_idle"]');
+            const busy = h.doc.querySelector('.session-item[data-session-id="s_busy"]');
+            h.assert.ok(idle && busy);
+            h.assert.strictEqual(idle.querySelector(".session-time").textContent, "7m", "7 分钟前显示 7m");
+            h.assert.ok(busy.querySelector(".session-meta .session-running-spin"), "运行中行在右侧元信息列渲染转环");
+            h.assert.strictEqual(idle.querySelectorAll(".session-action").length, 2, "重命名/删除按钮保留");
+            """,
+            initial_state={
+                "workspace": "/tmp/alpha",
+                "default_workspace": "/tmp/alpha",
+                "workspace_groups": [
+                    {
+                        "workspace_key": "/tmp/alpha",
+                        "workspace": "/tmp/alpha",
+                        "label": "alpha",
+                        "sessions": [
+                            {"id": "s_idle", "title": "空闲会话", "workspace": "/tmp/alpha", "updated_at": ts_7m},
+                            {"id": "s_busy", "title": "运行会话", "workspace": "/tmp/alpha", "running": True},
+                        ],
+                    }
+                ],
+                "running_sessions": [
+                    {"session_id": "s_busy", "task_id": "t_busy", "status": "running", "title": "运行会话"}
+                ],
+            },
+        )
+
+    def test_model_trigger_continuous_text_parts(self):
+        run_app_js_scenario(
+            """
+            await h.flushMicrotasks(12);
+            h.clickElement(h.doc.getElementById("refreshModels"));
+            await h.flushMicrotasks(16);
+            h.assert.strictEqual(h.doc.getElementById("pickerModelName").textContent, "DeepSeek V4.1 Flash");
+            const src = h.doc.getElementById("pickerModelSource");
+            h.assert.ok(src && !src.hidden);
+            h.assert.strictEqual(src.textContent, "· OpenCode Go");
+            const eff = h.doc.getElementById("pickerEffortLabel");
+            h.assert.ok(eff && !eff.hidden);
+            h.assert.strictEqual(eff.textContent, "· High");
+            """,
+            mock_routes={
+                "GET /api/models": {
+                    "model": "opencode-go/deepseek-v4.1-flash",
+                    "model_display": "DeepSeek V4.1 Flash · OpenCode Go",
+                    "reasoning_effort": "high",
+                    "selection": {"main_source": "magpie", "main_model": "opencode-go/deepseek-v4.1-flash"},
+                    "models": [
+                        {
+                            "id": "opencode-go/deepseek-v4.1-flash",
+                            "label": "DeepSeek V4.1 Flash · OpenCode Go",
+                            "source": "magpie",
+                            "active_effort": "high",
+                            "reasoning_levels": ["low", "high"],
+                        }
+                    ],
+                }
+            },
         )
 
 

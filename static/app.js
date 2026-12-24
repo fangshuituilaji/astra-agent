@@ -41,6 +41,7 @@
   const modelPicker = $("modelPicker");
   const modelPickerTrigger = $("modelPickerTrigger");
   const pickerModelName = $("pickerModelName");
+  const pickerModelSource = $("pickerModelSource");
   const pickerEffortLabel = $("pickerEffortLabel");
   const pickerGatewayText = $("pickerGatewayText");
   const modelPickerMenu = $("modelPickerMenu");
@@ -1217,7 +1218,7 @@
     if (workspacePicker) workspacePicker.classList.toggle("open", workspaceOpen);
     if (workspacePopover) workspacePopover.hidden = !workspaceOpen;
     if (workspaceChip) workspaceChip.setAttribute("aria-expanded", String(workspaceOpen));
-    if (workspaceOpen) fitComposerPopoverAboveTrigger(workspacePopover, workspaceChip, 440);
+    if (workspaceOpen) fitWorkspaceTopbarPopover();
   }
 
   function applyWorkspaceValue(nextPath, { announce = false, closePopover = false } = {}) {
@@ -1301,13 +1302,27 @@
     renderContextRing();
   }
 
+  function formatSessionRelativeTime(iso) {
+    const ts = Date.parse(iso || "");
+    if (!Number.isFinite(ts)) return "";
+    const mins = Math.max(0, Math.floor((Date.now() - ts) / 60000));
+    if (mins < 60) return `${Math.max(1, mins)}m`;
+    const hours = Math.floor(mins / 60);
+    if (hours < 24) return `${hours}h`;
+    const days = Math.floor(hours / 24);
+    if (days < 7) return `${days}d`;
+    const d = new Date(ts);
+    return `${d.getMonth() + 1}/${d.getDate()}`;
+  }
+
   function renderSessionGroups(groups = workspaceGroups) {
     workspaceGroups = Array.isArray(groups) ? groups : [];
     if (!sessionGroupsEl) return;
     if (editingSessionId) return;
     const collapsedKey = Array.from(collapsedGroups).sort().join(",");
     const runningKey = runningSessions.map((r) => `${r.session_id}:${r.status}`).join(",");
-    const sig = `${activeSessionId || ""}|${running ? "1" : "0"}|${workspaceInput.value || ""}|${collapsedKey}|${runningKey}|${workspaceGroups.map((g) => `${g.workspace_key}:${(g.sessions || []).map((s) => `${s.id}:${s.title}:${s.running ? 1 : 0}`).join(",")}`).join(";")}`;
+    const minuteBucket = Math.floor(Date.now() / 60000);
+    const sig = `${minuteBucket}|${activeSessionId || ""}|${running ? "1" : "0"}|${workspaceInput.value || ""}|${collapsedKey}|${runningKey}|${workspaceGroups.map((g) => `${g.workspace_key}:${(g.sessions || []).map((s) => `${s.id}:${s.title}:${s.running ? 1 : 0}:${s.updated_at || ""}`).join(",")}`).join(";")}`;
     if (sig === lastSessionGroupsSignature && sessionGroupsEl.children.length > 0) {
       return;
     }
@@ -1335,7 +1350,7 @@
       head.type = "button";
       head.className = `ws-group-head${currentWsKey && groupKey === currentWsKey ? " current" : ""}`;
       head.title = group.workspace || group.label || "";
-      head.innerHTML = `<span class="ws-group-caret">${icon("chevronDown")}</span><span class="ws-group-icon">${icon("folder")}</span><span class="ws-group-name"></span>${groupHasRunning ? `<span class="ws-group-running-dot" title="该目录有会话正在运行"></span>` : ""}<span class="ws-group-count"></span>`;
+      head.innerHTML = `<span class="ws-group-caret">${icon("chevronDown")}</span><span class="ws-group-icon">${icon("lucideFolder")}</span><span class="ws-group-name"></span>${groupHasRunning ? `<span class="ws-group-running-dot" title="该目录有会话正在运行"></span>` : ""}<span class="ws-group-count"></span>`;
       head.querySelector(".ws-group-name").textContent = group.label || group.workspace || "未指定目录";
       head.querySelector(".ws-group-count").textContent = String(groupSessions.length);
       head.addEventListener("click", () => {
@@ -1353,12 +1368,15 @@
         row.dataset.sessionId = item.id;
         row.title = isItemRunning ? `${item.title || "新会话"}（运行中）` : (item.title || "新会话");
 
-        const itemIcon = document.createElement("span");
-        itemIcon.className = "session-item-icon";
+        const metaEl = document.createElement("span");
+        metaEl.className = "session-meta";
         if (isItemRunning) {
-          itemIcon.innerHTML = `<span class="session-running-spin" aria-hidden="true"></span>`;
+          metaEl.innerHTML = `<span class="session-running-spin" aria-hidden="true"></span>`;
         } else {
-          itemIcon.innerHTML = icon("chat");
+          const timeEl = document.createElement("span");
+          timeEl.className = "session-time";
+          timeEl.textContent = formatSessionRelativeTime(item.updated_at);
+          if (timeEl.textContent) metaEl.appendChild(timeEl);
         }
 
         const titleEl = document.createElement("span");
@@ -1392,7 +1410,7 @@
         });
 
         actions.append(editBtn, delBtn);
-        row.append(itemIcon, titleEl, actions);
+        row.append(titleEl, metaEl, actions);
 
         row.addEventListener("click", () => {
           if (editingSessionId === item.id) return;
@@ -3702,9 +3720,17 @@
     popover.style.maxHeight = `${Math.floor(maxHeight)}px`;
   }
 
+  function fitWorkspaceTopbarPopover() {
+    if (!workspacePopover || !workspaceChip) return;
+    const chipBottom = workspaceChip.getBoundingClientRect().bottom;
+    const available = window.innerHeight - chipBottom - 24;
+    workspacePopover.style.maxHeight = `${Math.floor(Math.max(120, Math.min(440, available)))}px`;
+  }
+
   function syncComposerPopoversFit() {
     if (pickerOpen) fitComposerPopoverAboveTrigger(modelPickerMenu, modelPickerTrigger, 500);
-    if (workspaceOpen) fitComposerPopoverAboveTrigger(workspacePopover, workspaceChip, 440);
+    if (workspaceOpen) fitWorkspaceTopbarPopover();
+    if (permissionOpen) fitComposerPopoverAboveTrigger(permissionPickerMenu, permissionPickerTrigger, 360);
   }
 
   function closeModelPicker() {
@@ -3810,11 +3836,19 @@
     const compactionText = data.compaction_model_display || (data.compaction_follows_main ? "跟随主模型" : (data.compaction_model || "跟随主模型"));
     const titleText = data.title_model_display || (data.title_follows_main ? "跟随主模型" : (data.title_model || "跟随主模型"));
 
+    const fullModelDisplay = String(data.model_display || data.model || "未配置模型");
+    const displayParts = fullModelDisplay.split(" · ").map((part) => part.trim()).filter(Boolean);
+    const mainModelText = displayParts.length > 1 ? displayParts.slice(0, -1).join(" · ") : fullModelDisplay;
+    const sourceModelText = displayParts.length > 1 ? displayParts[displayParts.length - 1] : "";
     if (pickerModelName) {
-      pickerModelName.textContent = data.model_display || data.model || "未配置模型";
+      pickerModelName.textContent = mainModelText;
+    }
+    if (pickerModelSource) {
+      pickerModelSource.textContent = sourceModelText ? `· ${sourceModelText}` : "";
+      pickerModelSource.hidden = !sourceModelText;
     }
     if (pickerEffortLabel) {
-      pickerEffortLabel.textContent = activeEffortLabel;
+      pickerEffortLabel.textContent = activeEffortLabel ? `· ${activeEffortLabel}` : "";
       pickerEffortLabel.hidden = !activeEffortLabel;
     }
     if (modelPickerTrigger) {
@@ -4102,6 +4136,7 @@
       setWorkspaceOpen(false);
       closeModelPicker();
       setCtxPopoverOpen(false);
+      fitComposerPopoverAboveTrigger(permissionPickerMenu, permissionPickerTrigger, 360);
     }
   }
 
@@ -6432,6 +6467,13 @@
           if (compactionTokensInput) compactionTokensInput.value = btn.dataset.tokens || "512000";
           syncCompactionPreview();
         });
+      });
+    }
+    const addWorkspaceSectionBtn = $("addWorkspaceSectionBtn");
+    if (addWorkspaceSectionBtn) {
+      addWorkspaceSectionBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        setWorkspaceOpen(true);
       });
     }
     if (workspaceChip) {

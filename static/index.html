@@ -16,6 +16,11 @@
       <stop offset="52%" stop-color="#9B72CB"/>
       <stop offset="100%" stop-color="#D96570"/>
     </linearGradient>
+    <symbol id="panelLeft" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></symbol>
+    <symbol id="circlePlus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 12h8"/><path d="M12 8v8"/></symbol>
+    <symbol id="lucideFolder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+    <symbol id="shieldCheck" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="settingsGear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></symbol>
   </defs>
   <symbol id="spark" viewBox="0 0 24 24"><path d="M12 2C12.8 7.5 16.5 11.2 22 12C16.5 12.8 12.8 16.5 12 22C11.2 16.5 7.5 12.8 2 12C7.5 11.2 11.2 7.5 12 2Z" fill="url(#gemSparkGrad)"/></symbol>
   <symbol id="brain" viewBox="0 0 24 24"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M17.599 6.5a3 3 0 0 0 .399-1.375M6.003 5.125A3 3 0 0 0 6.401 6.5M3.477 10.896a4 4 0 0 1 .585-.396M19.938 10.5a4 4 0 0 1 .585.396M6 18a4 4 0 0 1-1.967-.516M19.967 17.484A4 4 0 0 1 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
@@ -51,24 +56,30 @@
         <span>Astra</span>
       </div>
       <button class="circle-icon-btn" id="collapseSidebar" type="button" title="收起侧栏" aria-label="收起侧栏">
-        <svg><use href="#sidebarToggle"/></svg>
+        <svg><use href="#panelLeft"/></svg>
       </button>
     </div>
 
     <div class="sidebar-primary-nav">
       <button class="new-task" id="newTask" type="button">
-        <svg><use href="#spark"/></svg>
-        <span>发起新对话</span>
+        <svg><use href="#circlePlus"/></svg>
+        <span>新建会话</span>
       </button>
     </div>
 
+    <div class="sidebar-section-bar">
+      <span>项目</span>
+      <button class="section-plus-btn" id="addWorkspaceSectionBtn" type="button" title="添加工作目录" aria-label="添加工作目录">
+        <svg><use href="#plus"/></svg>
+      </button>
+    </div>
     <div class="session-groups" id="sessionGroups">
       <div class="session-empty">暂无历史会话</div>
     </div>
 
     <div class="sidebar-foot">
       <button class="sidebar-foot-btn" id="openToolsBtn" type="button" aria-expanded="false" aria-controls="toolsModal">
-        <svg><use href="#terminal"/></svg>
+        <svg><use href="#settingsGear"/></svg>
         <span>设置</span>
         <span class="settings-update-badge" id="updateBadge" hidden>有更新</span>
       </button>
@@ -81,13 +92,34 @@
         <button class="circle-icon-btn" id="expandSidebar" type="button" title="展开侧栏" aria-label="展开侧栏" hidden>
           <svg><use href="#menu"/></svg>
         </button>
-        <div class="crumb" id="crumbWrap">
+        <div class="topbar-breadcrumb">
+          <div class="workspace-picker topbar-workspace" id="workspacePicker">
+                  <button class="composer-chip topbar-ws-chip" id="workspaceChip" type="button" aria-haspopup="dialog" aria-expanded="false" title="选择工作目录">
+                    <svg class="chip-icon ws-fld-icon"><use href="#lucideFolder"/></svg>
+                    <span class="chip-text" id="workspaceName">未选择目录</span>
+                  </button>
+                  <div class="composer-popover ws-popover" id="workspacePopover" role="dialog" aria-label="工作目录选择" hidden>
+                    <div class="pop-label">最近使用的工作目录</div>
+                    <div class="ws-recent-list" id="workspaceRecentList"></div>
+                    <div class="ws-custom-row">
+                      <input id="workspace" spellcheck="false" autocomplete="off" placeholder="输入工作目录绝对路径">
+                      <button class="ws-apply-btn" id="applyWorkspaceBtn" type="button">使用</button>
+                    </div>
+                    <button class="ws-choose-btn" id="chooseWorkspace" type="button" hidden>
+                      <svg><use href="#folder"/></svg>
+                      <span>选择其他文件夹…</span>
+                    </button>
+                  </div>
+                </div>
+          <span class="crumb-sep">/</span>
+          <div class="crumb" id="crumbWrap">
           <strong id="crumbTitle">新任务</strong>
           <input class="crumb-title-input" id="crumbTitleInput" type="text" maxlength="60" spellcheck="false" autocomplete="off" aria-label="会话标题">
           <button class="crumb-edit" id="editCrumbTitle" type="button" title="修改会话标题" aria-label="修改会话标题" hidden>
             <svg><use href="#edit"/></svg>
           </button>
           <span class="crumb-edit-hint">Enter 保存 · Esc 取消</span>
+          </div>
         </div>
       </div>
 
@@ -114,57 +146,9 @@
                   <svg><use href="#plus"/></svg>
                 </button>
 
-                <div class="workspace-picker" id="workspacePicker">
-                  <button class="composer-chip workspace-chip" id="workspaceChip" type="button" aria-haspopup="dialog" aria-expanded="false" title="选择工作目录">
-                    <svg class="chip-icon"><use href="#folder"/></svg>
-                    <span class="chip-text" id="workspaceName">未选择目录</span>
-                    <svg class="chip-caret"><use href="#chevronDown"/></svg>
-                  </button>
-                  <div class="composer-popover ws-popover" id="workspacePopover" role="dialog" aria-label="工作目录选择" hidden>
-                    <div class="pop-label">最近使用的工作目录</div>
-                    <div class="ws-recent-list" id="workspaceRecentList"></div>
-                    <div class="ws-custom-row">
-                      <input id="workspace" spellcheck="false" autocomplete="off" placeholder="输入工作目录绝对路径">
-                      <button class="ws-apply-btn" id="applyWorkspaceBtn" type="button">使用</button>
-                    </div>
-                    <button class="ws-choose-btn" id="chooseWorkspace" type="button" hidden>
-                      <svg><use href="#folder"/></svg>
-                      <span>选择其他文件夹…</span>
-                    </button>
-                  </div>
-                </div>
-
-                <div class="model-picker" id="modelPicker">
-                  <button class="composer-chip model-picker-trigger" id="modelPickerTrigger" type="button" aria-haspopup="menu" aria-expanded="false" title="切换主对话模型、思考强度、压缩模型与标题模型">
-                    <span class="mp-trigger-name" id="pickerModelName">读取中…</span>
-                    <span class="mp-trigger-effort" id="pickerEffortLabel" hidden></span>
-                    <svg class="chip-caret"><use href="#chevronDown"/></svg>
-                  </button>
-                  <div class="composer-popover model-picker-menu" id="modelPickerMenu" role="menu" hidden>
-                    <div class="mp-header">
-                      <span>模型与思考</span>
-                      <span class="mp-gateway-mini" id="pickerGatewayText"></span>
-                      <button class="mp-refresh-btn" id="refreshModels" type="button" title="刷新 Magpie 模型列表" aria-label="刷新 Magpie 模型列表">
-                        <svg><use href="#refresh"/></svg>
-                      </button>
-                    </div>
-                    <div class="mp-section-label">主对话模型</div>
-                    <div class="mp-list" id="modelPickerList"></div>
-                    <div class="mp-effort-section" id="modelEffortSection" hidden>
-                      <div class="mp-section-label">思考强度（Effort）</div>
-                      <div class="mp-effort-seg" id="modelEffortSeg" role="radiogroup" aria-label="思考强度"></div>
-                    </div>
-                    <div class="mp-section-label">压缩模型</div>
-                    <div class="mp-list mp-summary-list" id="compactionModelList"></div>
-                    <div class="mp-section-label">标题模型</div>
-                    <div class="mp-list mp-summary-list" id="titleModelList"></div>
-                    <div class="model-hint" id="modelHint" hidden></div>
-                  </div>
-                </div>
-
                 <div class="permission-picker" id="permissionPicker">
                   <button class="composer-chip permission-picker-trigger" id="permissionPickerTrigger" type="button" aria-haspopup="menu" aria-expanded="false" title="切换当前会话权限模式">
-                    <svg class="chip-icon"><use href="#shield"/></svg>
+                    <svg class="chip-icon"><use href="#shieldCheck"/></svg>
                     <span class="chip-text" id="permissionModeLabel">Auto</span>
                     <svg class="chip-caret"><use href="#chevronDown"/></svg>
                   </button>
@@ -186,8 +170,6 @@
                     </button>
                   </div>
                 </div>
-
-                <span class="hint"><kbd>Enter</kbd> 发送 · <kbd>Shift + Enter</kbd> 换行</span>
               </div>
               <div class="buttons">
                 <div class="ctx-slot" id="ctxSlot">
@@ -247,6 +229,35 @@
                     </div>
                   </div>
                 </div>
+                <div class="model-picker" id="modelPicker">
+                  <button class="composer-chip model-picker-trigger" id="modelPickerTrigger" type="button" aria-haspopup="menu" aria-expanded="false" title="切换主对话模型、思考强度、压缩模型与标题模型">
+                    <span class="mp-trigger-name" id="pickerModelName">读取中…</span>
+                    <span class="mp-trigger-src" id="pickerModelSource" hidden></span>
+                    <span class="mp-trigger-effort" id="pickerEffortLabel" hidden></span>
+                    <svg class="chip-caret"><use href="#chevronDown"/></svg>
+                  </button>
+                  <div class="composer-popover model-picker-menu" id="modelPickerMenu" role="menu" hidden>
+                    <div class="mp-header">
+                      <span>模型与思考</span>
+                      <span class="mp-gateway-mini" id="pickerGatewayText"></span>
+                      <button class="mp-refresh-btn" id="refreshModels" type="button" title="刷新 Magpie 模型列表" aria-label="刷新 Magpie 模型列表">
+                        <svg><use href="#refresh"/></svg>
+                      </button>
+                    </div>
+                    <div class="mp-section-label">主对话模型</div>
+                    <div class="mp-list" id="modelPickerList"></div>
+                    <div class="mp-effort-section" id="modelEffortSection" hidden>
+                      <div class="mp-section-label">思考强度（Effort）</div>
+                      <div class="mp-effort-seg" id="modelEffortSeg" role="radiogroup" aria-label="思考强度"></div>
+                    </div>
+                    <div class="mp-section-label">压缩模型</div>
+                    <div class="mp-list mp-summary-list" id="compactionModelList"></div>
+                    <div class="mp-section-label">标题模型</div>
+                    <div class="mp-list mp-summary-list" id="titleModelList"></div>
+                    <div class="model-hint" id="modelHint" hidden></div>
+                  </div>
+                </div>
+
                 <button class="btn stop" id="stop" type="button">停止</button>
                 <button class="btn primary send-circle" id="send" type="button" title="发送" aria-label="发送">
                   <svg><use href="#iconSend"/></svg>

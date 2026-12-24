@@ -1,0 +1,246 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif; -webkit-font-smoothing: antialiased; user-select: none; color: #17233a; }
+svg { display: block; flex: none; }
+.win { position: relative; width: 1374px; height: 870px; overflow: hidden; display: flex; background: #ffffff; }
+.traffic { position: absolute; left: 22px; top: 16px; z-index: 20; display: flex; gap: 8px; height: 12px; align-items: center; }
+.tl { width: 12px; height: 12px; border-radius: 50%; box-shadow: inset 0 0 0 0.5px rgba(0,0,0,.1); }
+.tl.r { background: #ff5f57; } .tl.y { background: #febc2e; } .tl.g { background: #28c840; }
+
+/* 侧栏 */
+.side { width: 256px; height: 100%; flex: none; position: relative; background: #e8edf4; border-right: 1px solid #ced9e8; padding: 0 12px; display: flex; flex-direction: column; z-index: 5; }
+.side-head { position: relative; height: 44px; flex: none; }
+.side-toggle { position: absolute; top: 9px; right: 12px; width: 26px; height: 26px; border: 0; border-radius: 7px; background: transparent; color: #4d5f7c; display: inline-flex; align-items: center; justify-content: center; }
+.nav-new { display: flex; align-items: center; gap: 9px; height: 34px; padding: 0 10px; border-radius: 9px; font-size: 13.5px; line-height: 1; font-weight: 540; color: #233452; }
+.nav-new .n-ic { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; color: #3b72e0; }
+.group-label { display: flex; align-items: center; justify-content: space-between; height: 22px; margin: 16px 0 6px; padding: 0 10px; font-size: 11px; line-height: 1; font-weight: 500; color: #7c8ea6; letter-spacing: .04em; }
+.group-plus { display: inline-flex; color: #7b8ea8; }
+.ws-row { display: flex; align-items: center; height: 32px; padding: 0 10px; border-radius: 9px; font-size: 13px; line-height: 1; font-weight: 560; color: #263954; }
+.ws-row .w-fld { width: 15px; height: 15px; color: #3b72e0; display: inline-flex; }
+.ws-row .w-name { margin-left: 8px; line-height: 1; }
+.ws-row .cnt { margin-left: auto; font-size: 11px; line-height: 1; color: #8899b1; font-weight: 450; font-variant-numeric: tabular-nums; }
+.s-item { display: flex; align-items: center; justify-content: space-between; height: 32px; padding: 0 10px 0 33px; border-radius: 9px; margin-top: 2px; }
+.s-text { font-size: 12.8px; line-height: 1; color: #4f5f78; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; font-weight: 430; }
+.s-item.active { background: rgba(255, 255, 255, 0.88); box-shadow: 0 1px 3px rgba(30, 60, 120, 0.06), 0 0 0 1px rgba(210, 223, 242, 0.5); }
+.s-item.active .s-text { color: #1d355e; font-weight: 560; }
+.s-meta { display: flex; align-items: center; justify-content: flex-end; flex: none; margin-left: 8px; }
+.s-time { font-size: 11px; line-height: 1; color: #8899b1; font-variant-numeric: tabular-nums; font-weight: 450; }
+.s-spin { width: 12px; height: 12px; border-radius: 50%; border: 1.8px solid #c9dcff; border-top-color: #3b76f0; display: block; }
+.s-foot { margin: auto -12px 0; height: 50px; border-top: 1px solid #ced9e8; padding: 0 22px; display: flex; align-items: center; justify-content: space-between; flex: none; }
+.gear-row { display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 1; color: #3b4d69; font-weight: 480; }
+.gear-row .g-ic { color: #5b6f8c; display: inline-flex; }
+.upd-badge { font-size: 10.5px; line-height: 1; color: #2f6de0; background: #ffffff; border: 1px solid rgba(205,222,248,.9); padding: 4px 7px; border-radius: 999px; font-weight: 520; }
+
+/* 主画布 */
+.main { flex: 1; display: flex; flex-direction: column; position: relative; background: #ffffff; }
+.mist { position: absolute; inset: 0; pointer-events: none; background: radial-gradient(ellipse 64% 44% at 50% 64%, #d6e8ff 0%, #e8f2ff 38%, rgba(248,251,255,0) 100%); }
+.topbar { position: relative; height: 44px; display: flex; align-items: center; justify-content: space-between; padding: 0 24px 0 28px; flex: none; }
+.crumb { display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; line-height: 1; height: 22px; }
+.crumb .ws { display: inline-flex; align-items: center; gap: 6px; color: #687d9b; line-height: 1; }
+.crumb .ws-fld { color: #5c8ae0; display: inline-flex; }
+.crumb .sep { color: #b5c5dc; font-weight: 300; line-height: 1; }
+.crumb .ttl { color: #1e2f4d; font-weight: 550; line-height: 1; }
+.top-more { width: 26px; height: 26px; border: 0; background: transparent; border-radius: 8px; color: #788ba8; display: inline-flex; align-items: center; justify-content: center; }
+
+.center { position: relative; flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding-bottom: 56px; }
+.hero-title { font-size: 30px; line-height: 1.2; font-weight: 600; letter-spacing: -0.4px; color: #142238; margin-bottom: 34px; }
+.composer { width: 840px; background: #ffffff; border-radius: 26px; border: 1px solid rgba(196, 216, 246, 0.85); padding: 18px 20px 14px; height: 128px; display: flex; flex-direction: column; box-shadow: 0 18px 44px rgba(72, 118, 190, 0.11), 0 3px 10px rgba(72, 118, 190, 0.05); }
+.ph { font-size: 14.5px; line-height: 22px; color: #8494ab; flex: 1; margin-bottom: 10px; letter-spacing: .1px; }
+.c-bar { display: flex; align-items: center; justify-content: space-between; height: 32px; }
+.c-left { display: flex; align-items: center; gap: 0; }
+.plus-btn { width: 26px; height: 26px; border: 0; background: transparent; border-radius: 50%; color: #384d6e; display: inline-flex; align-items: center; justify-content: center; }
+.perm-icon { color: #4a78d4; display: inline-flex; }
+.perm-label { font-size: 12.8px; line-height: 1; font-weight: 520; color: #3c5a87; }
+.perm-chev { color: #92a5c2; display: inline-flex; }
+.c-right { display: flex; align-items: center; gap: 0; margin-left: auto; }
+.ctx-ring { display: inline-flex; }
+.m-first { font-size: 13px; line-height: 1; color: #1a2b48; font-weight: 560; }
+.m-src { font-size: 13px; line-height: 1; color: #8798b1; font-weight: 420; }
+.m-eff { font-size: 13px; line-height: 1; color: #2b6de8; font-weight: 580; }
+.m-chev { color: #92a5c2; display: inline-flex; }
+.send-btn { width: 33px; height: 33px; border: 0; border-radius: 50%; background: #1a1e26; color: #ffffff; display: inline-flex; align-items: center; justify-content: center; margin-right: 0 !important; }
+
+.view-tabs { display: inline-flex; align-items: center; padding: 3px; margin-top: 16px; background: rgba(255, 255, 255, 0.85); border-radius: 999px; box-shadow: 0 3px 12px rgba(72, 118, 190, 0.08), 0 0 0 1px rgba(208, 225, 249, 0.7); }
+.view-tabs span { display: inline-flex; align-items: center; justify-content: center; padding: 5px 20px; font-size: 12.5px; line-height: 1; border-radius: 999px; color: #6f829f; font-weight: 480; }
+.view-tabs .on { background: #ffffff; color: #1d3154; font-weight: 560; box-shadow: 0 1px 4px rgba(45, 85, 150, 0.1); }
+
+/* 模型弹层 */
+.mp-menu { position: absolute; width: 344px; background: #ffffff; border-radius: 18px; border: 1px solid rgba(196, 216, 246, 0.9); box-shadow: 0 20px 48px rgba(45, 90, 165, 0.16), 0 4px 14px rgba(45, 90, 165, 0.06); padding: 10px; z-index: 50; overflow-y: auto; }
+.mp-head { display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 8px; margin-bottom: 2px; }
+.mp-title { font-size: 12px; line-height: 1; font-weight: 650; color: #2b3d5c; }
+.mp-gw { margin-left: auto; font-size: 11px; line-height: 1; color: #8b9bb3; }
+.mp-ref { width: 24px; height: 24px; margin-left: 2px; border-radius: 50%; color: #5d78a6; background: #f3f7fd; display: inline-flex; align-items: center; justify-content: center; }
+.mp-lbl { font-size: 11px; line-height: 1; color: #8b9bb3; padding: 10px 9px 6px; letter-spacing: .03em; }
+.mp-item { display: flex; align-items: center; justify-content: space-between; height: 33px; padding: 0 10px; border-radius: 10px; font-size: 12.8px; line-height: 1; color: #344764; }
+.mp-item .m-main { display: inline-flex; align-items: center; min-width: 0; }
+.mp-item .m-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1; }
+.mp-item .m-eff2 { font-size: 10.5px; color: #98a8be; font-weight: 450; flex: none; margin-left: 7px; line-height: 1; }
+.mp-item.active { background: #eef4ff; color: #2563d6; font-weight: 560; }
+.mp-item.active .m-eff2 { color: #6a98f5; }
+.mp-check { display: inline-flex; color: #2b6de8; }
+.mp-seg { display: flex; background: #f2f6fc; border-radius: 10px; padding: 3px; margin: 1px 1px 2px; }
+.mp-seg span { flex: 1; text-align: center; font-size: 11.5px; line-height: 1; padding: 7px 0; color: #7d8ea8; font-weight: 500; }
+.mp-seg .on { background: #ffffff; color: #1e2f4c; font-weight: 600; border-radius: 8px; box-shadow: 0 1px 4px rgba(40,80,150,0.1); }
+.mp-sub { font-size: 12.5px; line-height: 1; color: #2b6de8; font-weight: 520; }
+</style></head><body>
+<div class="win">
+  <div class="traffic"><span class="tl r"></span><span class="tl y"></span><span class="tl g"></span></div>
+  <aside class="side">
+    <div class="side-head"><button class="side-toggle"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg></button></div>
+    <div class="nav-new"><span class="n-ic"><svg width="15.5" height="15.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 12h8"/><path d="M12 8v8"/></svg></span><span>新建会话</span></div>
+    <div class="group-label"><span>项目</span><span class="group-plus"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg></span></div>
+    <div class="ws-row"><span class="w-fld"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></span><span class="w-name">myagent</span><span class="cnt">4</span></div>
+    <div><div class="s-item active"><span class="s-text">询问项目进展</span><span class="s-meta"><span class="s-time">5m</span></span></div><div class="s-item"><span class="s-text">读取AGENTS.md并总结要点</span><span class="s-meta"><span class="s-spin"></span></span></div><div class="s-item"><span class="s-text">项目用途与当前进度了解</span><span class="s-meta"><span class="s-time">2h</span></span></div><div class="s-item"><span class="s-text">简单问候</span><span class="s-meta"><span class="s-time">1d</span></span></div></div>
+    <div class="s-foot"><div class="gear-row"><span class="g-ic"><svg width="15.5" height="15.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></span><span>设置</span></div><span class="upd-badge">有更新</span></div>
+  </aside>
+  <main class="main">
+    <div class="mist"></div>
+    <div class="topbar">
+      <div class="crumb"><span class="ws"><span class="ws-fld"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></span><span>myagent</span></span><span class="sep">/</span><span class="ttl">新任务</span></div>
+      <button class="top-more"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5.5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="18.5" cy="12" r="1.5"/></svg></button>
+    </div>
+    <div class="center">
+      <div class="hero-title">Hi,今天想完成什么？</div>
+      <div class="composer" id="cmp">
+        <div class="ph">问问 Astra，或粘贴 / 拖入截图</div>
+        <div class="c-bar">
+          <div class="c-left">
+            <span class="plus-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg></span>
+            <span class="perm-icon"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg></span>
+            <span class="perm-label">Auto</span>
+            <span class="perm-chev"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span>
+          </div>
+          <div class="c-right">
+            <span class="ctx-ring"><svg width="18" height="18" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.2" fill="none" stroke="#dce8f8" stroke-width="2.3"/><circle cx="10" cy="10" r="7.2" fill="none" stroke="#3b7bef" stroke-width="2.3" stroke-linecap="round" stroke-dasharray="45.24" stroke-dashoffset="37.5" transform="rotate(-90 10 10)"/></svg></span>
+            <span class="m-first">DeepSeek V4.1 Flash</span><span class="m-src">· OpenCode Go</span><span class="m-eff">· High</span>
+            <span class="m-chev"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span>
+            <span class="send-btn"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg></span>
+          </div>
+        </div>
+      </div>
+      <div class="view-tabs"><span class="on">对话</span><span>任务</span></div>
+    </div>
+    
+  </main>
+</div>
+
+<script>
+window.addEventListener('load', () => {
+  function svgVis(el) {
+    const r = el.getBoundingClientRect(), b = el.getBBox();
+    const sc = r.width / 24, sw = parseFloat(el.getAttribute('stroke-width') || '1.5');
+    return { l: r.left + b.x*sc - sw*sc/2, r: r.left + (b.x+b.width)*sc + sw*sc/2 };
+  }
+  function tBox(el) { const r = document.createRange(); r.selectNodeContents(el); return r.getBoundingClientRect(); }
+  function nodeL(item) {
+    if (item.kind === 'svg') return svgVis(item.node).l;
+    if (item.kind === 'text') return tBox(item.node).left;
+    return item.node.getBoundingClientRect().left;
+  }
+  function nodeR(item) {
+    if (item.kind === 'svg') return svgVis(item.node).r;
+    if (item.kind === 'text') return tBox(item.node).right;
+    return item.node.getBoundingClientRect().right;
+  }
+
+  // 1. 侧栏右轨：各独立元素可见右缘对齐到 234px
+  const TARGET_R = 234;
+  function alignRightOne(wrapEl, innerItem) {
+    wrapEl.style.transform = 'none';
+    const dx = TARGET_R - nodeR(innerItem);
+    wrapEl.style.transform = `translateX(${dx.toFixed(3)}px)`;
+  }
+  alignRightOne(document.querySelector('.group-plus'), { node: document.querySelector('.group-plus svg'), kind: 'svg' });
+  alignRightOne(document.querySelector('.ws-row .cnt'), { node: document.querySelector('.ws-row .cnt'), kind: 'text' });
+  document.querySelectorAll('.s-item').forEach(item => {
+    const t = item.querySelector('.s-time'), sp = item.querySelector('.s-spin');
+    if (t) alignRightOne(t, { node: t, kind: 'text' });
+    if (sp) alignRightOne(sp, { node: sp, kind: 'box' });
+  });
+
+  // 2. 输入栏左组：左到右调 marginLeft，每项的可见左缘精确等于目标
+  const phLeft = tBox(document.querySelector('.ph')).left;
+  const plusBtn = document.querySelector('.plus-btn');
+  const permIconWrap = document.querySelector('.perm-icon');
+  const permLabel = document.querySelector('.perm-label');
+  const permChev = document.querySelector('.perm-chev');
+  const leftItems = [
+    { el: plusBtn, node: plusBtn.querySelector('svg'), kind: 'svg' },
+    { el: permIconWrap, node: permIconWrap.querySelector('svg'), kind: 'svg' },
+    { el: permLabel, node: permLabel, kind: 'text' },
+    { el: permChev, node: permChev.querySelector('svg'), kind: 'svg' },
+  ];
+  const leftGaps = [null, 16, 5.5, 4]; // 与上一个元素的期望可见左间距
+  leftItems.forEach(it => { it.el.style.marginLeft = '0px'; });
+  let prevR = null;
+  leftItems.forEach((it, i) => {
+    const targetL = (i === 0) ? phLeft : prevR + leftGaps[i];
+    const curL = nodeL(it);
+    const curM = parseFloat(it.el.style.marginLeft || '0');
+    it.el.style.marginLeft = (curM + (targetL - curL)).toFixed(3) + 'px';
+    prevR = nodeR(it);
+  });
+
+  // 3. 输入栏右组：右到左调 marginRight（不改最后一项 sendBtn 的 marginRight，保证其右缘固定在 c-bar 内右缘）
+  const ringWrap = document.querySelector('.ctx-ring');
+  const ringSvg = ringWrap.querySelector('svg');
+  const mFirst = document.querySelector('.m-first');
+  const mSrc = document.querySelector('.m-src');
+  const mEff = document.querySelector('.m-eff');
+  const mChev = document.querySelector('.m-chev');
+  const sendBtn = document.querySelector('.send-btn');
+  const rightItems = [
+    { el: ringWrap, node: ringSvg, kind: 'ringsvg' },
+    { el: mFirst, node: mFirst, kind: 'text' },
+    { el: mSrc, node: mSrc, kind: 'text' },
+    { el: mEff, node: mEff, kind: 'text' },
+    { el: mChev, node: mChev.querySelector('svg'), kind: 'svg' },
+    { el: sendBtn, node: sendBtn, kind: 'box' },
+  ];
+  function rL(it) {
+    if (it.kind === 'ringsvg') {
+      const r = it.node.getBoundingClientRect();
+      const ringOuter = (14.4 + 2.3) * (parseFloat(it.node.getAttribute('width')) / 20);
+      return (r.left + r.right)/2 - ringOuter/2;
+    }
+    return nodeL(it);
+  }
+  function rR(it) {
+    if (it.kind === 'ringsvg') {
+      const r = it.node.getBoundingClientRect();
+      const ringOuter = (14.4 + 2.3) * (parseFloat(it.node.getAttribute('width')) / 20);
+      return (r.left + r.right)/2 + ringOuter/2;
+    }
+    return nodeR(it);
+  }
+  const rightGaps = [12, 6, 6, 4, 14]; // rightItems[i] 与 rightItems[i+1] 之间的可见间隙
+  rightItems.forEach(it => { if (it !== rightItems[rightItems.length-1]) it.el.style.marginRight = '0px'; });
+  for (let i = rightItems.length - 2; i >= 0; i--) {
+    const targetR = rL(rightItems[i+1]) - rightGaps[i];
+    const curR = rR(rightItems[i]);
+    const curM = parseFloat(rightItems[i].el.style.marginRight || '0');
+    // 对右侧锚定的 flex 组：增大元素 i 的 marginRight 会把元素 i 及其左侧整体向左推 delta（保持右侧兄弟不动）
+    rightItems[i].el.style.marginRight = (curM - (targetR - curR)).toFixed(3) + 'px';
+  }
+
+  // 把精确结果挂到 window 供验证
+  window.__m = {
+    topCy: { tl: document.querySelector('.traffic').getBoundingClientRect().top + 6, toggle: (() => { const r = document.querySelector('.side-toggle').getBoundingClientRect(); return r.top+r.height/2; })(), crumb: (() => { const r = document.querySelector('.crumb').getBoundingClientRect(); return r.top+r.height/2; })() },
+    railR: [svgVis(document.querySelector('.group-plus svg')).r, tBox(document.querySelector('.ws-row .cnt')).right, tBox(document.querySelectorAll('.s-time')[0]).right, document.querySelector('.s-spin').getBoundingClientRect().right, tBox(document.querySelectorAll('.s-time')[1]).right],
+    leftBar: { phL: phLeft, plusL: nodeL(leftItems[0]), plusR: nodeR(leftItems[0]), shL: nodeL(leftItems[1]), shR: nodeR(leftItems[1]), autoL: nodeL(leftItems[2]), autoR: nodeR(leftItems[2]), cvL: nodeL(leftItems[3]), cvR: nodeR(leftItems[3]) },
+    rightBar: { ringR: rR(rightItems[0]), fL: rL(rightItems[1]), fR: rR(rightItems[1]), srcL: rL(rightItems[2]), srcR: rR(rightItems[2]), effL: rL(rightItems[3]), effR: rR(rightItems[3]), mcL: rL(rightItems[4]), mcR: rR(rightItems[4]), sendL: rL(rightItems[5]), sendR: rR(rightItems[5]), phL: phLeft, cmpR: document.getElementById('cmp').getBoundingClientRect().right }
+  };
+
+  const menu = document.querySelector('.mp-menu');
+  if (menu) {
+    const mainR = document.querySelector('.main').getBoundingClientRect();
+    const cmpR = document.getElementById('cmp').getBoundingClientRect();
+    // 弹层左缘对齐模型文字起始左侧 46px（包住圆环），顶边在顶栏下方 8px
+    menu.style.left = (mFirst.getBoundingClientRect().left - mainR.left - 46) + 'px';
+    menu.style.top = (44 + 8) + 'px';
+    menu.style.maxHeight = (cmpR.top - 10 - (44 + 8)) + 'px';
+  }
+});
+</script>
+
+</body></html>
