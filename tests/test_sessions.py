@@ -193,13 +193,38 @@ class SessionStoreUnitTests(unittest.TestCase):
             ]
         )
         self.assertEqual(len(groups), 2)
-        self.assertEqual(groups[0]["label"], "teamA/app")
-        self.assertEqual([item["id"] for item in groups[0]["sessions"]], ["bbbb2222", "aaaa1111"])
-        self.assertEqual(groups[1]["label"], "teamB/app")
+        # 组间按项目建立时间倒序：teamB（02:00 建组）在上，teamA（01:00 建组，虽有 03:00 会话活动）在下
+        self.assertEqual(groups[0]["label"], "teamB/app")
+        self.assertEqual(groups[1]["label"], "teamA/app")
+        self.assertEqual([item["id"] for item in groups[1]["sessions"]], ["bbbb2222", "aaaa1111"])
         self.assertEqual(
             normalize_workspace_key(r"C:\Work\teamA\app"),
             normalize_workspace_key(r"c:/work/teamA/app"),
         )
+
+    def test_workspace_group_order_uses_creation_desc_and_never_activity(self):
+        base = [
+            {"id": "a1", "title": "老项目会话1", "workspace": "/ws/old-proj", "created_at": "2026-12-01T08:00:00Z", "updated_at": "2026-12-01T08:00:00Z"},
+            {"id": "b1", "title": "新项目会话1", "workspace": "/ws/new-proj", "created_at": "2026-12-10T09:00:00Z", "updated_at": "2026-12-10T09:00:00Z"},
+            {"id": "m1", "title": "中间项目会话1", "workspace": "/ws/mid-proj", "created_at": "2026-12-05T09:00:00Z", "updated_at": "2026-12-05T09:00:00Z"},
+            {"id": "a2", "title": "老项目后来新增会话", "workspace": "/ws/old-proj", "created_at": "2026-12-20T10:00:00Z", "updated_at": "2026-12-20T10:00:00Z"},
+        ]
+        groups = group_sessions_by_workspace(base)
+        # new-proj 是最晚建立的项目在最上；old-proj 最早建立且 12-20 刚加了新会话，仍在最下
+        self.assertEqual([g["label"] for g in groups], ["new-proj", "mid-proj", "old-proj"])
+        self.assertEqual(groups[2]["created_at"], "2026-12-01T08:00:00Z")
+        # 组内会话仍按最近更新时间倒序
+        self.assertEqual([s["id"] for s in groups[2]["sessions"]], ["a2", "a1"])
+
+        # 模拟任务实时更新/结束导致老项目 updated_at 不断刷新，组间顺序保持不变
+        for i, day in enumerate((21, 22, 23, 24)):
+            base[0]["updated_at"] = f"2026-12-{day}T10:00:00Z"
+            base.append({
+                "id": f"a-new-{i}", "title": f"老项目新活动{i}", "workspace": "/ws/old-proj",
+                "created_at": f"2026-12-{day}T11:00:00Z", "updated_at": f"2026-12-{day}T11:00:00Z",
+            })
+            again = group_sessions_by_workspace(base)
+            self.assertEqual([g["label"] for g in again], ["new-proj", "mid-proj", "old-proj"])
 
     def test_windows_workspace_paths_use_windows_semantics_on_every_host(self):
         windows_groups = group_sessions_by_workspace(

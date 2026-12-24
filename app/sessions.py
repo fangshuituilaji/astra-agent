@@ -422,7 +422,7 @@ class SessionStore:
 def group_sessions_by_workspace(
     summaries: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """按工作目录归类会话，组内和组间均按最近更新时间倒序排列。"""
+    """按工作目录归类会话：组内按最近更新时间倒序；组间按项目建立时间倒序（不随会话活动换位）。"""
     groups_map: dict[str, dict[str, Any]] = {}
     for summary in summaries:
         workspace = str(summary.get("workspace") or "")
@@ -433,6 +433,7 @@ def group_sessions_by_workspace(
                 "workspace_key": key,
                 "workspace": workspace,
                 "label": workspace_display_name(workspace),
+                "created_at": "",
                 "updated_at": str(summary.get("updated_at") or ""),
                 "sessions": [],
             }
@@ -444,6 +445,9 @@ def group_sessions_by_workspace(
         item_updated = str(summary.get("updated_at") or "")
         if item_updated > group["updated_at"]:
             group["updated_at"] = item_updated
+        item_created = str(summary.get("created_at") or "")
+        if item_created and (not group["created_at"] or item_created < group["created_at"]):
+            group["created_at"] = item_created
 
     groups = list(groups_map.values())
     # 当不同路径拥有相同的末级目录名时，附带父目录名便于区分。
@@ -465,5 +469,5 @@ def group_sessions_by_workspace(
             ),
             reverse=True,
         )
-    groups.sort(key=lambda item: item["updated_at"], reverse=True)
+    groups.sort(key=lambda item: (item["created_at"], item["workspace_key"]), reverse=True)
     return groups
