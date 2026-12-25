@@ -246,6 +246,12 @@
   let pendingPermissionConfirm = null;
   let hasModelConfigError = false;
   let workspaceGroups = [];
+  let projectItems = [];
+  let hasProjectEntities = false;
+  let activeProjectKey = "";
+  let activeAddProjectCount = 0;
+  const projectActionLocks = new Map();
+  const sessionNewLocks = new Map();
   const collapsedGroups = new Set();
   let editingSessionId = null;
   let running = false;
@@ -1163,6 +1169,11 @@
       seen.add(key);
       list.push(value);
     };
+    if (hasProjectEntities) {
+      projectItems
+        .filter((item) => item && item.persisted !== false)
+        .forEach((item) => pushPath(item.workspace));
+    }
     pushPath(workspaceInput ? workspaceInput.value : "");
     try {
       const saved = JSON.parse(localStorage.getItem(RECENT_WS_KEY) || "[]");
@@ -1221,7 +1232,7 @@
       btn.querySelector(".ws-item-path").textContent = pathValue;
       btn.addEventListener("click", (event) => {
         event.stopPropagation();
-        applyWorkspaceValue(pathValue, { announce: true, closePopover: true });
+        addProjectFromPath(pathValue, { announce: true, closePopover: true });
       });
       workspaceRecentList.appendChild(btn);
     });
@@ -1256,6 +1267,156 @@
     if (announce && changed) {
       showToast(`工作目录已切换为「${workspaceBasename(cleaned)}」`);
     }
+  }
+
+  function applyProjectContextState(state, { workspace = "", closePopover = false, announce = false } = {}) {
+    const nextGroups = groupsFromPayload(
+      state,
+      Array.isArray(state.workspace_groups) ? state.workspace_groups : workspaceGroups,
+    );
+    closeEvents();
+    closeSlashMenu();
+    taskId = null;
+    activeSessionId = null;
+    currentSessionId = (state.session && state.session.id) ? state.session.id : null;
+    turnHasOutput = false;
+    clearStreamingMessages();
+    toolCards.clear();
+    thinkingCards.clear();
+    renderedSteerIds.clear();
+    renderedCompactionKeys.clear();
+    resetHistoryWindow();
+    updateToolCount(0);
+    setStatus("idle");
+    setRunning(false);
+    if (Array.isArray(state.models)) applyModelState(state);
+    applyPermissionState(state);
+    startedAt = null;
+    finishedAt = null;
+    stopTimer(null);
+    elapsedEl.textContent = "0s";
+    setCrumb("新任务", false);
+    messagesEl.innerHTML = "";
+    autoFollowBottom = true;
+    lastKnownScrollTop = 0;
+    closeSubagentModal();
+    if (Array.isArray(state.running_sessions)) renderRunningSessions(state.running_sessions);
+    syncRunningSessionsPolling();
+    renderSubagents(Array.isArray(state.subagents) ? state.subagents : []);
+    setActiveView("chat");
+    showIntro();
+    restoreSessionDraft(null);
+    syncScrollBottomBtn();
+    if (state.context_usage) applyContextUsage(state.context_usage);
+    else applyContextUsage(null);
+
+    const nextWorkspace = (state.session && state.session.workspace) || workspace || "";
+    const prevKey = normalizeWorkspaceKey(workspaceInput ? workspaceInput.value : "");
+    applyWorkspaceValue(nextWorkspace, { announce: false, closePopover });
+    if (nextWorkspace) rememberWorkspace(nextWorkspace);
+    renderSessionGroups(nextGroups);
+    if (announce && normalizeWorkspaceKey(nextWorkspace) !== prevKey) {
+      showToast(`已打开项目「${workspaceBasename(nextWorkspace)}」`, { variant: "success" });
+    }
+    inputEl.focus();
+  }
+
+  function addProjectFromPath(nextPath, { announce = true, closePopover = true } = {}) {
+    const cleaned = String(nextPath || "").trim();
+    if (!cleaned) return Promise.resolve();
+    const lockKey = `add:${normalizeWorkspaceKey(cleaned)}`;
+    if (projectActionLocks.has(lockKey)) return projectActionLocks.get(lockKey);
+
+    activeAddProjectCount += 1;
+    if (applyWorkspaceBtn) {
+      applyWorkspaceBtn.classList.add("is-loading");
+      applyWorkspaceBtn.setAttribute("aria-busy", "true");
+    }
+    const run = (async () => {
+      try {
+        const response = await fetch("/api/projects", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ workspace: cleaned }),
+        });
+        const payload = await readJson(response);
+        if (!response.ok) {
+          throw new Error(payload.detail || `添加项目失败（HTTP ${response.status}）`);
+        }
+        if (Array.isArray(payload.projects)) {
+          hasProjectEntities = true;
+          projectItems = payload.projects;
+        }
+        const project = payload.project || {};
+        const projectKey = project.workspace_key || normalizeWorkspaceKey(project.workspace || cleaned);
+        await selectProjectByKey(projectKey, {
+          workspace: project.workspace || cleaned,
+          closePopover,
+          announce,
+        });
+      } catch (err) {
+        showToast(`添加项目失败：${err.message}`, { variant: "error" });
+      }
+    })();
+    projectActionLocks.set(lockKey, run);
+    return run.finally(() => {
+      if (projectActionLocks.get(lockKey) === run) projectActionLocks.delete(lockKey);
+      activeAddProjectCount = Math.max(0, activeAddProjectCount - 1);
+      if (activeAddProjectCount === 0 && applyWorkspaceBtn) {
+        applyWorkspaceBtn.classList.remove("is-loading");
+        applyWorkspaceBtn.removeAttribute("aria-busy");
+      }
+    });
+  }
+
+  function selectProjectByKey(projectKey, { workspace = "", closePopover = false, announce = false } = {}) {
+    const group = workspaceGroups.find((item) => (item.workspace_key || normalizeWorkspaceKey(item.workspace)) === projectKey);
+    const key = projectKey || (group ? group.workspace_key : normalizeWorkspaceKey(workspace));
+    const targetWorkspace = (group && group.workspace) || workspace || "";
+    const lockKey = `select:${key || targetWorkspace}`;
+    if (projectActionLocks.has(lockKey)) return projectActionLocks.get(lockKey);
+
+    const groupEl = sessionGroupsEl
+      ? Array.from(sessionGroupsEl.querySelectorAll(".ws-group")).find((el) => el.dataset.workspaceKey === key)
+      : null;
+    if (groupEl) {
+      groupEl.classList.add("is-loading");
+      groupEl.setAttribute("aria-busy", "true");
+      const openBtn = groupEl.querySelector(".ws-group-open");
+      if (openBtn) openBtn.disabled = true;
+    }
+
+    const run = (async () => {
+      try {
+        const body = key ? { workspace_key: key } : { workspace: targetWorkspace };
+        const response = await fetch("/api/projects/select", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const state = await readJson(response);
+        if (!response.ok) {
+          throw new Error(state.detail || `打开项目失败（HTTP ${response.status}）`);
+        }
+        applyProjectContextState(state, {
+          workspace: targetWorkspace,
+          closePopover,
+          announce,
+        });
+      } catch (err) {
+        showToast(`打开项目失败：${err.message}`, { variant: "error" });
+      }
+    })();
+    projectActionLocks.set(lockKey, run);
+    return run.finally(() => {
+      if (projectActionLocks.get(lockKey) === run) projectActionLocks.delete(lockKey);
+      if (groupEl) {
+        groupEl.classList.remove("is-loading");
+        groupEl.removeAttribute("aria-busy");
+        const openBtn = groupEl.querySelector(".ws-group-open");
+        if (openBtn) openBtn.disabled = false;
+      }
+    });
   }
 
   function setCrumb(title, canEdit = false, animate = false) {
@@ -1335,6 +1496,34 @@
     return `${d.getMonth() + 1}/${d.getDate()}`;
   }
 
+  function groupsFromPayload(payload, fallback = null) {
+    if (payload && typeof payload.active_project_key === "string" && payload.active_project_key) {
+      activeProjectKey = payload.active_project_key;
+    }
+    if (payload && Array.isArray(payload.projects)) {
+      hasProjectEntities = true;
+      projectItems = payload.projects;
+      return payload.projects;
+    }
+    if (payload && Array.isArray(payload.workspace_groups)) {
+      return payload.workspace_groups;
+    }
+    return fallback !== null ? fallback : workspaceGroups;
+  }
+
+  function toggleProjectCollapsed(groupKey, groupEl, caretBtn = null) {
+    if (!groupKey) return;
+    if (collapsedGroups.has(groupKey)) collapsedGroups.delete(groupKey);
+    else collapsedGroups.add(groupKey);
+    const collapsed = collapsedGroups.has(groupKey);
+    groupEl.classList.toggle("collapsed", collapsed);
+    if (caretBtn) {
+      caretBtn.setAttribute("aria-expanded", String(!collapsed));
+      caretBtn.title = collapsed ? "展开项目" : "折叠项目";
+    }
+    lastSessionGroupsSignature = "";
+  }
+
   function renderSessionGroups(groups = workspaceGroups) {
     workspaceGroups = Array.isArray(groups) ? groups : [];
     if (!sessionGroupsEl) return;
@@ -1342,7 +1531,7 @@
     const collapsedKey = Array.from(collapsedGroups).sort().join(",");
     const runningKey = runningSessions.map((r) => `${r.session_id}:${r.status}`).join(",");
     const minuteBucket = Math.floor(Date.now() / 60000);
-    const sig = `${minuteBucket}|${activeSessionId || ""}|${running ? "1" : "0"}|${workspaceInput.value || ""}|${collapsedKey}|${runningKey}|${workspaceGroups.map((g) => `${g.workspace_key}:${(g.sessions || []).map((s) => `${s.id}:${s.title}:${s.running ? 1 : 0}:${s.updated_at || ""}`).join(",")}`).join(";")}`;
+    const sig = `${minuteBucket}|${activeSessionId || ""}|${activeProjectKey || ""}|${running ? "1" : "0"}|${workspaceInput.value || ""}|${collapsedKey}|${runningKey}|${workspaceGroups.map((g) => `${g.workspace_key}:${g.label || ""}:${(g.sessions || []).map((s) => `${s.id}:${s.title}:${s.running ? 1 : 0}:${s.updated_at || ""}`).join(",")}`).join(";")}`;
     if (sig === lastSessionGroupsSignature && sessionGroupsEl.children.length > 0) {
       return;
     }
@@ -1351,36 +1540,87 @@
     if (!workspaceGroups.length) {
       const empty = document.createElement("div");
       empty.className = "session-empty";
-      empty.textContent = "暂无历史会话，提交任务后会自动按工作目录保存。";
+      empty.textContent = hasProjectEntities
+        ? "暂无项目，点击右上角「+」添加项目工作目录。"
+        : "暂无历史会话，提交任务后会自动按工作目录保存。";
       sessionGroupsEl.appendChild(empty);
       return;
     }
 
-    const currentWsKey = normalizeWorkspaceKey(workspaceInput.value);
+    const currentWsKey = normalizeWorkspaceKey(workspaceInput.value) || activeProjectKey;
     workspaceGroups.forEach((group) => {
       const groupKey = group.workspace_key || normalizeWorkspaceKey(group.workspace);
       const groupSessions = group.sessions || [];
+      const isCollapsed = collapsedGroups.has(groupKey);
       const groupHasRunning = groupSessions.some((item) => isSessionItemRunning(item));
       const groupEl = document.createElement("div");
-      groupEl.className = `ws-group${collapsedGroups.has(groupKey) ? " collapsed" : ""}${groupHasRunning ? " has-running" : ""}`;
+      groupEl.className = `ws-group${isCollapsed ? " collapsed" : ""}${groupHasRunning ? " has-running" : ""}${groupSessions.length === 0 ? " is-empty" : ""}`;
       groupEl.dataset.workspaceKey = groupKey;
       groupEl.dataset.workspace = group.workspace || "";
 
-      const head = document.createElement("button");
-      head.type = "button";
+      const head = document.createElement("div");
       head.className = `ws-group-head${currentWsKey && groupKey === currentWsKey ? " current" : ""}`;
       head.title = group.workspace || group.label || "";
-      head.innerHTML = `<span class="ws-group-caret">${icon("chevronDown")}</span><span class="ws-group-icon">${icon("lucideFolder")}</span><span class="ws-group-name"></span>${groupHasRunning ? `<span class="ws-group-running-dot" title="该目录有会话正在运行"></span>` : ""}<span class="ws-group-count"></span>`;
-      head.querySelector(".ws-group-name").textContent = group.label || group.workspace || "未指定目录";
-      head.querySelector(".ws-group-count").textContent = String(groupSessions.length);
-      head.addEventListener("click", () => {
-        if (collapsedGroups.has(groupKey)) collapsedGroups.delete(groupKey);
-        else collapsedGroups.add(groupKey);
-        groupEl.classList.toggle("collapsed");
+
+      const caretBtn = document.createElement("button");
+      caretBtn.type = "button";
+      caretBtn.className = "ws-group-caret";
+      caretBtn.setAttribute("aria-label", `${isCollapsed ? "展开" : "折叠"}项目 ${group.label || group.workspace || ""}`);
+      caretBtn.setAttribute("aria-expanded", String(!isCollapsed));
+      caretBtn.title = isCollapsed ? "展开项目" : "折叠项目";
+      caretBtn.innerHTML = icon("chevronDown");
+      caretBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        toggleProjectCollapsed(groupKey, groupEl, caretBtn);
+      });
+
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "ws-group-open";
+      openBtn.title = `打开项目：${group.workspace || group.label || ""}`;
+      openBtn.setAttribute("aria-label", `打开项目 ${group.label || group.workspace || ""}`);
+      openBtn.innerHTML = `<span class="ws-group-icon">${icon("lucideFolder")}</span><span class="ws-group-name"></span>`;
+      openBtn.querySelector(".ws-group-name").textContent = group.label || group.workspace || "未指定目录";
+      openBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        selectProjectByKey(groupKey, { workspace: group.workspace || "" });
+      });
+
+      const newBtn = document.createElement("button");
+      newBtn.type = "button";
+      newBtn.className = "ws-group-new";
+      newBtn.title = "在该项目中新建会话";
+      newBtn.setAttribute("aria-label", `在 ${group.label || group.workspace || ""} 中新建会话`);
+      newBtn.innerHTML = `${icon("plus")}<span class="ws-group-new-text">新建会话</span>`;
+      newBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        newSession({ workspace: group.workspace || "", projectKey: groupKey });
+      });
+
+      head.append(caretBtn, openBtn);
+      if (groupHasRunning) {
+        const dot = document.createElement("span");
+        dot.className = "ws-group-running-dot";
+        dot.title = "该目录有会话正在运行";
+        head.appendChild(dot);
+      }
+      const countEl = document.createElement("span");
+      countEl.className = "ws-group-count";
+      countEl.textContent = String(groupSessions.length);
+      countEl.title = `${groupSessions.length} 个会话`;
+      head.append(countEl, newBtn);
+      head.addEventListener("click", (event) => {
+        if (event.target === head) toggleProjectCollapsed(groupKey, groupEl, caretBtn);
       });
 
       const listEl = document.createElement("div");
       listEl.className = "ws-group-list";
+      if (!groupSessions.length) {
+        const emptyItem = document.createElement("div");
+        emptyItem.className = "ws-group-empty";
+        emptyItem.textContent = "0 个会话 · 点击「新建会话」开始";
+        listEl.appendChild(emptyItem);
+      }
       groupSessions.forEach((item) => {
         const isItemRunning = isSessionItemRunning(item);
         const row = document.createElement("div");
@@ -1503,7 +1743,7 @@
       if (payload.session && payload.session.id === activeSessionId) {
         setCrumb(payload.session.title, true, true);
       }
-      renderSessionGroups(payload.workspace_groups || workspaceGroups);
+      renderSessionGroups(groupsFromPayload(payload, workspaceGroups));
       showToast("会话标题已更新");
     } catch (err) {
       addNotice("failed", err.message);
@@ -1538,7 +1778,7 @@
             setCrumb(current.title, true);
           }
         }
-        renderSessionGroups(payload.workspace_groups || []);
+        renderSessionGroups(groupsFromPayload(payload, Array.isArray(payload.workspace_groups) ? payload.workspace_groups : []));
       } catch (_err) {
         // 忽略静默刷新失败
       }
@@ -1799,7 +2039,7 @@
         if (Array.isArray(state.running_sessions)) {
           renderRunningSessions(state.running_sessions);
         }
-        renderSessionGroups(state.workspace_groups || []);
+        renderSessionGroups(groupsFromPayload(state, Array.isArray(state.workspace_groups) ? state.workspace_groups : []));
       }
     } catch (err) {
       addNotice("failed", err.message);
@@ -4885,8 +5125,16 @@
   }
 
   function applyWorkspace(state) {
+    if (state && typeof state.active_project_key === "string" && state.active_project_key) {
+      activeProjectKey = state.active_project_key;
+    }
+    if (state && Array.isArray(state.projects)) {
+      hasProjectEntities = true;
+      projectItems = state.projects;
+    }
     const remembered = localStorage.getItem(WS_KEY) || "";
-    const value = remembered || state.workspace || state.default_workspace || "";
+    const sessionWs = state && state.session ? String(state.session.workspace || "") : "";
+    const value = sessionWs || (state && state.workspace) || (hasProjectEntities ? "" : remembered) || (state && state.default_workspace) || "";
     applyWorkspaceValue(value);
   }
 
@@ -4909,11 +5157,7 @@
       seedTrackedRunningTasks(state.running_sessions);
       renderRunningSessions(state.running_sessions);
     }
-    if (Array.isArray(state.workspace_groups)) {
-      renderSessionGroups(state.workspace_groups);
-    } else {
-      renderSessionGroups();
-    }
+    renderSessionGroups(groupsFromPayload(state));
 
     const historyToolCount = typeof session.tool_count === "number" ? session.tool_count : NaN;
     const transcriptToolCount = transcript.filter((item) => item.kind === "tool").length;
@@ -4992,7 +5236,7 @@
     try {
       const result = await api.choose_workspace();
       if (result && result.workspace && !result.cancelled) {
-        applyWorkspaceValue(result.workspace, { announce: true, closePopover: true });
+        await addProjectFromPath(result.workspace, { announce: true, closePopover: true });
       }
     } catch (err) {
       addNotice("failed", `选择工作目录失败：${err.message}`);
@@ -6297,73 +6541,50 @@
     }
   }
 
-  async function newSession() {
+  function newSession(options = {}) {
+    const opts = options && typeof options === "object" ? options : {};
+    const requestedWorkspace = typeof opts.workspace === "string" ? opts.workspace.trim() : "";
+    let workspace = requestedWorkspace || (workspaceInput ? workspaceInput.value.trim() : "");
+    if (!workspace && activeProjectKey) {
+      const activeGroup = workspaceGroups.find(
+        (item) => (item.workspace_key || normalizeWorkspaceKey(item.workspace)) === activeProjectKey,
+      );
+      if (activeGroup && activeGroup.workspace) workspace = activeGroup.workspace;
+    }
+    const projectKey = opts.projectKey || "";
+    const lockKey = projectKey ? `project-new:${projectKey}` : `global-new:${normalizeWorkspaceKey(workspace)}`;
+    if (sessionNewLocks.has(lockKey)) return sessionNewLocks.get(lockKey);
+
     const seq = ++viewSwitchSeq;
     saveCurrentSessionDraft();
-    try {
-      const workspace = workspaceInput ? workspaceInput.value.trim() : "";
-      const response = await fetch("/api/session/new", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workspace }),
-      });
-      const payload = await readJson(response);
-      if (seq !== viewSwitchSeq) return;
-      if (!response.ok) {
-        throw new Error(payload.detail || `请求失败（HTTP ${response.status}）`);
+    newTaskBtn.classList.add("is-loading");
+    newTaskBtn.setAttribute("aria-busy", "true");
+    const run = (async () => {
+      try {
+        const response = await fetch("/api/session/new", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ workspace }),
+        });
+        const payload = await readJson(response);
+        if (seq !== viewSwitchSeq) return;
+        if (!response.ok) {
+          throw new Error(payload.detail || `请求失败（HTTP ${response.status}）`);
+        }
+        applyProjectContextState(payload, { workspace });
+      } catch (err) {
+        if (seq !== viewSwitchSeq) return;
+        showToast(`新建会话失败：${err.message}`, { variant: "error" });
       }
-      closeEvents();
-      closeSlashMenu();
-      taskId = null;
-      activeSessionId = null;
-      currentSessionId = (payload.session && payload.session.id) ? payload.session.id : null;
-      turnHasOutput = false;
-      clearStreamingMessages();
-      toolCards.clear();
-      thinkingCards.clear();
-      renderedSteerIds.clear();
-      renderedCompactionKeys.clear();
-      resetHistoryWindow();
-      updateToolCount(0);
-      setStatus("idle");
-      setRunning(false);
-      if (Array.isArray(payload.models)) {
-        applyModelState(payload);
+    })();
+    sessionNewLocks.set(lockKey, run);
+    return run.finally(() => {
+      if (sessionNewLocks.get(lockKey) === run) sessionNewLocks.delete(lockKey);
+      if (sessionNewLocks.size === 0) {
+        newTaskBtn.classList.remove("is-loading");
+        newTaskBtn.removeAttribute("aria-busy");
       }
-      applyPermissionState(payload);
-      startedAt = null;
-      finishedAt = null;
-      stopTimer(null);
-      elapsedEl.textContent = "0s";
-      setCrumb("新任务", false);
-      closeSlashMenu();
-      messagesEl.innerHTML = "";
-      autoFollowBottom = true;
-      lastKnownScrollTop = 0;
-      closeSubagentModal();
-      if (Array.isArray(payload.running_sessions)) {
-        renderRunningSessions(payload.running_sessions);
-      }
-      syncRunningSessionsPolling();
-      renderSubagents(Array.isArray(payload.subagents) ? payload.subagents : []);
-      setActiveView("chat");
-      showIntro();
-      restoreSessionDraft(null);
-      syncScrollBottomBtn();
-      if (payload.context_usage) {
-        applyContextUsage(payload.context_usage);
-      } else {
-        applyContextUsage(null);
-      }
-      if (Array.isArray(payload.workspace_groups)) {
-        renderSessionGroups(payload.workspace_groups);
-      } else {
-        renderSessionGroups();
-      }
-      inputEl.focus();
-    } catch (err) {
-      addNotice("failed", `新建会话失败：${err.message}`);
-    }
+    });
   }
 
   function autoSize() {
@@ -6385,7 +6606,7 @@
   function bindEvents() {
     sendBtn.addEventListener("click", submitTask);
     stopBtn.addEventListener("click", stopTask);
-    newTaskBtn.addEventListener("click", newSession);
+    newTaskBtn.addEventListener("click", () => newSession());
     if (editCrumbTitleBtn) {
       editCrumbTitleBtn.addEventListener("click", editCurrentSessionTitle);
     }
@@ -6518,7 +6739,7 @@
           if (workspaceInput) workspaceInput.focus();
           return;
         }
-        applyWorkspaceValue(value, { announce: true, closePopover: true });
+        addProjectFromPath(value, { announce: true, closePopover: true });
       });
     }
     if (workspaceInput) {
@@ -6533,7 +6754,7 @@
         if (event.key === "Enter") {
           event.preventDefault();
           const value = workspaceInput.value.trim();
-          if (value) applyWorkspaceValue(value, { announce: true, closePopover: true });
+          if (value) addProjectFromPath(value, { announce: true, closePopover: true });
         }
       });
     }

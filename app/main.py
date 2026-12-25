@@ -56,6 +56,11 @@ from app.context_usage import (
 )
 from app.mcp import McpManager
 from app.model import ModelClient, ModelError
+from app.projects import (
+    ProjectNotFoundError,
+    ProjectStore,
+    validate_project_workspace,
+)
 from app.model_manager import ModelManager, ModelSelection
 from app.schemas import (
     PERMISSION_MODE_BYPASS,
@@ -73,7 +78,7 @@ from app.schemas import (
     TaskCreateRequest,
     TaskSteerRequest,
 )
-from app.sessions import SessionStore
+from app.sessions import SessionStore, normalize_workspace_key
 from app.skills import SkillManager
 from app.subagents import SubAgentManager, SubAgentModelFactory
 from app.tasks import (
@@ -155,14 +160,27 @@ def create_app(
     mcp_config_file: str | Path | None = None,
     mcp_manager: McpManager | None = None,
     desktop_bridge: Any = None,
+    projects_file: str | Path | None = None,
 ) -> FastAPI:
     resolved_settings = settings or load_settings()
     tool_registry = registry or build_default_registry()
     resolved_config_file = (
         Path(config_file).resolve() if config_file is not None else user_config_file()
     )
+    if projects_file is not None:
+        resolved_projects_file = Path(projects_file).resolve()
+    elif sessions_dir is not None:
+        resolved_projects_file = (
+            Path(sessions_dir).resolve().parent / "projects.json"
+        )
+    else:
+        resolved_projects_file = user_home_dir() / "projects.json"
+    project_store = ProjectStore(resolved_projects_file)
     if manager is not None:
         task_manager = manager
+        task_manager.project_store = project_store
+        if not hasattr(task_manager, "active_project_key"):
+            task_manager.active_project_key = None
     else:
         store_dir = (
             Path(sessions_dir).resolve()
@@ -174,6 +192,7 @@ def create_app(
             default_permission_provider=lambda: load_default_permission_mode(
                 config_file=resolved_config_file
             ),
+            project_store=project_store,
         )
     workspace_default = (
         Path(default_workspace).resolve() if default_workspace else PROJECT_ROOT
@@ -870,6 +889,74 @@ def create_app(
     @app.get("/api/sessions")
     async def list_sessions() -> dict[str, Any]:
         return task_manager.list_sessions_payload()
+
+    @app.get("/api/projects")
+    async def list_projects() -> dict[str, Any]:
+        return task_manager.list_projects_payload()
+
+    @app.post("/api/projects")
+    async def add_project(payload: dict[str, Any] | None = Body(default=None)) -> Any:
+        if payload is None or not isinstance(payload, dict):
+            return JSONResponse(
+                status_code=400,
+                content=_error_detail("请求体必须是包含工作目录的 JSON 对象。"),
+            )
+        try:
+            workspace = validate_project_workspace(payload.get("workspace"))
+            project = project_store.add(workspace)
+        except ValueError as exc:
+            return JSONResponse(status_code=400, content=_error_detail(str(exc)))
+        projects_payload = task_manager.list_projects_payload()
+        merged_project = next(
+            (
+                item
+                for item in projects_payload["projects"]
+                if item["workspace_key"] == project["workspace_key"]
+            ),
+            {**project, "sessions": []},
+        )
+        return {
+            "ok": True,
+            "project": merged_project,
+            **projects_payload,
+        }
+
+    @app.post("/api/projects/select")
+    async def select_project(payload: dict[str, Any] | None = Body(default=None)) -> Any:
+        if payload is None or not isinstance(payload, dict):
+            return JSONResponse(
+                status_code=400,
+                content=_error_detail("请求体必须是包含项目目录或键的 JSON 对象。"),
+            )
+        raw_key = payload.get("workspace_key")
+        raw_workspace = payload.get("workspace")
+        if raw_key is not None and not isinstance(raw_key, str):
+            return JSONResponse(
+                status_code=400, content=_error_detail("项目键 workspace_key 必须是字符串。")
+            )
+        if raw_workspace is not None and not isinstance(raw_workspace, str):
+            return JSONResponse(
+                status_code=400, content=_error_detail("项目工作目录 workspace 必须是字符串。")
+            )
+        workspace_key = normalize_workspace_key(raw_key or "")
+        workspace = (raw_workspace or "").strip()
+        if not workspace_key and not workspace:
+            return JSONResponse(
+                status_code=400,
+                content=_error_detail("请选择要打开的项目工作目录。"),
+            )
+        try:
+            task_manager.select_project(
+                workspace_key=workspace_key or None,
+                workspace=workspace or None,
+            )
+        except ValueError as exc:
+            return JSONResponse(status_code=400, content=_error_detail(str(exc)))
+        except ProjectNotFoundError as exc:
+            return JSONResponse(status_code=404, content=_error_detail(str(exc)))
+        except TaskConflictError as exc:
+            return JSONResponse(status_code=409, content=_error_detail(str(exc)))
+        return {"ok": True, **_build_state_payload()}
 
     @app.post("/api/sessions/{session_id}/select")
     async def select_session(session_id: str) -> Any:
