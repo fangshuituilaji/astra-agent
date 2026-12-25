@@ -252,6 +252,79 @@ class UpdateUiStateMachineTests(unittest.TestCase):
             desktop_update_state={**AVAILABLE_UPDATE, "reminder_visible": False},
         )
 
+    def test_busy_update_states_hide_reminder_dialog_even_when_reminder_visible_true(self):
+        expected_messages = {
+            "checking": "检查",
+            "downloading": "下载",
+            "installing": "安装",
+        }
+        for status, message_keyword in expected_messages.items():
+            with self.subTest(status=status):
+                state = {
+                    **AVAILABLE_UPDATE,
+                    "status": status,
+                    "available": True,
+                    "reminder_visible": True,
+                }
+                run_app_js_scenario(
+                    f"""
+                    const dialog = h.doc.getElementById("updateNotifyDialog");
+                    h.assert.strictEqual(dialog.hidden, true, "{status} 状态不得显示更新提醒弹窗");
+                    h.assert.ok(h.doc.getElementById("updateStatusText").textContent.includes("{message_keyword}"));
+                    h.assert.strictEqual(h.doc.getElementById("updateBadge").hidden, false);
+                    """,
+                    initial_state={"version": "0.11.0", "update_capable": True},
+                    desktop_notifications=True,
+                    desktop_update_state=state,
+                    desktop_check_result=state,
+                )
+
+    def test_polling_stale_reminder_visible_during_install_never_reopens_reminder_dialog(self):
+        run_app_js_scenario(
+            """
+            const dialog = h.doc.getElementById("updateNotifyDialog");
+            h.assert.strictEqual(dialog.hidden, false, "首次启动应弹出更新提醒");
+            h.clickElement(h.doc.getElementById("updateNotifyLaterBtn"));
+            h.assert.strictEqual(dialog.hidden, true, "点击稍后应关闭提醒");
+
+            const api = h.sandbox.pywebview.api;
+            const staleState = api.get_update_state();
+            let phase = "downloading";
+            let pollCount = 0;
+            api.install_update = () => new Promise(() => {});
+            api.get_update_state = () => {
+              pollCount += 1;
+              return { ...staleState, status: phase, available: true, reminder_visible: true };
+            };
+            async function waitForPoll(target) {
+              const deadline = Date.now() + 3000;
+              while (pollCount < target && Date.now() < deadline) {
+                await new Promise((resolve) => setTimeout(resolve, 50));
+              }
+              h.assert.ok(pollCount >= target, `等待更新轮询超时（目标 ${target}）`);
+              await h.flushMicrotasks();
+            }
+
+            h.clickElement(h.doc.getElementById("openToolsBtn"));
+            h.clickElement(h.doc.getElementById("toolsTabBtnAbout"));
+            h.clickElement(h.doc.getElementById("updateInstallBtn"));
+            h.assert.strictEqual(dialog.hidden, true, "开始下载后提醒应立即隐藏");
+
+            await waitForPoll(1);
+            h.assert.strictEqual(dialog.hidden, true, "下载中轮询返回 reminder_visible=true 不得重新弹出提醒");
+            h.assert.ok(h.doc.getElementById("updateStatusText").textContent.includes("下载"));
+
+            phase = "installing";
+            await waitForPoll(2);
+            h.assert.strictEqual(dialog.hidden, true, "安装中轮询返回 reminder_visible=true 不得重新弹出提醒");
+            h.assert.ok(h.doc.getElementById("updateStatusText").textContent.includes("安装"));
+            """,
+            initial_state={"version": "0.11.0", "update_capable": True},
+            desktop_notifications=True,
+            desktop_update_state=AVAILABLE_UPDATE,
+            desktop_check_result=AVAILABLE_UPDATE,
+        )
+
     def test_click_update_invokes_desktop_installer_and_shows_progress_state(self):
         run_app_js_scenario(
             """
