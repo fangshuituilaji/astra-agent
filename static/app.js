@@ -1497,7 +1497,7 @@
   }
 
   function groupsFromPayload(payload, fallback = null) {
-    if (payload && typeof payload.active_project_key === "string" && payload.active_project_key) {
+    if (payload && typeof payload.active_project_key === "string") {
       activeProjectKey = payload.active_project_key;
     }
     if (payload && Array.isArray(payload.projects)) {
@@ -5125,7 +5125,7 @@
   }
 
   function applyWorkspace(state) {
-    if (state && typeof state.active_project_key === "string" && state.active_project_key) {
+    if (state && typeof state.active_project_key === "string") {
       activeProjectKey = state.active_project_key;
     }
     if (state && Array.isArray(state.projects)) {
