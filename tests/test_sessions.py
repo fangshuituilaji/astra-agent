@@ -22,6 +22,7 @@ from app.model import DeepSeekClient, ModelError, ModelReply, clean_session_titl
 from app.sessions import (
     SessionStore,
     group_sessions_by_workspace,
+    merge_projects_with_groups,
     normalize_workspace_key,
     workspace_display_name,
 )
@@ -310,6 +311,46 @@ class SessionStoreUnitTests(unittest.TestCase):
         self.assertEqual(workspace_display_name("/tmp/Project/app/"), "app")
         labels = {group["label"] for group in posix_groups}
         self.assertEqual(labels, {"Project/app", "project/app"})
+
+    def test_merge_projects_with_groups_preserves_stable_group_and_session_sorting(self):
+        summaries = [
+            {
+                "id": "sess_a1",
+                "workspace": "C:/Work/alpha",
+                "created_at": "2026-01-01T00:00:00+00:00",
+                "updated_at": "2026-03-01T00:00:00+00:00",
+            },
+            {
+                "id": "sess_b1",
+                "workspace": "C:/Work/beta",
+                "created_at": "2026-02-01T00:00:00+00:00",
+                "updated_at": "2026-02-05T00:00:00+00:00",
+            },
+        ]
+        persisted = [
+            {
+                "workspace_key": normalize_workspace_key("C:/Work/alpha"),
+                "workspace": "C:/Work/alpha",
+                "created_at": "2026-04-01T00:00:00+00:00",
+            }
+        ]
+        merged = merge_projects_with_groups(persisted, summaries)
+        self.assertEqual(
+            [g["workspace_key"] for g in merged],
+            [
+                normalize_workspace_key("C:/Work/alpha"),
+                normalize_workspace_key("C:/Work/beta"),
+            ],
+        )
+        legacy = group_sessions_by_workspace(summaries)
+        self.assertEqual(
+            [g["workspace_key"] for g in legacy],
+            [
+                normalize_workspace_key("C:/Work/beta"),
+                normalize_workspace_key("C:/Work/alpha"),
+            ],
+            "纯历史分组排序不被持久化项目创建时间改写",
+        )
 
     def test_clean_session_title_strips_quotes_prefixes_and_truncates(self):
         self.assertEqual(clean_session_title("标题：《检查目录与锁文件》。"), "检查目录与锁文件")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from pathlib import Path
 import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -11,10 +12,13 @@ from uuid import uuid4
 
 from app.events import Event, utc_now_iso
 from app.schemas import PERMISSION_MODE_AUTO, PERMISSION_MODES, TaskState
+from app.projects import ProjectNotFoundError, ProjectStore
 from app.sessions import (
     SessionStore,
     fallback_session_title,
     group_sessions_by_workspace,
+    merge_projects_with_groups,
+    normalize_workspace_key,
     repair_unclosed_tool_calls,
     sanitize_loaded_messages,
     sanitize_loaded_transcript,
@@ -643,8 +647,15 @@ class TaskManager:
         store: SessionStore | None = None,
         *,
         default_permission_provider: Callable[[], str] | None = None,
+        project_store: ProjectStore | None = None,
     ) -> None:
         self.store = store
+        if project_store is None and store is not None:
+            sessions_dir = getattr(store, "sessions_dir", None)
+            if sessions_dir is not None:
+                project_store = ProjectStore(Path(sessions_dir).parent / "projects.json")
+        self.project_store = project_store
+        self.active_project_key: str | None = None
         self._default_permission_provider = default_permission_provider
         self._memory_records: dict[str, dict[str, Any]] = {}
         self._summaries: dict[str, dict[str, Any]] = {}
@@ -1006,6 +1017,7 @@ class TaskManager:
         self._session_tasks[target.id] = task
         if target is self.session:
             self.workspace = workspace
+            self.active_project_key = normalize_workspace_key(workspace)
         if not internal:
             target.record_user(task.id, prompt, attachments=att_list or None)
         return task
@@ -1090,7 +1102,30 @@ class TaskManager:
             if self.is_session_running(self.session.id):
                 self._live_sessions[self.session.id] = self.session
         self.session = self._new_draft_session(workspace=workspace)
+        if self.session.workspace:
+            self.workspace = self.session.workspace
+            self.active_project_key = normalize_workspace_key(self.session.workspace)
         self._prune_inactive_cache()
+
+    def select_project(
+        self,
+        *,
+        workspace_key: str | None = None,
+        workspace: str | None = None,
+    ) -> dict[str, Any]:
+        """选择已有项目（持久化 ∪ 历史推导）并创建绑定该目录的空草稿。"""
+        key = normalize_workspace_key(workspace_key or "") or normalize_workspace_key(
+            workspace or ""
+        )
+        if not key:
+            raise ValueError("项目工作目录不能为空。")
+        for project in self.list_projects_payload()["projects"]:
+            if project["workspace_key"] == key:
+                self.active_project_key = key
+                self.reset_session(workspace=project["workspace"])
+                self.active_project_key = key
+                return project
+        raise ProjectNotFoundError(f"项目不存在：{workspace_key or workspace}")
 
     def select_session(self, session_id: str) -> Session:
         """切换到指定历史或运行中会话，不影响其他并发运行会话。"""
@@ -1118,6 +1153,7 @@ class TaskManager:
             self._live_sessions[loaded.id] = loaded
         if loaded.workspace:
             self.workspace = loaded.workspace
+            self.active_project_key = normalize_workspace_key(loaded.workspace)
         self._summaries[loaded.id] = loaded.summary()
         self._prune_inactive_cache()
         return loaded
@@ -1226,12 +1262,26 @@ class TaskManager:
             reverse=True,
         )
         running_sessions = self.running_sessions_payload()
+        persisted = (
+            self.project_store.list_projects()
+            if self.project_store is not None
+            else []
+        )
         return {
             "active_session_id": self.session.id if self.session.has_content else None,
             "sessions": summaries,
             "workspace_groups": group_sessions_by_workspace(summaries),
+            "projects": merge_projects_with_groups(persisted, summaries),
+            "active_project_key": self.active_project_key,
             "running_sessions": running_sessions,
             "running_count": len(running_sessions),
+        }
+
+    def list_projects_payload(self) -> dict[str, Any]:
+        listing = self.list_sessions_payload()
+        return {
+            "projects": listing["projects"],
+            "active_project_key": listing["active_project_key"],
         }
 
     def state_payload(self, session_id: str | None = None) -> dict[str, Any]:
@@ -1262,6 +1312,8 @@ class TaskManager:
             "default_permission_mode": self._resolve_default_permission_mode(),
             "sessions": listing["sessions"],
             "workspace_groups": listing["workspace_groups"],
+            "projects": listing["projects"],
+            "active_project_key": listing["active_project_key"],
             "running_sessions": listing["running_sessions"],
             "running_count": listing["running_count"],
             "any_running": listing["running_count"] > 0,

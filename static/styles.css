@@ -3888,19 +3888,64 @@ kbd {
 .session-groups { padding: 0 0 10px; }
 .ws-group { margin-bottom: 6px; }
 .ws-group-head {
+  position: relative;
+  display: flex;
+  align-items: center;
   background: transparent;
+  border: 0;
   border-radius: 9px;
   height: 32px;
-  padding: 0 10px;
-  gap: 0;
+  padding: 0 10px 0 6px;
+  gap: 4px;
   font-size: 13px;
   line-height: 1;
   color: #263954;
   font-weight: 560;
+  cursor: default;
 }
 .ws-group-head:hover { background: rgba(255, 255, 255, 0.5); }
-.ws-group-head.current { background: transparent; box-shadow: none; color: #263954; }
-.ws-group-caret { display: none; }
+.ws-group-head.current {
+  background: rgba(255, 255, 255, 0.74);
+  box-shadow: 0 0 0 1px rgba(198, 213, 235, 0.72);
+  color: #1d355e;
+}
+.ws-group-caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #7c8ea6;
+  cursor: pointer;
+  flex: none;
+  transform: none;
+}
+.ws-group-caret:hover, .ws-group-head:hover .ws-group-caret:hover { background: rgba(255, 255, 255, 0.78); color: #3b72e0; }
+.ws-group-caret:focus-visible { outline: 2px solid rgba(59, 114, 224, 0.32); outline-offset: 0; }
+.ws-group-caret svg { width: 13px; height: 13px; transition: transform .18s ease; }
+.ws-group.collapsed .ws-group-caret { transform: none; }
+.ws-group.collapsed .ws-group-caret svg { transform: rotate(-90deg); }
+.ws-group-open {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.ws-group-open:focus-visible { outline: 2px solid rgba(59, 114, 224, 0.28); outline-offset: -2px; }
+.ws-group-open:disabled { cursor: progress; opacity: .65; }
 .ws-group-icon {
   width: 16px;
   height: 16px;
@@ -3908,11 +3953,22 @@ kbd {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex: none;
 }
 .ws-group-icon svg { width: 15px; height: 15px; }
 .ws-group-head.current .ws-group-icon { color: #3b72e0; }
-.ws-group-name { margin-left: 7px; line-height: 1; font-weight: 560; }
+.ws-group-name {
+  margin-left: 7px;
+  line-height: 1;
+  font-weight: 560;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .ws-group-count {
+  margin-left: 0;
   font-size: 11px;
   line-height: 1;
   color: #8899b1;
@@ -3920,10 +3976,48 @@ kbd {
   background: transparent;
   padding: 0;
   font-variant-numeric: tabular-nums;
+  flex: none;
 }
+.ws-group-head:hover .ws-group-count,
+.ws-group-head:focus-within .ws-group-count { opacity: 0; }
+.ws-group-new {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 7px;
+  background: #f4f7fc;
+  color: #3565b8;
+  box-shadow: 0 1px 3px rgba(30, 60, 120, 0.09);
+  opacity: 0;
+  pointer-events: none;
+  cursor: pointer;
+  transition: background .14s ease, color .14s ease;
+  white-space: nowrap;
+}
+.ws-group-new svg { width: 12px; height: 12px; }
+.ws-group-new-text { font-size: 11px; line-height: 1; font-weight: 540; }
+.ws-group-head:hover .ws-group-open,
+.ws-group-head:focus-within .ws-group-open { padding-right: 76px; }
+.ws-group-head:hover .ws-group-new,
+.ws-group-head:focus-within .ws-group-new { opacity: 1; pointer-events: auto; }
+.ws-group-new:hover, .ws-group-new:focus-visible { background: #e5eefc; color: #245ec9; outline: none; }
+.ws-group.is-loading .ws-group-open { opacity: .65; }
 .ws-group-running-dot { display: none; }
-.ws-group-count { margin-left: auto; }
 .ws-group-list { padding: 2px 0 0 0; }
+.ws-group-empty {
+  padding: 4px 10px 5px 34px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: #8a9ab0;
+}
 
 .session-item {
   padding: 0 10px 0 33px;

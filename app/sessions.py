@@ -450,17 +450,7 @@ def group_sessions_by_workspace(
             group["created_at"] = item_created
 
     groups = list(groups_map.values())
-    # 当不同路径拥有相同的末级目录名时，附带父目录名便于区分。
-    label_counts: dict[str, int] = {}
-    for group in groups:
-        label = group["label"]
-        label_counts[label] = label_counts.get(label, 0) + 1
-    for group in groups:
-        if label_counts.get(group["label"], 0) > 1 and group["workspace"]:
-            parent_name = _workspace_path_parts(group["workspace"])[1]
-            if parent_name:
-                group["label"] = f"{parent_name}/{group['label']}"
-
+    _apply_workspace_labels(groups)
     for group in groups:
         group["sessions"].sort(
             key=lambda item: (
@@ -471,3 +461,66 @@ def group_sessions_by_workspace(
         )
     groups.sort(key=lambda item: (item["created_at"], item["workspace_key"]), reverse=True)
     return groups
+
+
+def _apply_workspace_labels(groups: list[dict[str, Any]]) -> None:
+    """当不同路径拥有相同的末级目录名时，附带父目录名便于区分。"""
+    label_counts: dict[str, int] = {}
+    for group in groups:
+        label = group["label"]
+        label_counts[label] = label_counts.get(label, 0) + 1
+    for group in groups:
+        if label_counts.get(group["label"], 0) > 1 and group["workspace"]:
+            parent_name = _workspace_path_parts(group["workspace"])[1]
+            if parent_name:
+                group["label"] = f"{parent_name}/{group['label']}"
+
+
+def merge_projects_with_groups(
+    persisted_projects: list[dict[str, Any]],
+    summaries: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """合并持久化项目与历史会话分组：持久化项目可 0 会话，组间按项目建立时间倒序。"""
+    merged_by_key: dict[str, dict[str, Any]] = {}
+    for group in group_sessions_by_workspace(summaries):
+        entry = dict(group)
+        entry["sessions"] = list(group["sessions"])
+        entry["persisted"] = False
+        merged_by_key[entry["workspace_key"]] = entry
+
+    persisted_seen: set[str] = set()
+    for raw in persisted_projects:
+        workspace = str(raw.get("workspace") or "").strip()
+        key = normalize_workspace_key(workspace or str(raw.get("workspace_key") or ""))
+        if not key or key in persisted_seen:
+            continue
+        persisted_seen.add(key)
+        created_at = str(raw.get("created_at") or "")
+        existing = merged_by_key.get(key)
+        if existing is not None:
+            if workspace:
+                existing["workspace"] = workspace
+            if created_at:
+                existing["created_at"] = created_at
+            existing["persisted"] = True
+        else:
+            merged_by_key[key] = {
+                "workspace_key": key,
+                "workspace": workspace,
+                "label": workspace_display_name(workspace),
+                "created_at": created_at,
+                "updated_at": created_at,
+                "sessions": [],
+                "persisted": True,
+            }
+
+    merged = list(merged_by_key.values())
+    for item in merged:
+        if item["workspace"]:
+            item["label"] = workspace_display_name(item["workspace"])
+    _apply_workspace_labels(merged)
+    merged.sort(
+        key=lambda item: (str(item.get("created_at") or ""), item["workspace_key"]),
+        reverse=True,
+    )
+    return merged

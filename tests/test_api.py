@@ -402,6 +402,32 @@ class ApiTestCase(unittest.TestCase):
             self.assertEqual(compat.status_code, 200)
             self.assertEqual(compat.json()["session"]["workspace"], "")
 
+    def test_projects_api_and_state_contract(self):
+        with self.make_client(ScriptedModel()) as client:
+            state = client.get("/api/state").json()
+            self.assertIsInstance(state.get("projects"), list)
+            self.assertIn("active_project_key", state)
+
+            added = client.post("/api/projects", json={"workspace": self.workspace})
+            self.assertEqual(added.status_code, 200)
+            project = added.json()["project"]
+            self.assertEqual(project["sessions"], [])
+
+            selected = client.post(
+                "/api/projects/select",
+                json={"workspace_key": project["workspace_key"]},
+            )
+            self.assertEqual(selected.status_code, 200)
+            payload = selected.json()
+            self.assertEqual(
+                payload["active_project_key"], project["workspace_key"]
+            )
+            self.assertEqual(payload["session"]["workspace"], os.path.realpath(self.workspace))
+            self.assertFalse(payload["session"]["has_content"])
+            self.assertFalse(
+                (Path(self._tmp.name) / "sessions" / f"{payload['session']['id']}.json").exists()
+            )
+
     def test_invalid_workspace_is_rejected(self):
         with self.make_client(ScriptedModel()) as client:
             relative = client.post(
