@@ -1488,7 +1488,7 @@ class UpdateService:
                 raise UpdateError("该版本缺少本平台安装包", code="asset_missing")
             _validate_official_asset_url(asset, self._release.tag_name, asset.name)
             asset.release_tag = self._release.tag_name
-            self._set_status(status="downloading", error="", error_code="", progress=0)
+            self._set_status(status="downloading", error="", error_code="", progress=0, reminder_visible=False)
             manifest = self._manifest_checksums(self._release)
             checksum = manifest.get(asset.name)
             if not checksum:
@@ -1516,6 +1516,7 @@ class UpdateService:
                 sha256=target_sha256,
                 pending_commit=target_commit,
                 pending_asset_sha256=target_sha256,
+                reminder_visible=False,
             )
             if self.frozen:
                 self._save_state()
@@ -1530,6 +1531,7 @@ class UpdateService:
                 "restart_required": True,
                 "error": "",
                 "error_code": "",
+                "reminder_visible": False,
             }
             if not self.frozen:
                 status_patch.update({
@@ -1551,12 +1553,12 @@ class UpdateService:
                 self.restarter()
             return self.get_status()
         except UpdateError as exc:
-            self._set_status(status="error", error=str(exc), error_code=exc.code, available=True, restart_required=False)
+            self._set_status(status="error", error=str(exc), error_code=exc.code, available=True, restart_required=False, reminder_visible=False)
             if "destination" in locals() and destination.exists():
                 destination.unlink(missing_ok=True)
             raise
         except Exception as exc:
-            self._set_status(status="error", error=f"更新失败：{exc}", error_code="install_failed", available=True, restart_required=False)
+            self._set_status(status="error", error=f"更新失败：{exc}", error_code="install_failed", available=True, restart_required=False, reminder_visible=False)
             if "destination" in locals() and destination.exists():
                 destination.unlink(missing_ok=True)
             raise UpdateError(str(exc), code="install_failed") from exc

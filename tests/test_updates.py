@@ -532,6 +532,76 @@ class UpdateServiceTests(unittest.TestCase):
         self.assertEqual(self.install_calls, ["Astra-macOS-arm64.dmg"])
         self.assertEqual(self.restart_calls, ["restart"])
 
+    def test_install_update_clears_reminder_visible_in_downloading_installing_and_restart_required(self):
+        started = threading.Event()
+        release_download = threading.Event()
+        observed: dict[str, object] = {}
+        errors: list[Exception] = []
+
+        def transport(url, timeout=30.0):
+            if url.endswith("Astra-update.json"):
+                return json.dumps(manifest_payload(self.payload)).encode("utf-8")
+            started.set()
+            self.assertTrue(release_download.wait(2))
+            return self.payload
+
+        def installer(_asset, _destination):
+            installing = self.status_dict(service.get_status())
+            observed["installing_status"] = installing["status"]
+            observed["installing_reminder_visible"] = installing["reminder_visible"]
+
+        service = self.make_service(transport=transport, installer=installer)
+        self.assertTrue(service.check_for_updates(startup=True)["reminder_visible"])
+
+        def run_install():
+            try:
+                service.install_update()
+            except Exception as exc:  # noqa: BLE001 - test captures install failure
+                errors.append(exc)
+
+        thread = threading.Thread(target=run_install)
+        thread.start()
+        try:
+            self.assertTrue(started.wait(2))
+            downloading = self.status_dict(service.get_status())
+            self.assertEqual(downloading["status"], "downloading")
+            observed["downloading_reminder_visible"] = downloading["reminder_visible"]
+        finally:
+            release_download.set()
+        thread.join(timeout=3)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        final = self.status_dict(service.get_status())
+        self.assertEqual(final["status"], "restart_required")
+        self.assertFalse(observed["downloading_reminder_visible"], "进入 downloading 时必须清除 reminder_visible")
+        self.assertEqual(observed["installing_status"], "installing")
+        self.assertFalse(observed["installing_reminder_visible"], "进入 installing 时必须清除 reminder_visible")
+        self.assertFalse(final["reminder_visible"], "进入 restart_required 时必须清除 reminder_visible")
+
+    def test_install_failure_clears_reminder_visible_and_keeps_retry_available(self):
+        for failure in ("download_checksum", "installer"):
+            with self.subTest(failure=failure):
+                state_file = self.root / f"failure-{failure}.json"
+                if failure == "download_checksum":
+                    def transport(url, timeout=30.0):
+                        if url.endswith("Astra-update.json"):
+                            return json.dumps(manifest_payload(self.payload)).encode("utf-8")
+                        return b"bad"
+
+                    service = self.make_service(state_file=state_file, transport=transport)
+                else:
+                    def installer(_asset, _destination):
+                        raise OSError("installer failed")
+
+                    service = self.make_service(state_file=state_file, installer=installer)
+                self.assertTrue(service.check_for_updates(startup=True)["reminder_visible"])
+                with self.assertRaises(updates.UpdateError):
+                    service.install_update()
+                status = self.status_dict(service.get_status())
+                self.assertEqual(status["status"], "error")
+                self.assertTrue(status["available"], "失败后应保留可重试状态")
+                self.assertFalse(status["reminder_visible"], "更新失败后必须清除 reminder_visible")
+
     def test_frozen_install_stages_independent_worker_only_after_verified_download(self):
         staged: list[dict[str, object]] = []
 

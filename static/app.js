@@ -5093,7 +5093,7 @@
     updateStatusText.textContent = message;
     updateStatusText.classList.toggle("error", Boolean(state.error) && status !== "restart_required");
     if (updateNotifyDialog) {
-      updateNotifyDialog.hidden = !(capable && state.reminder_visible && state.available);
+      updateNotifyDialog.hidden = !(capable && state.reminder_visible && state.available && !busy);
       if (updateNotifyText) {
         const assetInfo = state.asset_name ? ` · ${formatUpdateBytes(state.asset_size)}` : "";
         if (reason === "build_mismatch" || reason === "unverified_local_build") {
