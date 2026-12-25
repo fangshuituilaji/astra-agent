@@ -23,6 +23,54 @@ STYLES = STYLES_CSS.read_text(encoding="utf-8")
 
 
 class UiPolishStaticTests(unittest.TestCase):
+    def test_permission_trigger_chip_text_has_descender_space_and_no_clipping(self):
+        rules = css_rules()
+
+        def merged_rule(*selectors):
+            merged = {}
+            for target in selectors:
+                for selector, declarations in rules.items():
+                    if any(part.strip() == target for part in selector.split(",")):
+                        merged.update(declarations)
+            return merged
+
+        trigger_rule = merged_rule(".composer-chip", ".permission-picker-trigger")
+        label_rule = merged_rule(".chip-text", ".permission-picker-trigger .chip-text")
+        raw_line_height = label_rule.get("line-height") or trigger_rule.get("line-height")
+        self.assertIsNotNone(raw_line_height, "权限触发器或其文字必须声明行高")
+        line_height = float(raw_line_height)
+        self.assertGreaterEqual(line_height, 1.2, "权限文字行高至少 1.2，给 y 下伸笔画留出空间")
+        self.assertEqual(label_rule.get("overflow"), "visible", "权限标签不得再用 overflow:hidden 裁切下伸笔画")
+        self.assertEqual(label_rule.get("white-space"), "nowrap")
+
+    def test_permission_trigger_labels_colors_icons_and_spacing_preserved(self):
+        rules = css_rules()
+        tree = _parse_html_tree(INDEX_HTML.read_text(encoding="utf-8"))
+        trigger = _find_by_id(tree, "permissionPickerTrigger")
+        self.assertIsNotNone(trigger)
+        label = _find_by_id(trigger, "permissionModeLabel")
+        self.assertEqual(label["children"], [{"text": "Auto"}])
+        self.assertIn("chip-text", _node_classes(label))
+        self.assertEqual(svg_use_hrefs(trigger), ["#shieldCheck", "#chevronDown"])
+
+        trigger_rule = rules[".permission-picker-trigger"]
+        self.assertEqual(trigger_rule["gap"], "5px")
+        self.assertEqual(trigger_rule["color"].lower(), "#3c5a87")
+        self.assertEqual(trigger_rule["font-size"], "12.8px")
+        icon_rule = rules[".permission-picker-trigger .chip-icon"]
+        self.assertEqual((icon_rule["width"], icon_rule["height"]), ("15px", "15px"))
+        self.assertEqual(icon_rule["color"].lower(), "#4a78d4")
+        caret_rule = rules[".permission-picker-trigger .chip-caret"]
+        self.assertEqual((caret_rule["width"], caret_rule["height"]), ("11px", "11px"))
+        self.assertEqual(caret_rule["color"].lower(), "#92a5c2")
+        self.assertEqual(caret_rule["margin-left"], "1px")
+
+        bypass_selector = ".permission-picker.is-bypass .permission-picker-trigger,\n.permission-picker-trigger.is-bypass"
+        bypass_rule = rules.get(" ".join(bypass_selector.split()), {})
+        self.assertEqual(bypass_rule.get("color", "").lower(), "#a95745")
+        bypass_icon = rules.get(".permission-picker.is-bypass .permission-picker-trigger .chip-icon, .permission-picker-trigger.is-bypass .chip-icon", {})
+        self.assertEqual(bypass_icon.get("color", "").lower(), "#a95745")
+
     def test_workspace_header_drops_legacy_blue_pill_surface(self):
         rules = css_rules()
         for sel in (".ws-group-head", ".ws-group-head:hover", ".ws-group-head.current"):

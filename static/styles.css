@@ -4075,7 +4075,8 @@ kbd {
 .composer-icon-btn#attachImageBtn svg { width: 18px; height: 18px; color: #384d6e; }
 
 .permission-picker { flex: none; display: inline-flex; align-items: center; }
-.permission-picker-trigger { max-width: none; white-space: nowrap; gap: 5px; padding: 0 7px 0 6px; color: #3c5a87; font-weight: 520; font-size: 12.8px; }
+.permission-picker-trigger { max-width: none; white-space: nowrap; gap: 5px; padding: 0 7px 0 6px; color: #3c5a87; font-weight: 520; font-size: 12.8px; line-height: 1.25; }
+.permission-picker-trigger .chip-text { overflow: visible; }
 .permission-picker-trigger .chip-icon { width: 15px; height: 15px; color: #4a78d4; }
 .permission-picker-trigger .chip-caret { width: 11px; height: 11px; color: #92a5c2; opacity: 1; margin-left: 1px; }
 .permission-picker.is-bypass .permission-picker-trigger,
