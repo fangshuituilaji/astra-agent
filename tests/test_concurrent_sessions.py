@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import tempfile
 import threading
 import time
@@ -176,6 +177,64 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
                 return state
             time.sleep(0.02)
         self.fail(f"会话 {session_id} 未在预期时间内结束")
+
+    def test_new_draft_workspace_binding_is_isolated_from_running_session(self):
+        model = _BlockingPerPromptModel()
+        app = create_app(
+            settings=self.settings,
+            model=model,
+            sessions_dir=self.sessions_dir,
+            config_file=self.config_file,
+        )
+        expected_a = os.path.realpath(str(self.ws_a))
+        expected_b = os.path.realpath(str(self.ws_b))
+        with TestClient(app) as client:
+            resp_a = client.post(
+                "/api/tasks",
+                json={"prompt": "任务A等待新建草稿", "workspace": str(self.ws_a)},
+            )
+            self.assertEqual(resp_a.status_code, 202)
+            task_a = resp_a.json()["task_id"]
+            sess_a = resp_a.json()["session"]["id"]
+            self.assertTrue(model.started("A").wait(timeout=3))
+            files_before = (
+                set(self.sessions_dir.glob("*.json"))
+                if self.sessions_dir.exists()
+                else set()
+            )
+
+            new_resp = client.post(
+                "/api/session/new",
+                json={"workspace": str(self.ws_b)},
+            )
+            self.assertEqual(new_resp.status_code, 200)
+            payload = new_resp.json()
+            self.assertIsNone(payload["task"])
+            self.assertEqual(payload["running_count"], 1)
+            self.assertEqual(payload["session"]["workspace"], expected_b)
+            self.assertEqual(payload["workspace"], expected_b)
+            self.assertFalse(payload["session"]["has_content"])
+            files_after = (
+                set(self.sessions_dir.glob("*.json"))
+                if self.sessions_dir.exists()
+                else set()
+            )
+            self.assertEqual(files_after, files_before, "绑定 workspace 的空草稿不得落盘")
+
+            state_a = client.get(f"/api/state?session_id={sess_a}").json()
+            self.assertEqual(state_a["session"]["workspace"], expected_a)
+            self.assertEqual(state_a["workspace"], expected_a)
+
+            select_a = client.post(f"/api/sessions/{sess_a}/select")
+            self.assertEqual(select_a.status_code, 200)
+            self.assertEqual(select_a.json()["session"]["id"], sess_a)
+            self.assertEqual(select_a.json()["session"]["workspace"], expected_a)
+            self.assertEqual(select_a.json()["workspace"], expected_a)
+
+            model.release("A").set()
+            final_a = self.wait_session_idle(client, sess_a)
+            self.assertEqual(final_a["task"]["task_id"], task_a)
+            self.assertEqual(final_a["task"]["status"], "completed")
 
     def test_two_sessions_run_truly_in_parallel_and_support_free_switching(self):
         model = _BarrierConcurrentModel(expected=2)

@@ -1464,9 +1464,27 @@ def create_app(
         }
 
     @app.post("/api/session/new")
-    async def new_session() -> Any:
+    async def new_session(payload: dict[str, Any] | None = Body(default=None)) -> Any:
+        workspace: str | None = None
+        if isinstance(payload, dict):
+            raw_workspace = payload.get("workspace")
+            if raw_workspace is not None:
+                if not isinstance(raw_workspace, str):
+                    return JSONResponse(
+                        status_code=400,
+                        content=_error_detail("工作目录必须是字符串。"),
+                    )
+                cleaned = raw_workspace.strip()
+                if cleaned:
+                    try:
+                        workspace = resolve_workspace(cleaned)
+                    except ToolError as exc:
+                        return JSONResponse(
+                            status_code=400,
+                            content=_error_detail(exc.message),
+                        )
         try:
-            task_manager.reset_session()
+            task_manager.reset_session(workspace=workspace)
         except TaskConflictError as exc:
             return JSONResponse(status_code=409, content=_error_detail(str(exc)))
         return {"ok": True, **_build_state_payload()}

@@ -651,6 +651,97 @@ class FrontendResponsivenessTests(unittest.TestCase):
             initial_state=initial,
         )
 
+    def test_new_session_sends_current_workspace_and_history_switch_keeps_session_workspace(self) -> None:
+        groups = [
+            {
+                "workspace_key": "c:\\projecta\\app",
+                "workspace": "C:/ProjectA/app",
+                "label": "app",
+                "sessions": [
+                    {"id": "sess_hist_a", "title": "A 会话", "workspace": "C:/ProjectA/app"}
+                ],
+            }
+        ]
+        initial = {
+            "session": {
+                "id": "sess_hist_a",
+                "title": "A 会话",
+                "has_content": True,
+                "workspace": "C:/ProjectA/app",
+                "transcript": [
+                    {"kind": "user", "content": "A 历史", "timestamp": "2026-01-01T00:00:00Z"}
+                ],
+            },
+            "sessions": groups[0]["sessions"],
+            "workspace_groups": groups,
+            "running_sessions": [],
+            "default_workspace": "C:/ProjectA/app",
+            "workspace": "C:/ProjectA/app",
+            "task": None,
+        }
+        run_app_js_scenario(
+            r"""
+            const workspaceInput = h.doc.getElementById("workspace");
+            workspaceInput.value = " C:/ProjectB/app ";
+            workspaceInput.dispatchEvent(new h.DomEvent("input", { bubbles: true }));
+            let newSessionBody = null;
+            h.setRoute("POST /api/session/new", (url, options) => {
+              newSessionBody = JSON.parse(String((options && options.body) || "{}"));
+              return {
+                ok: true,
+                ...h.makeBaseState({
+                  workspace: "C:/ProjectB/app",
+                  workspace_groups: [{
+                    workspace_key: "c:\\projecta\\app",
+                    workspace: "C:/ProjectA/app",
+                    label: "app",
+                    sessions: [
+                      { id: "sess_hist_a", title: "A 会话", workspace: "C:/ProjectA/app" },
+                    ],
+                  }],
+                  session: {
+                    id: "sess_new_draft_b",
+                    title: "新任务",
+                    has_content: false,
+                    workspace: "C:/ProjectB/app",
+                    transcript: [],
+                  },
+                }),
+              };
+            });
+            h.clickElement(h.doc.getElementById("newTask"));
+            await h.flushMicrotasks();
+            h.assert.ok(newSessionBody, "新建会话必须发出 POST /api/session/new 请求");
+            h.assert.strictEqual(newSessionBody.workspace, "C:/ProjectB/app", "请求体必须携带当前 workspaceInput 值");
+            h.assert.strictEqual(workspaceInput.value.trim(), "C:/ProjectB/app", "新建草稿后当前项目仍为 B");
+
+            h.setRoute("POST /api/sessions/sess_hist_a/select", () => h.makeBaseState({
+              workspace: "C:/ProjectA/app",
+              workspace_groups: [{
+                workspace_key: "c:\\projecta\\app",
+                workspace: "C:/ProjectA/app",
+                label: "app",
+                sessions: [
+                  { id: "sess_hist_a", title: "A 会话", workspace: "C:/ProjectA/app" },
+                ],
+              }],
+              session: {
+                id: "sess_hist_a",
+                title: "A 会话",
+                has_content: true,
+                workspace: "C:/ProjectA/app",
+                transcript: [
+                  { kind: "user", content: "A 历史", timestamp: "2026-01-01T00:00:00Z" },
+                ],
+              },
+            }));
+            h.clickElement(h.doc.querySelector('.session-item[data-session-id="sess_hist_a"]'));
+            await h.flushMicrotasks();
+            h.assert.strictEqual(workspaceInput.value, "C:/ProjectA/app", "历史会话切换必须使用会话自身 workspace");
+            """,
+            initial_state=initial,
+        )
+
     def test_failed_stop_does_not_suppress_later_completion_notice(self) -> None:
         running_state = {
             "task": {

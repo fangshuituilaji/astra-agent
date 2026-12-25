@@ -6301,7 +6301,12 @@
     const seq = ++viewSwitchSeq;
     saveCurrentSessionDraft();
     try {
-      const response = await fetch("/api/session/new", { method: "POST" });
+      const workspace = workspaceInput ? workspaceInput.value.trim() : "";
+      const response = await fetch("/api/session/new", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workspace }),
+      });
       const payload = await readJson(response);
       if (seq !== viewSwitchSeq) return;
       if (!response.ok) {

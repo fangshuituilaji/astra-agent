@@ -668,8 +668,11 @@ class TaskManager:
                 return raw
         return PERMISSION_MODE_AUTO
 
-    def _new_draft_session(self) -> Session:
-        session = Session(permission_mode=self._resolve_default_permission_mode())
+    def _new_draft_session(self, workspace: str | None = None) -> Session:
+        session = Session(
+            workspace=(workspace or "").strip(),
+            permission_mode=self._resolve_default_permission_mode(),
+        )
         session._on_change = self.persist_session
         return session
 
@@ -1080,13 +1083,13 @@ class TaskManager:
         if task.current_process is process:
             task.current_process = None
 
-    def reset_session(self) -> None:
+    def reset_session(self, workspace: str | None = None) -> None:
         """开启新的空白草稿会话；已有运行中会话继续在后台执行。"""
         if self.session.has_content:
             self.persist_session(self.session)
             if self.is_session_running(self.session.id):
                 self._live_sessions[self.session.id] = self.session
-        self.session = self._new_draft_session()
+        self.session = self._new_draft_session(workspace=workspace)
         self._prune_inactive_cache()
 
     def select_session(self, session_id: str) -> Session:
