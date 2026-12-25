@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import os
 import re
 import tempfile
 import threading
@@ -365,6 +366,41 @@ class ApiTestCase(unittest.TestCase):
             state = client.get("/api/state").json()
             self.assertIsNone(state["task"])
             self.assertEqual(state["session"]["transcript"], [])
+
+    def test_new_session_workspace_validation_and_compat(self):
+        with self.make_client(ScriptedModel()) as client:
+            expected = os.path.realpath(self.workspace)
+            ok = client.post(
+                "/api/session/new",
+                json={"workspace": self.workspace},
+            )
+            self.assertEqual(ok.status_code, 200)
+            payload = ok.json()
+            self.assertEqual(payload["session"]["workspace"], expected)
+            self.assertEqual(payload["workspace"], expected)
+            draft_id = payload["session"]["id"]
+
+            relative = client.post(
+                "/api/session/new",
+                json={"workspace": "relative/dir"},
+            )
+            self.assertEqual(relative.status_code, 400)
+            self.assertIn("工作目录", relative.json()["detail"])
+
+            missing = client.post(
+                "/api/session/new",
+                json={"workspace": str(Path(self._tmp.name) / "missing")},
+            )
+            self.assertEqual(missing.status_code, 400)
+            self.assertIn("工作目录", missing.json()["detail"])
+
+            state = client.get("/api/state").json()
+            self.assertEqual(state["session"]["id"], draft_id)
+            self.assertEqual(state["session"]["workspace"], expected)
+
+            compat = client.post("/api/session/new")
+            self.assertEqual(compat.status_code, 200)
+            self.assertEqual(compat.json()["session"]["workspace"], "")
 
     def test_invalid_workspace_is_rejected(self):
         with self.make_client(ScriptedModel()) as client:

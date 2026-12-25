@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import os
 import tempfile
 import time
 import unittest
@@ -439,6 +440,155 @@ class SessionPersistenceApiTests(unittest.TestCase):
                 return state
             time.sleep(0.02)
         self.fail("任务超时未结束")
+
+    def test_new_session_binds_workspace_without_persisting_draft(self):
+        app = create_app(
+            settings=self.settings,
+            model=TitleScriptedModel(),
+            sessions_dir=self.sessions_dir,
+        )
+        expected = os.path.realpath(str(self.ws_a))
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/session/new",
+                json={"workspace": str(self.ws_a)},
+            )
+            self.assertEqual(response.status_code, 200)
+            payload = response.json()
+            self.assertEqual(payload["session"]["workspace"], expected)
+            self.assertEqual(payload["workspace"], expected)
+            self.assertFalse(payload["session"]["has_content"])
+            self.assertEqual(payload["sessions"], [])
+            session_files = (
+                list(self.sessions_dir.glob("*.json"))
+                if self.sessions_dir.exists()
+                else []
+            )
+            self.assertEqual(session_files, [], "新建空草稿不得写入 sessions/*.json")
+
+            # 草稿仍在内存中保持项目 A 绑定，再次读取状态不被其他目录污染
+            state = client.get("/api/state").json()
+            self.assertEqual(state["session"]["workspace"], expected)
+            self.assertEqual(state["workspace"], expected)
+
+    def test_new_session_without_workspace_keeps_existing_default_behavior(self):
+        model = TitleScriptedModel(
+            replies=[ModelReply(content="兼容回复。")],
+            title_result="兼容会话",
+        )
+        app = create_app(
+            settings=self.settings,
+            model=model,
+            sessions_dir=self.sessions_dir,
+        )
+        expected_a = os.path.realpath(str(self.ws_a))
+        with TestClient(app) as client:
+            fresh = client.post("/api/session/new")
+            self.assertEqual(fresh.status_code, 200)
+            fresh_payload = fresh.json()
+            self.assertEqual(fresh_payload["session"]["workspace"], "")
+            self.assertIsNone(fresh_payload["workspace"])
+
+            created = client.post(
+                "/api/tasks",
+                json={"prompt": "兼容性任务", "workspace": str(self.ws_a)},
+            )
+            self.assertEqual(created.status_code, 202)
+            self.wait_terminal(client, created.json()["task_id"])
+
+            reset = client.post("/api/session/new")
+            self.assertEqual(reset.status_code, 200)
+            payload = reset.json()
+            self.assertEqual(payload["session"]["workspace"], "")
+            self.assertEqual(payload["workspace"], expected_a)
+
+            blank = client.post("/api/session/new", json={"workspace": "   "})
+            self.assertEqual(blank.status_code, 200)
+            self.assertEqual(blank.json()["session"]["workspace"], "")
+
+    def test_bound_draft_persists_on_first_message_and_restores_after_restart(self):
+        expected_a = os.path.realpath(str(self.ws_a))
+        model_1 = TitleScriptedModel(
+            replies=[ModelReply(content="首条消息已收到。")],
+            title_result="首条消息会话",
+        )
+        app_1 = create_app(
+            settings=self.settings,
+            model=model_1,
+            sessions_dir=self.sessions_dir,
+        )
+        with TestClient(app_1) as client:
+            draft_payload = client.post(
+                "/api/session/new",
+                json={"workspace": str(self.ws_a)},
+            ).json()
+            draft_id = draft_payload["session"]["id"]
+            self.assertFalse((self.sessions_dir / f"{draft_id}.json").exists())
+
+            created = client.post(
+                "/api/tasks",
+                json={"prompt": "首条消息绑定项目", "workspace": str(self.ws_a)},
+            )
+            self.assertEqual(created.status_code, 202)
+            self.assertEqual(created.json()["session"]["id"], draft_id)
+            self.wait_terminal(client, created.json()["task_id"])
+            self.assertTrue((self.sessions_dir / f"{draft_id}.json").exists())
+            saved = json.loads(
+                (self.sessions_dir / f"{draft_id}.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(saved["workspace"], expected_a)
+
+        model_2 = TitleScriptedModel()
+        app_2 = create_app(
+            settings=self.settings,
+            model=model_2,
+            sessions_dir=self.sessions_dir,
+        )
+        with TestClient(app_2) as client:
+            state = client.get(f"/api/state?session_id={draft_id}").json()
+            self.assertEqual(state["session"]["id"], draft_id)
+            self.assertEqual(state["session"]["workspace"], expected_a)
+            self.assertEqual(state["workspace"], expected_a)
+            self.assertIn(
+                "首条消息已收到。",
+                json.dumps(state["session"]["transcript"], ensure_ascii=False),
+            )
+
+    def test_select_history_session_keeps_its_own_workspace_over_bound_draft(self):
+        expected_a = os.path.realpath(str(self.ws_a))
+        expected_b = os.path.realpath(str(self.ws_b))
+        model = TitleScriptedModel(
+            replies=[ModelReply(content="A 会话回复。")],
+            title_result="A 会话",
+        )
+        app = create_app(
+            settings=self.settings,
+            model=model,
+            sessions_dir=self.sessions_dir,
+        )
+        with TestClient(app) as client:
+            created = client.post(
+                "/api/tasks",
+                json={"prompt": "在项目 A 建历史会话", "workspace": str(self.ws_a)},
+            )
+            self.assertEqual(created.status_code, 202)
+            session_a_id = created.json()["session"]["id"]
+            self.wait_terminal(client, created.json()["task_id"])
+
+            draft = client.post(
+                "/api/session/new",
+                json={"workspace": str(self.ws_b)},
+            )
+            self.assertEqual(draft.status_code, 200)
+            self.assertEqual(draft.json()["session"]["workspace"], expected_b)
+            self.assertEqual(draft.json()["workspace"], expected_b)
+
+            selected = client.post(f"/api/sessions/{session_a_id}/select")
+            self.assertEqual(selected.status_code, 200)
+            payload = selected.json()
+            self.assertEqual(payload["session"]["id"], session_a_id)
+            self.assertEqual(payload["session"]["workspace"], expected_a)
+            self.assertEqual(payload["workspace"], expected_a)
 
     def test_multi_workspace_persistence_restart_recovery_and_rename(self):
         # 第一次服务生命周期：在两个不同工作目录各创建一个会话
