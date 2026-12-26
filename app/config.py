@@ -524,6 +524,14 @@ def normalize_deepseek_api_key(raw: Any) -> str:
     return cleaned
 
 
+def is_valid_deepseek_api_key(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    if not value or len(value) > _MAX_API_KEY_LENGTH:
+        return False
+    return all(0x21 <= ord(ch) <= 0x7E for ch in value)
+
+
 def get_deepseek_api_key(env_file: Path | None = None) -> str | None:
     file_value = read_user_env_value(DEEPSEEK_API_KEY_NAME, env_file)
     if file_value:
@@ -546,7 +554,7 @@ def clear_deepseek_api_key(env_file: Path | None = None) -> None:
 
 def web_tools_config_status(env_file: Path | None = None) -> dict[str, Any]:
     key = get_deepseek_api_key(env_file)
-    configured = bool(key)
+    configured = bool(key) and is_valid_deepseek_api_key(key)
     return {
         "configured": configured,
         "key_preview": mask_api_key(key) if configured else "",

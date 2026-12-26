@@ -405,6 +405,38 @@ class WebToolsConfigTests(WebToolsTestBase):
         self.assertIsNone(get_deepseek_api_key())
         self.assertFalse(web_tools_config_status()["configured"])
 
+    def test_non_ascii_placeholder_key_is_invalid_and_never_sent(self):
+        self.mock_upstream(lambda _n, _req: httpx.Response(200, json={}))
+        self.set_env_file_key("sk-请替换为你的API密钥")
+        self.assertEqual(
+            web_tools_config_status(),
+            {"configured": False, "key_preview": "", "effective": False},
+        )
+        with self.make_client() as client:
+            status = client.get("/api/web-tools/config")
+            self.assertEqual(status.status_code, 200)
+            self.assertEqual(
+                status.json(),
+                {"configured": False, "key_preview": "", "effective": False},
+            )
+        for name, args in (
+            ("web_search", {"query": "test"}),
+            ("fetch_url", {"url": "https://example.com/a"}),
+        ):
+            with self.subTest(tool=name):
+                result = self.execute(name, args)
+                self.assertFalse(result.ok)
+                self.assertEqual(result.error.code, "web_tools_invalid_api_key")
+                self.assertIn("设置 → 联网工具", result.error.message)
+        self.assertEqual(self.requests, [], "格式无效的 Key 不得发起上游请求")
+
+        (self.astra_home / ".env").unlink()
+        os.environ["DEEPSEEK_API_KEY"] = "sk-has space"
+        result = self.execute("web_search", {"query": "env invalid"})
+        self.assertFalse(result.ok)
+        self.assertEqual(result.error.code, "web_tools_invalid_api_key")
+        self.assertEqual(self.requests, [])
+
     def test_config_endpoints_lifecycle_validation_and_no_key_leak(self):
         secret_one = "sk-first-secret-1234abcd"
         secret_two = "sk-second-secret-wxyz9876"

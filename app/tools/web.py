@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import BaseModel, Field, field_validator
 
-from app.config import get_deepseek_api_key
+from app.config import get_deepseek_api_key, is_valid_deepseek_api_key
 from app.tools.base import ToolContext, ToolError
 from app.tools.registry import ToolSpec
 
@@ -464,6 +464,11 @@ async def _request_tool(
                 "web_tools_unavailable",
                 f"无法连接 DeepSeek 联网工具服务：{_sanitize_text(type(exc).__name__, api_key)}。",
             ) from exc
+        except UnicodeEncodeError as exc:
+            raise ToolError(
+                "web_tools_invalid_api_key",
+                "DeepSeek API Key 格式无效（不能包含非 ASCII 字符），请在 设置 → 联网工具 中重新填写。",
+            ) from exc
         status = response.status_code
         if status == 200:
             return _parse_success_body(response)
@@ -485,6 +490,11 @@ def _require_api_key() -> str:
         raise ToolError(
             "web_tools_not_configured",
             "尚未配置 DeepSeek API Key，请在 设置 → 联网工具 中填写 DeepSeek API Key。",
+        )
+    if not is_valid_deepseek_api_key(api_key):
+        raise ToolError(
+            "web_tools_invalid_api_key",
+            "DeepSeek API Key 格式无效（不能包含非 ASCII 字符、空白或控制字符），请在 设置 → 联网工具 中重新填写。",
         )
     return api_key
 

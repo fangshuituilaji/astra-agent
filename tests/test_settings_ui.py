@@ -449,7 +449,7 @@ class SettingsShellStaticTests(unittest.TestCase):
 
         nav = rules.get(".tools-modal-nav", {})
         self.assertEqual(nav.get("width"), "220px")
-        self.assertEqual(nav.get("background"), "#f7f6f3")
+        self.assertEqual(nav.get("background"), "var(--tonal)")
         self.assertEqual(nav.get("overflow-y"), "auto")
 
         tabs = rules.get(".tools-modal-tabs", {})
@@ -460,7 +460,7 @@ class SettingsShellStaticTests(unittest.TestCase):
         self.assertNotEqual(tab_btn.get("border-radius"), "999px")
         tab_active = rules.get(".tools-tab-btn.active", {})
         self.assertNotIn("var(--sky-active)", tab_active.get("background", ""))
-        self.assertEqual(tab_active.get("background"), "#e5e3de")
+        self.assertEqual(tab_active.get("background"), "var(--tonal-hover)")
 
         group_rule = _find_rule(rules, ".tools-nav-group + .tools-nav-group")
         self.assertIn("border-top", group_rule)
@@ -483,14 +483,14 @@ class SettingsShellStaticTests(unittest.TestCase):
         self.assertEqual(switch_rule.get("border-radius"), "999px")
         self.assertIn("width", switch_rule)
         switch_on = rules.get(".tools-modal .claude-switch:checked", {})
-        self.assertEqual(switch_on.get("background"), "#2563eb")
+        self.assertEqual(switch_on.get("background"), "var(--accent)")
         switch_knob = _find_rule(rules, ".tools-modal .claude-switch:checked::after")
         self.assertIn("translateX", switch_knob.get("transform", ""))
 
         action_btn = rules.get(".tools-modal .mcp-action-btn", {})
         self.assertEqual(action_btn.get("border-radius"), "9px")
         action_primary = rules.get(".tools-modal .mcp-action-btn.primary", {})
-        self.assertEqual(action_primary.get("background"), "#1f1e1d")
+        self.assertEqual(action_primary.get("background"), "var(--ink)")
 
         skill_card = rules.get(".skill-card", {})
         self.assertEqual(skill_card.get("border"), "0")
@@ -509,6 +509,16 @@ class SettingsShellStaticTests(unittest.TestCase):
         tiny = _media_block(STYLES, "@media (max-width: 520px)")
         self.assertTrue(tiny, "缺少超窄窗口堆叠回退规则")
         self.assertIn(".tools-modal-layout", tiny)
+
+    def test_settings_palette_stays_aligned_with_app_theme(self):
+        for warm in ("#f7f6f3", "#e5e3de", "#2563eb", "#1f1e1d", "#6b6a66", "#f2f1ee", "#3f3e3b", "#b42318"):
+            self.assertNotIn(warm, STYLES, f"设置页不得残留未对齐主题的硬编码色值 {warm}")
+        self.assertIn(".tools-modal-nav {", STYLES)
+        rules = _base_css_rules()
+        self.assertEqual(rules.get(".tools-modal-nav", {}).get("background"), "var(--tonal)")
+        self.assertEqual(rules.get(".tools-tab-btn.active", {}).get("background"), "var(--tonal-hover)")
+        self.assertEqual(rules.get(".tools-modal .claude-switch:checked", {}).get("background"), "var(--accent)")
+        self.assertEqual(rules.get(".tools-modal .mcp-action-btn.primary", {}).get("background"), "var(--ink)")
 
 
 class SettingsNavigationRuntimeTests(unittest.TestCase):
