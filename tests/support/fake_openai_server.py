@@ -403,8 +403,9 @@ class Handler(BaseHTTPRequestHandler):
         if "后台" in prompt:
             if tool_count == 0:
                 py = sys.executable
+                invoker = f'& "{py}"' if os.name == "nt" else f'"{py}"'
                 cmd = (
-                    f'"{py}" -u -c "import time; '
+                    f'{invoker} -u -c "import time; '
                     "[print(f'Epoch {i}/20 loss={1.0/(i+1):.4f}', flush=True) "
                     'or time.sleep(1.5) for i in range(1, 21)]"'
                 )

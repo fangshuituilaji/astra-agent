@@ -446,7 +446,7 @@ class ToolBoundaryAutoAndBypassTests(unittest.IsolatedAsyncioTestCase):
         ok_sub_cmd = await self.registry.execute(
             "run_command",
             {
-                "command": "cd" if os.name == "nt" else "pwd",
+                "command": "(Get-Location).Path" if os.name == "nt" else "pwd",
                 "cwd": "inner_sub",
             },
             ctx,
@@ -642,7 +642,7 @@ class ToolBoundaryAutoAndBypassTests(unittest.IsolatedAsyncioTestCase):
 
         default_fg = await self.registry.execute(
             "run_command",
-            {"command": "cd" if os.name == "nt" else "pwd"},
+            {"command": "(Get-Location).Path" if os.name == "nt" else "pwd"},
             ctx,
         )
         self.assertTrue(default_fg.ok, default_fg.error)
@@ -656,7 +656,9 @@ class ToolBoundaryAutoAndBypassTests(unittest.IsolatedAsyncioTestCase):
         )
 
         fg_probe_cmd = (
-            "cd && type secret.txt" if os.name == "nt" else "pwd && cat secret.txt"
+            "(Get-Location).Path; Get-Content secret.txt"
+            if os.name == "nt"
+            else "pwd && cat secret.txt"
         )
         for cwd_arg in (str(self.outside_dir), "../outside_dir"):
             fg_ext = await self.registry.execute(
@@ -700,8 +702,8 @@ class ToolBoundaryAutoAndBypassTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bg_bad.error.code, "not_a_directory")
 
         bg_cmd = (
-            f'"{sys.executable}" -u -c '
-            '"import os, time; print(\'BG_CWD=\' + os.getcwd(), flush=True); time.sleep(15)"'
+            (f'& "{sys.executable}"' if os.name == "nt" else f'"{sys.executable}"')
+            + ' -u -c "import os, time; print(\'BG_CWD=\' + os.getcwd(), flush=True); time.sleep(15)"'
         )
         bg_res = await self.registry.execute(
             "run_command",
@@ -1381,7 +1383,7 @@ class AgentPromptCacheAndSubagentInheritanceTests(unittest.IsolatedAsyncioTestCa
         manager.session.permission_mode = "bypass"
         sub_ext_written = self.outside_dir / "sub_written.txt"
         cmd_ext = (
-            "cd && type sub_probe.txt"
+            "(Get-Location).Path; Get-Content sub_probe.txt"
             if os.name == "nt"
             else "pwd && cat sub_probe.txt"
         )

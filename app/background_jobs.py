@@ -11,7 +11,12 @@ from typing import Any, Callable
 from uuid import uuid4
 
 from app.events import utc_now_iso
-from app.tools.commands import _decode_output, _windows_no_window_kwargs, terminate_process
+from app.tools.commands import (
+    _decode_output,
+    _windows_no_window_kwargs,
+    build_shell_program,
+    terminate_process,
+)
 
 
 logger = logging.getLogger("myagent.jobs")
@@ -94,18 +99,24 @@ class BackgroundJobManager:
         log_path = self.jobs_dir / f"{job_id}.log"
         log_path.write_bytes(b"")
 
-        process = await asyncio.create_subprocess_shell(
-            command,
-            cwd=workspace,
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-            **(
-                {"start_new_session": True}
-                if os.name != "nt"
-                else _windows_no_window_kwargs()
-            ),
-        )
+        if os.name == "nt":
+            process = await asyncio.create_subprocess_exec(
+                *build_shell_program(command),
+                cwd=workspace,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+                **_windows_no_window_kwargs(),
+            )
+        else:
+            process = await asyncio.create_subprocess_shell(
+                command,
+                cwd=workspace,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+                start_new_session=True,
+            )
         job = BackgroundJob(
             job_id=job_id,
             command=command,

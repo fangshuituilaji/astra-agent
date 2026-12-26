@@ -6,8 +6,10 @@ import contextlib
 import copy
 import json
 import os
+import shutil
 import signal
 import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -41,6 +43,64 @@ def make_test_png(width: int = 4, height: int = 3, rgb: tuple[int, int, int] = (
     raw = row * height
     idat = zlib.compress(raw)
     return sig + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
+
+
+def _windows_process_running(pid: int) -> bool:
+    import ctypes
+    import ctypes.wintypes
+
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.OpenProcess(0x1000, False, int(pid))
+    if not handle:
+        return False
+    try:
+        code = ctypes.wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return False
+        return code.value == 259
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _kill_windows_pid(pid: int | None) -> None:
+    if pid is None or os.name != "nt":
+        return
+    subprocess.run(
+        ["taskkill", "/F", "/T", "/PID", str(pid)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
+_WIN_TREE_SCRIPT = """import os, pathlib, subprocess, sys, time
+child_pid_file, grandchild_pid_file = sys.argv[1], sys.argv[2]
+pathlib.Path(child_pid_file).write_text(str(os.getpid()), encoding="utf-8")
+inner = (
+    "import os, pathlib, sys, time\\n"
+    "pathlib.Path(sys.argv[1]).write_text(str(os.getpid()), encoding='utf-8')\\n"
+    "print('GRANDCHILD_READY', flush=True)\\n"
+    "time.sleep(60)\\n"
+)
+subprocess.Popen([sys.executable, "-u", "-c", inner, grandchild_pid_file])
+print("CHILD_READY", flush=True)
+for tick in range(300):
+    print(f"BG_TICK={tick}", flush=True)
+    time.sleep(0.2)
+"""
+
+_POWERSHELL_UTF8_BOOTSTRAP = (
+    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+    "$OutputEncoding = [System.Text.Encoding]::UTF8;"
+)
+_POWERSHELL_FLAGS = [
+    "-NoLogo",
+    "-NoProfile",
+    "-NonInteractive",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-Command",
+]
 
 
 class RecordingMultimodalModel:
@@ -147,8 +207,9 @@ class BackgroundJobToolsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_background_command_lifecycle_start_status_and_stop(self):
         py = sys.executable
+        invoker = f'& "{py}"' if os.name == "nt" else f'"{py}"'
         cmd = (
-            f'"{py}" -u -c "import time; '
+            f'{invoker} -u -c "import time; '
             "print('TRAIN_START', flush=True); "
             "time.sleep(20); "
             "print('TRAIN_END', flush=True)\""
@@ -326,33 +387,27 @@ class PosixBackgroundJobProcessTreeTests(unittest.IsolatedAsyncioTestCase):
             self._assert_pid_gone(pid)
 
 
-@unittest.skipUnless(os.name == "nt", "仅在 Windows 验证后台命令保留无黑框与树终止")
+@unittest.skipUnless(os.name == "nt", "仅在 Windows 验证后台 PowerShell 无黑框与树终止")
 class WindowsBackgroundJobProcessTreeTests(unittest.IsolatedAsyncioTestCase):
     async def test_background_start_and_stop_preserve_windows_no_window_and_taskkill(self):
-        import subprocess
-
+        expected_shell = "pwsh" if shutil.which("pwsh") else "powershell.exe"
         with tempfile.TemporaryDirectory() as tmp:
             manager = BackgroundJobManager(Path(tmp) / "jobs")
-            shell_kwargs = []
-            exec_kwargs = []
-            real_shell = asyncio.create_subprocess_shell
+            exec_calls = []
             real_exec = asyncio.create_subprocess_exec
 
-            async def spy_shell(*args, **kwargs):
-                shell_kwargs.append(dict(kwargs))
-                return await real_shell(*args, **kwargs)
-
             async def spy_exec(*args, **kwargs):
-                exec_kwargs.append((args, dict(kwargs)))
+                exec_calls.append((args, dict(kwargs)))
                 return await real_exec(*args, **kwargs)
 
+            command = f'& "{sys.executable}" -c "import time; time.sleep(60)"'
             try:
-                with (
-                    mock.patch("app.background_jobs.asyncio.create_subprocess_shell", side_effect=spy_shell),
-                    mock.patch("app.tools.commands.asyncio.create_subprocess_exec", side_effect=spy_exec),
+                with mock.patch(
+                    "app.background_jobs.asyncio.create_subprocess_exec",
+                    side_effect=spy_exec,
                 ):
                     job = await manager.start(
-                        f'"{sys.executable}" -c "import time; time.sleep(60)"',
+                        command,
                         tmp,
                         initial_wait=0.1,
                     )
@@ -360,13 +415,251 @@ class WindowsBackgroundJobProcessTreeTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await manager.stop_all()
 
-            self.assertEqual(shell_kwargs[0].get("creationflags"), subprocess.CREATE_NO_WINDOW)
-            self.assertNotIn("start_new_session", shell_kwargs[0])
-            taskkill_calls = [item for item in exec_kwargs if item[0][0] == "taskkill"]
+            start_calls = [item for item in exec_calls if item[0][0] != "taskkill"]
+            self.assertEqual(len(start_calls), 1)
+            start_args, start_kwargs = start_calls[0]
+            self.assertEqual(start_args[0], expected_shell)
+            self.assertEqual(list(start_args[1:7]), _POWERSHELL_FLAGS)
+            self.assertEqual(len(start_args), 8)
+            self.assertIn(_POWERSHELL_UTF8_BOOTSTRAP, start_args[7])
+            self.assertIn(command, start_args[7])
+            self.assertEqual(
+                start_kwargs.get("creationflags"), subprocess.CREATE_NO_WINDOW
+            )
+            self.assertNotIn("start_new_session", start_kwargs)
+
+            taskkill_calls = [item for item in exec_calls if item[0][0] == "taskkill"]
             self.assertEqual(len(taskkill_calls), 1)
             self.assertIn("/F", taskkill_calls[0][0])
             self.assertIn("/T", taskkill_calls[0][0])
-            self.assertEqual(taskkill_calls[0][1].get("creationflags"), subprocess.CREATE_NO_WINDOW)
+            self.assertEqual(
+                taskkill_calls[0][1].get("creationflags"),
+                subprocess.CREATE_NO_WINDOW,
+            )
+
+
+@unittest.skipUnless(os.name == "nt", "仅在 Windows 验证后台 PowerShell 执行")
+class WindowsBackgroundPowerShellTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.workspace = self.root / "ws"
+        self.workspace.mkdir()
+        self.job_manager = BackgroundJobManager(self.root / "jobs")
+        self.registry = build_default_registry()
+        self.ctx = ToolContext(
+            workspace=str(self.workspace), job_manager=self.job_manager
+        )
+        self._tree_pids: set[int] = set()
+
+    async def asyncTearDown(self):
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(self.job_manager.stop_all(), timeout=12)
+        for pid in self._tree_pids:
+            _kill_windows_pid(pid)
+        self._tmp.cleanup()
+
+    def _assert_gone(self, pids, timeout: float = 6.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if not any(_windows_process_running(pid) for pid in pids):
+                return
+            time.sleep(0.05)
+        self.fail(f"进程树成员仍存活：{pids}")
+
+    async def _start_tree(self, name: str):
+        script = self.root / f"{name}-tree.py"
+        script.write_text(_WIN_TREE_SCRIPT, encoding="utf-8")
+        parent_file = self.root / f"{name}-parent.pid"
+        child_file = self.root / f"{name}-child.pid"
+        command = (
+            f'& "{sys.executable}" -u "{script}" '
+            f'"{parent_file}" "{child_file}"'
+        )
+        started = await self.registry.execute(
+            "run_command",
+            {"command": command, "background": True, "initial_wait_seconds": 0.2},
+            self.ctx,
+        )
+        self.assertTrue(started.ok, started.error)
+        job = self.job_manager.get(started.data["job_id"])
+        self.assertIsNotNone(job)
+        assert job is not None
+        self._tree_pids.add(job.pid)
+        deadline = time.monotonic() + 10
+        pids: list[int] = []
+        while time.monotonic() < deadline:
+            if parent_file.exists() and child_file.exists():
+                try:
+                    pids = [
+                        int(parent_file.read_text(encoding="utf-8").strip()),
+                        int(child_file.read_text(encoding="utf-8").strip()),
+                    ]
+                    if len(set(pids)) == 2:
+                        break
+                except ValueError:
+                    pass
+            await asyncio.sleep(0.05)
+        self.assertEqual(len(set(pids)), 2, "子进程与孙进程未按时启动")
+        self._tree_pids.update(pids)
+        log = ""
+        log_deadline = time.monotonic() + 6
+        while time.monotonic() < log_deadline:
+            log = self.job_manager.read_log(job.job_id)["output"]
+            if (
+                "CHILD_READY" in log
+                and "GRANDCHILD_READY" in log
+                and "BG_TICK=1" in log
+            ):
+                break
+            await asyncio.sleep(0.05)
+        self.assertIn("CHILD_READY", log)
+        self.assertIn("GRANDCHILD_READY", log)
+        self.assertIn("BG_TICK=1", log)
+        return job, pids
+
+    async def test_background_powershell_loop_streams_log_and_status(self):
+        command = (
+            '1..25 | ForEach-Object { Write-Output "BG_PS_TICK=$_"; '
+            "Start-Sleep -Milliseconds 200 }"
+        )
+        started = await self.registry.execute(
+            "run_command",
+            {"command": command, "background": True, "initial_wait_seconds": 0.5},
+            self.ctx,
+        )
+        self.assertTrue(started.ok, started.error)
+        self.assertTrue(started.data["background"])
+        job_id = started.data["job_id"]
+        output = started.data.get("output", "")
+        deadline = time.monotonic() + 8
+        while "BG_PS_TICK=1" not in output and time.monotonic() < deadline:
+            await asyncio.sleep(0.1)
+            status = await self.registry.execute(
+                "command_status", {"job_id": job_id}, self.ctx
+            )
+            self.assertTrue(status.ok)
+            output = status.data["output"]
+        self.assertIn("BG_PS_TICK=1", output)
+
+        job = self.job_manager.get(job_id)
+        assert job is not None
+        first_size = job.log_bytes
+        await asyncio.sleep(0.6)
+        incremental = await self.registry.execute(
+            "command_status", {"job_id": job_id, "offset": first_size}, self.ctx
+        )
+        self.assertTrue(incremental.ok)
+        self.assertEqual(incremental.data["status"], "running")
+        self.assertGreater(incremental.data["log_bytes"], first_size)
+        self.assertTrue(incremental.data["output"].strip())
+
+        stopped = await self.registry.execute(
+            "stop_command", {"job_id": job_id}, self.ctx
+        )
+        self.assertTrue(stopped.ok, stopped.error)
+        self.assertEqual(stopped.data["status"], "stopped")
+        self.assertTrue(job._monitor_task.done())
+        self.assertTrue(job._done_event.is_set())
+        self._assert_gone([job.pid])
+
+    async def test_background_powershell_stop_command_terminates_process_tree(self):
+        job, pids = await self._start_tree("stop")
+        stopped = await self.registry.execute(
+            "stop_command", {"job_id": job.job_id}, self.ctx
+        )
+        self.assertTrue(stopped.ok, stopped.error)
+        self.assertEqual(stopped.data["status"], "stopped")
+        self.assertIsNotNone(job.finished_at)
+        self.assertTrue(job._monitor_task.done())
+        self.assertTrue(job._done_event.is_set())
+        full_log = self.job_manager.read_log(job.job_id, tail_lines=1000)["output"]
+        self.assertIn("GRANDCHILD_READY", full_log)
+        self._assert_gone([job.pid, *pids])
+
+    async def test_stop_all_terminates_windows_background_job_tree(self):
+        first_job, first_pids = await self._start_tree("stop-all-first")
+        second_job, second_pids = await self._start_tree("stop-all-second")
+        self.assertNotEqual(first_job.pid, second_job.pid)
+        await asyncio.wait_for(self.job_manager.stop_all(), timeout=15)
+        for job in (first_job, second_job):
+            self.assertEqual(job.status, "stopped")
+            self.assertTrue(job._monitor_task.done())
+            self.assertTrue(job._done_event.is_set())
+        self._assert_gone(
+            [first_job.pid, second_job.pid, *first_pids, *second_pids]
+        )
+
+    async def test_background_powershell_nonzero_exit_marks_failed(self):
+        started = await self.registry.execute(
+            "run_command",
+            {
+                "command": (
+                    "Write-Output 'BG_FAIL_OUT'; "
+                    "[Console]::Error.WriteLine('BG_FAIL_ERR'); exit 4"
+                ),
+                "background": True,
+                "initial_wait_seconds": 3.0,
+            },
+            self.ctx,
+        )
+        self.assertTrue(started.ok, started.error)
+        job_id = started.data["job_id"]
+        job = self.job_manager.get(job_id)
+        assert job is not None
+        deadline = time.monotonic() + 8
+        while job.status == "running" and time.monotonic() < deadline:
+            await asyncio.sleep(0.1)
+        self.assertEqual(job.status, "failed")
+        self.assertEqual(job.exit_code, 4)
+        full_log = self.job_manager.read_log(job_id, tail_lines=1000)["output"]
+        self.assertIn("BG_FAIL_OUT", full_log)
+        self.assertIn("BG_FAIL_ERR", full_log)
+
+
+class PosixBackgroundShellSelectionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_posix_background_keeps_create_subprocess_shell_and_process_group(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = BackgroundJobManager(Path(tmp) / "jobs")
+            captured: dict[str, Any] = {}
+
+            class FakeProcess:
+                pid = 43210
+                returncode = None
+
+                def __init__(self):
+                    self.stdout = asyncio.StreamReader()
+                    self.stdout.feed_eof()
+
+                async def wait(self):
+                    self.returncode = 0
+                    return 0
+
+            async def fake_shell(command, **kwargs):
+                captured["command"] = command
+                captured["kwargs"] = dict(kwargs)
+                return FakeProcess()
+
+            with (
+                mock.patch("app.background_jobs.os.name", "posix"),
+                mock.patch(
+                    "app.background_jobs.asyncio.create_subprocess_shell",
+                    side_effect=fake_shell,
+                ),
+                mock.patch(
+                    "app.background_jobs.asyncio.create_subprocess_exec",
+                    side_effect=AssertionError("POSIX 后台任务不得改用 create_subprocess_exec"),
+                ),
+            ):
+                job = await manager.start("echo posix-bg", tmp, initial_wait=1.0)
+                if job._monitor_task is not None:
+                    await asyncio.wait_for(job._monitor_task, timeout=5.0)
+            self.assertEqual(captured.get("command"), "echo posix-bg")
+            self.assertTrue(captured["kwargs"].get("start_new_session"))
+            self.assertNotIn("creationflags", captured["kwargs"])
+            self.assertEqual(job.pid, 43210)
+            self.assertEqual(job.status, "completed")
+            self.assertEqual(job.exit_code, 0)
 
 
 class MultimodalAndJobsApiTests(unittest.TestCase):
@@ -486,7 +779,8 @@ class MultimodalAndJobsApiTests(unittest.TestCase):
 
     def test_background_jobs_http_endpoints(self):
         py = sys.executable
-        cmd = f'"{py}" -u -c "import time; print(\'BG_HTTP_OK\', flush=True); time.sleep(20)"'
+        invoker = f'& "{py}"' if os.name == "nt" else f'"{py}"'
+        cmd = f'{invoker} -u -c "import time; print(\'BG_HTTP_OK\', flush=True); time.sleep(20)"'
         model = RecordingMultimodalModel(
             [
                 ModelReply(

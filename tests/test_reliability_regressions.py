@@ -64,6 +64,44 @@ class BackgroundJobFailureCleanupTests(unittest.IsolatedAsyncioTestCase):
                     with contextlib.suppress(Exception):
                         await process.wait()
 
+    @unittest.skipUnless(os.name == "nt", "仅在 Windows 验证后台监控异常清理 PowerShell")
+    async def test_monitor_log_error_terminates_windows_powershell(self) -> None:
+        from app.tools.commands import build_shell_program
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log_path = root / "log-is-a-directory"
+            log_path.mkdir()
+            command = "Start-Sleep -Seconds 30"
+            process = await asyncio.create_subprocess_exec(
+                *build_shell_program(command),
+                cwd=str(root),
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+                **_windows_no_window_kwargs(),
+            )
+            job = BackgroundJob(
+                job_id="job_monitor_error_ps",
+                command=command,
+                workspace=str(root),
+                pid=process.pid,
+                log_path=log_path,
+                _process=process,
+            )
+            manager = BackgroundJobManager(root / "jobs")
+            try:
+                await asyncio.wait_for(manager._monitor_job(job), timeout=10.0)
+                self.assertEqual(job.status, "failed")
+                self.assertIsNotNone(process.returncode, "监控异常后必须终止 PowerShell 进程")
+                self.assertTrue(job._done_event.is_set())
+            finally:
+                if process.returncode is None:
+                    with contextlib.suppress(Exception):
+                        process.kill()
+                    with contextlib.suppress(Exception):
+                        await process.wait()
+
 
 class McpReliabilityTests(unittest.IsolatedAsyncioTestCase):
     async def test_request_timeout_covers_stdin_backpressure_write(self) -> None:

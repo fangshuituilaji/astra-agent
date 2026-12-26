@@ -441,7 +441,11 @@ class SubAgentStopAndCompletionTests(unittest.IsolatedAsyncioTestCase):
         )
         registry = build_default_registry()
 
-        sub_cmd = f'"{sys.executable}" -c "import time; time.sleep(20)"'
+        sub_cmd = (
+            f'& "{sys.executable}" -c "import time; time.sleep(20)"'
+            if os.name == "nt"
+            else f'"{sys.executable}" -c "import time; time.sleep(20)"'
+        )
         sub_model = _ScriptedModel(
             "kimi/k3.1-pro",
             [

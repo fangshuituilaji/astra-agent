@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import os
+import shutil
 import signal
 import subprocess
 from typing import Any
@@ -17,6 +19,13 @@ from app.tools.registry import ToolSpec
 MAX_COMMAND_OUTPUT_BYTES = 64 * 1024
 DEFAULT_TIMEOUT_SECONDS = 60.0
 MAX_TIMEOUT_SECONDS = 600.0
+POWERSHELL_UTF8_BOOTSTRAP = (
+    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+    "$OutputEncoding = [System.Text.Encoding]::UTF8;"
+)
+_POWERSHELL_EXIT_GUARD = (
+    "if (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 } }"
+)
 
 
 def _windows_no_window_kwargs() -> dict[str, Any]:
@@ -27,11 +36,40 @@ def _windows_no_window_kwargs() -> dict[str, Any]:
     return {}
 
 
+@functools.lru_cache(maxsize=1)
+def _windows_powershell() -> str:
+    if shutil.which("pwsh"):
+        return "pwsh"
+    return "powershell.exe"
+
+
+def build_shell_program(command: str) -> list[str]:
+    if os.name == "nt":
+        script = (
+            f"{POWERSHELL_UTF8_BOOTSTRAP}; {command}\n"
+            f"{_POWERSHELL_EXIT_GUARD}"
+        )
+        return [
+            _windows_powershell(),
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ]
+    return ["/bin/sh", "-c", command]
+
+
 class RunCommandArgs(BaseModel):
     command: str = Field(
         min_length=1,
         max_length=10_000,
-        description="要执行的非交互式 Shell 命令字符串。",
+        description=(
+            "要执行的非交互式命令字符串；Windows 在 PowerShell 中执行（多步命令使用 ; 或换行，"
+            "不要使用 && 或 ||），其他平台在 /bin/sh 中执行。"
+        ),
     )
     timeout_seconds: float = Field(
         default=DEFAULT_TIMEOUT_SECONDS,
@@ -125,31 +163,109 @@ def _decode_output(data: bytes) -> tuple[str, str]:
     return data.decode("utf-8", errors="replace"), "utf-8 (replaced)"
 
 
+async def _taskkill_tree(pid: int) -> None:
+    try:
+        killer = await asyncio.create_subprocess_exec(
+            "taskkill",
+            "/F",
+            "/T",
+            "/PID",
+            str(pid),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+            **_windows_no_window_kwargs(),
+        )
+    except OSError:
+        return
+    try:
+        await asyncio.wait_for(killer.wait(), timeout=5)
+    except asyncio.TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            killer.kill()
+        with contextlib.suppress(Exception):
+            await killer.wait()
+
+
+def _windows_descendant_pids(root_pid: int) -> list[int]:
+    import ctypes
+
+    if not hasattr(ctypes, "windll"):
+        return []
+    import ctypes.wintypes
+
+    class ProcessEntry32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", ctypes.wintypes.DWORD),
+            ("cntUsage", ctypes.wintypes.DWORD),
+            ("th32ProcessID", ctypes.wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", ctypes.wintypes.DWORD),
+            ("cntThreads", ctypes.wintypes.DWORD),
+            ("th32ParentProcessID", ctypes.wintypes.DWORD),
+            ("pcPriClassBase", ctypes.c_long),
+            ("dwFlags", ctypes.wintypes.DWORD),
+            ("szExeFile", ctypes.wintypes.WCHAR * 260),
+        ]
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateToolhelp32Snapshot.argtypes = [
+        ctypes.wintypes.DWORD,
+        ctypes.wintypes.DWORD,
+    ]
+    kernel32.CreateToolhelp32Snapshot.restype = ctypes.wintypes.HANDLE
+    kernel32.Process32FirstW.argtypes = [
+        ctypes.wintypes.HANDLE,
+        ctypes.c_void_p,
+    ]
+    kernel32.Process32FirstW.restype = ctypes.wintypes.BOOL
+    kernel32.Process32NextW.argtypes = [
+        ctypes.wintypes.HANDLE,
+        ctypes.c_void_p,
+    ]
+    kernel32.Process32NextW.restype = ctypes.wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [ctypes.wintypes.HANDLE]
+    kernel32.CloseHandle.restype = ctypes.wintypes.BOOL
+    snapshot = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)
+    if not snapshot or snapshot == ctypes.c_void_p(-1).value:
+        return []
+    children: dict[int, list[int]] = {}
+    try:
+        entry = ProcessEntry32W()
+        entry.dwSize = ctypes.sizeof(ProcessEntry32W)
+        if kernel32.Process32FirstW(snapshot, ctypes.byref(entry)):
+            while True:
+                parent = int(entry.th32ParentProcessID)
+                child = int(entry.th32ProcessID)
+                if child != parent:
+                    children.setdefault(parent, []).append(child)
+                if not kernel32.Process32NextW(snapshot, ctypes.byref(entry)):
+                    break
+    finally:
+        kernel32.CloseHandle(snapshot)
+    descendants: list[int] = []
+    seen = {int(root_pid)}
+    stack = [int(root_pid)]
+    while stack:
+        for child in children.get(stack.pop(), ()):
+            if child not in seen:
+                seen.add(child)
+                descendants.append(child)
+                stack.append(child)
+    return descendants
+
+
 async def terminate_process(process: asyncio.subprocess.Process) -> None:
     if os.name == "nt":
         if process.returncode is not None:
             return
-        try:
-            killer = await asyncio.create_subprocess_exec(
-                "taskkill",
-                "/F",
-                "/T",
-                "/PID",
-                str(process.pid),
-                stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.DEVNULL,
-                **_windows_no_window_kwargs(),
-            )
-            try:
-                await asyncio.wait_for(killer.wait(), timeout=5)
-            except asyncio.TimeoutError:
-                with contextlib.suppress(ProcessLookupError):
-                    killer.kill()
-                with contextlib.suppress(Exception):
-                    await killer.wait()
-        except OSError:
-            pass
+        await _taskkill_tree(process.pid)
+        for _ in range(3):
+            orphans = _windows_descendant_pids(process.pid)
+            if not orphans:
+                break
+            for orphan in orphans:
+                await _taskkill_tree(orphan)
     else:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGTERM)
@@ -238,10 +354,7 @@ async def run_command(params: RunCommandArgs, ctx: ToolContext) -> dict:
             "truncated": log_info["truncated"],
         }
 
-    if os.name == "nt":
-        program = ["cmd.exe", "/d", "/s", "/c", command]
-    else:
-        program = ["/bin/sh", "-c", command]
+    program = build_shell_program(command)
 
     try:
         process = await asyncio.create_subprocess_exec(
@@ -395,7 +508,10 @@ async def stop_command(params: StopCommandArgs, ctx: ToolContext) -> dict:
 RUN_COMMAND_SPEC = ToolSpec(
     name="run_command",
     description=(
-        "在指定工作目录（默认当前会话工作目录，可通过 cwd 覆盖）执行非交互式 Shell 命令。Windows 使用 cmd.exe /c，"
+        "在指定工作目录（默认当前会话工作目录，可通过 cwd 覆盖）执行非交互式命令。"
+        "Windows 下命令在 PowerShell 中执行（优先 PowerShell 7 的 pwsh，不存在时使用 Windows PowerShell 5.1 的 powershell.exe），"
+        "支持变量、管道、分号 (;)、$env:变量 与多行脚本；为同时兼容 PowerShell 5.1 和 7，"
+        "多步命令使用 ; 或换行分隔，不要使用 && 或 ||。"
         "其他平台使用 /bin/sh -c。前台模式返回退出码、标准输出和标准错误，"
         f"每条输出最多保留 {MAX_COMMAND_OUTPUT_BYTES} 字节，"
         f"超时默认 {DEFAULT_TIMEOUT_SECONDS:g} 秒、最大 {MAX_TIMEOUT_SECONDS:g} 秒。"
