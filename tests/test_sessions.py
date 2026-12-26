@@ -24,7 +24,7 @@ from app.sessions import (
     normalize_workspace_key,
     workspace_display_name,
 )
-from app.tasks import Session, TaskConflictError, TaskManager
+from app.tasks import Session, TaskManager
 from app.tools.registry import build_default_registry
 
 

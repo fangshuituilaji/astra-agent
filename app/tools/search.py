@@ -11,7 +11,12 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from app.attachments import detect_image_info, is_image_filename
-from app.tools.base import ToolContext, ToolError, is_bypass_permissions
+from app.tools.base import (
+    ToolContext,
+    ToolError,
+    is_bypass_permissions,
+    truncate_utf8_bytes,
+)
 from app.tools.files import (
     MAX_EDIT_FILE_BYTES,
     MAX_WRITE_BYTES,
@@ -19,9 +24,9 @@ from app.tools.files import (
     _count_line_endings,
     _detect_encoding_strict,
     _dominant_eol,
+    _encode_text_for_write,
     _map_os_error,
     _normalize_content_eol,
-    _truncate_text_utf8_bytes,
     relative_display,
     resolve_path,
     resolve_workspace,
@@ -365,7 +370,7 @@ def _fit_grep_output(data: dict[str, Any]) -> dict[str, Any]:
             excess = _serialized_result_bytes(data) - MAX_OUTPUT_BYTES
             current_bytes = len(text.encode("utf-8"))
             budget = max(0, current_bytes - excess - 4)
-            match["text"] = _truncate_text_utf8_bytes(text, budget)
+            match["text"] = truncate_utf8_bytes(text, budget)
             data["truncated"] = True
             if len(match["text"].encode("utf-8")) >= current_bytes:
                 matches.pop()
@@ -609,14 +614,7 @@ def _patch_file_sync(params: PatchFileArgs, ctx: ToolContext) -> dict[str, Any]:
             + text[position + len(params.old_string) :]
         )
         replacements = 1
-    try:
-        payload = updated_text.encode(encoding)
-    except UnicodeEncodeError as exc:
-        raise ToolError(
-            "encoding_error",
-            f"新内容包含目标编码（{encoding}）无法表示的字符，已拒绝写入。",
-            {"path": display, "encoding": encoding},
-        ) from exc
+    payload = _encode_text_for_write(updated_text, encoding, display)
     if len(payload) > MAX_WRITE_BYTES:
         raise ToolError(
             "file_too_large",

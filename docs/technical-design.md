@@ -1,6 +1,6 @@
 # Astra 技术文档
 
-> 当前基线版本：`v0.14.0`（已发布），对应 [产品总览](./product-overview.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)
+> 当前基线版本：`v0.14.1`（已发布），对应 [产品总览](./product-overview.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)
 >
 > 写作约定：本文件仅保留全局架构与跨模块契约（技术栈、目录树、API/SSE 总表、数据格式、环境变量、安全边界与构建命令）；各单功能的实现逻辑（对应代码锚点、自然语言流程图与论文式伪代码）统一维护在 [需求卡片/已实现需求/_索引.md](./需求卡片/已实现需求/_索引.md)，不再在此处重复展开。已有内容使用正常字重；当前版本新增的全局架构/契约使用粗体标注，发布后转为正常字重。
 
@@ -160,6 +160,7 @@ v0.11.0 / v0.13.0 桌面在线更新与两档权限模式：
 - `v0.13.6` `app/skills.py` 资源枚举改为 `os.scandir` 逐层遍历，仅对符号链接/NTFS 联接点调用 `realpath` 校验越界与环，普通目录项直接继承父目录边界拼接真实路径；单个技能资源清单上限 `MAX_SKILL_RESOURCES = 200`，避免 `/api/state` 同步扫描超大技能目录（如上万图标）阻塞事件循环导致桌面端启动超时；`app/desktop.py` 就绪超时日志记录耗时与最后探测错误。
 - `v0.13.6` 同版本完成全仓去注释与精简：移除全部源码注释和 docstring、清理未引用死代码并合并重复实现；`/api/state` 单次 Skills 扫描、工具 JSON Schema 共享缓存、会话加载写时复制与 `openai` 延迟导入，使状态接口与启动导入耗时显著下降。
 - `v0.14.0` 新增 `app/tools/web.py`（DeepSeek Search/Fetch：白名单字段、64 KB 截断、30s 超时、408/429/5xx 最多重试 2 次、错误码映射与脱敏）与 `app/config.py` 的 `~/.astra/.env` 单键原子读写，`app/main.py` 新增 `/api/web-tools/config`；新增 `app/tools/search.py`（`grep`/`glob`/`patch_file`，固定忽略目录与 2 MB 文件上限，`patch_file` 唯一片段替换 + 原子写）并通过精简 JSON Schema 控制上下文基线；`app/tools/commands.py` 与 `app/background_jobs.py` 切换 Windows PowerShell 执行并补强进程树终止；`static/` 重构设置弹窗为 Claude 风格两栏布局并切换 Anthropic Sans / Anthropic Mono 字体（`tools/extract_claude_fonts.py` 本机提取，woff2 不入库）。
+- `v0.14.1` 全仓代码精简与去冗余：删除未引用死代码与冗余导入，合并重复实现（附件水合、UTF-8 截断、写入编码校验、MCP 传输层消息处理与 Supervisor 管理、任务停止清理、子 Agent 工具进程终止、附件解析、更新后重启、安装器窗口与注册表查找），清理无引用前端函数/状态/CSS/SVG 图标；新增 `is_valid_image_data` 图片完整性校验（入库与 `to_data_uri` 拒绝损坏附件）与 `app/model.py` 上游 400 拒收图片时的去图重试；`read_file`/`write_file`/`command_status` 可选数值参数容忍 `None` 占位，图片读取忽略行号参数，`insert` 忽略 `end_line`；子 Agent 结束收尾及 `stop_subagent`/批量停止时清理其名下未完成的后台任务；前端折叠工具卡片 `.tool-body` 首次展开时才填充文本（WeakMap 缓存），降低切换含大工具输出会话的布局开销。
 
 v0.10.2 长会话首屏置底：`static/app.js` 在初始最近 30 条窗口插入后添加 `history-initializing`，由 `static/styles.css` 临时将窗口内条目设为 `content-visibility: visible`；同步读取真实 `scrollHeight` 后置底并同步滚动基线，下一帧恢复 `content-visibility: auto` 后立即重新置底并同步基线，避免屏外条目按 `96px` 估值及恢复优化时高度缩回造成滚动漂移。布局令牌在会话重置与窗口重建时递增，旧窗口的恢复回调不会作用于新会话；用户主动上翻与渐进补渲染规则不变。
 

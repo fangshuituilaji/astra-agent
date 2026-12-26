@@ -13,7 +13,7 @@ from typing import Any
 from fastapi.testclient import TestClient
 
 from app.agent import AgentRunner
-from app.config import Settings, load_settings, load_user_config
+from app.config import load_settings, load_user_config
 from app.desktop import save_workspace
 from app.magpie import (
     discover_magpie_gateway,
@@ -76,6 +76,7 @@ class _RecordedGatewayServer:
         self.reject_prompt_cache_key: bool = False
         self.reject_stream_options: bool = False
         self.reject_user: bool = False
+        self.reject_images: bool = False
         self.fail_title: bool = False
         self.title_delay: float = 0.0
         self.title_started = threading.Event()
@@ -110,6 +111,16 @@ class _RecordedGatewayServer:
                     return
                 if owner.reject_user and "user" in body:
                     self._send_error_json(400, "unknown field: user")
+                    return
+                if owner.reject_images and any(
+                    isinstance(m.get("content"), list)
+                    and any(
+                        isinstance(part, dict) and part.get("type") == "image_url"
+                        for part in m["content"]
+                    )
+                    for m in body.get("messages") or []
+                ):
+                    self._send_error_json(400, "invalid image input")
                     return
 
                 messages = body.get("messages") or []
@@ -1443,6 +1454,64 @@ class PromptCacheAffinityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             self.gateway.request_headers[2].get("x-session-affinity"),
             "myagent-fallback-1",
+        )
+
+    async def test_bad_request_on_image_input_falls_back_by_stripping_images(self):
+        self.gateway.reject_images = True
+        endpoint = EndpointConfig(
+            base_url=self.base_url,
+            api_key="test-key",
+            model="deepseek-flash",
+            source="direct",
+            owned_by="deepseek",
+            reasoning=True,
+            reasoning_levels=("none", "low", "high", "max"),
+        )
+        client = OpenAICompatClient(main_endpoint=endpoint, reasoning_effort="low")
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "看图"},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": "data:image/png;base64,AAAA"},
+                    },
+                ],
+            },
+            {"role": "assistant", "content": "好"},
+            {"role": "user", "content": "继续"},
+        ]
+        reply = await client.stream(messages, [])
+        self.assertIn("流式回复", reply.content or "")
+        self.assertGreaterEqual(len(self.gateway.requests), 2)
+        first_messages = self.gateway.requests[0]["messages"]
+        second_messages = self.gateway.requests[-1]["messages"]
+        self.assertTrue(
+            any(
+                isinstance(m.get("content"), list)
+                and any(
+                    isinstance(part, dict) and part.get("type") == "image_url"
+                    for part in m["content"]
+                )
+                for m in first_messages
+            )
+        )
+        self.assertFalse(
+            any(
+                isinstance(m.get("content"), list)
+                and any(
+                    isinstance(part, dict) and part.get("type") == "image_url"
+                    for part in m["content"]
+                )
+                for m in second_messages
+            )
+        )
+        self.assertTrue(
+            any(
+                "图片内容无法被当前模型解析" in str(m.get("content"))
+                for m in second_messages
+            )
         )
 
     async def test_bad_request_on_user_field_falls_back_cleanly(self):

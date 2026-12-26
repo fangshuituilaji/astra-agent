@@ -729,10 +729,6 @@ class TaskManager:
         self._compacting_sessions.discard(session_id)
 
     @property
-    def is_running(self) -> bool:
-        return self.is_session_running(self.session.id)
-
-    @property
     def running_tasks(self) -> list[TaskRecord]:
         active = [
             task

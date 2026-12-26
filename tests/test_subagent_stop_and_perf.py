@@ -25,7 +25,9 @@ from app.sessions import SessionStore
 from app.subagents import SubAgentManager
 from app.tasks import TaskManager
 from app.thinking import ThinkingConfig
+from app.tools.base import ToolContext
 from app.tools.registry import build_default_registry
+from app.tools.subagents import StopSubAgentArgs, stop_subagent_tool
 
 
 class _ScriptedModel:
@@ -544,6 +546,145 @@ class SubAgentStopAndCompletionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(subs[0]["status"], "stopped")
             jobs_after = job_manager.list_jobs()
             self.assertTrue(all(j["status"] != "running" for j in jobs_after))
+        finally:
+            await subagent_manager.stop_all()
+            await job_manager.stop_all()
+
+    async def test_subagent_exit_auto_stops_leftover_background_jobs(self) -> None:
+        store = SessionStore(self.root / "sessions")
+        task_manager = TaskManager(store=store)
+        job_manager = BackgroundJobManager(self.root / "jobs")
+        subagent_manager = SubAgentManager(
+            job_manager=job_manager,
+            attachment_store=AttachmentStore(self.root / "attachments"),
+        )
+        sub_cmd = (
+            f'& "{sys.executable}" -c "import time; time.sleep(30)"'
+            if os.name == "nt"
+            else f'"{sys.executable}" -c "import time; time.sleep(30)"'
+        )
+        sub_model = _ScriptedModel(
+            "kimi/k3.1-pro",
+            [
+                ModelReply(
+                    tool_calls=[
+                        ToolCallRequest(
+                            id="bg_sleep",
+                            name="run_command",
+                            arguments=json.dumps(
+                                {"command": sub_cmd, "background": True, "initial_wait_seconds": 0.2}
+                            ),
+                        )
+                    ]
+                ),
+                ModelReply(content="已在后台启动命令，提前汇报完成。"),
+            ],
+        )
+
+        def factory(model, effort):
+            return sub_model, {
+                "model": "kimi/k3.1-pro",
+                "model_display": "Kimi K3.1 Pro",
+                "model_source": "magpie",
+                "reasoning_effort": effort,
+            }
+
+        try:
+            parent_task = task_manager.create_task("派发提前结束的子 Agent", str(self.workspace))
+            record = subagent_manager.spawn(
+                parent_task=parent_task,
+                session=task_manager.session,
+                tool_call_id="spawn_fast_bg",
+                name="提前结束子Agent",
+                prompt="后台跑一个睡眠命令并立即汇报",
+                workspace=str(self.workspace),
+                model_factory=factory,
+                background=True,
+            )
+            done = await asyncio.wait_for(
+                asyncio.shield(record._done_event.wait()), timeout=15.0
+            )
+            self.assertTrue(done)
+            await asyncio.wait_for(record._runner_task, timeout=10.0)
+            self.assertEqual(record.status, "completed")
+            self.assertEqual(
+                len(record._tool_task.background_job_ids), 1,
+                "子 Agent 确实启动过一个后台任务",
+            )
+            jobs = job_manager.list_jobs()
+            self.assertTrue(
+                all(j["status"] != "running" for j in jobs),
+                f"子 Agent 结束后不应遗留运行中的后台进程：{jobs}",
+            )
+        finally:
+            await subagent_manager.stop_all()
+            await job_manager.stop_all()
+
+    async def test_stop_subagent_tool_cleans_jobs_of_terminal_subagent(self) -> None:
+        store = SessionStore(self.root / "sessions")
+        task_manager = TaskManager(store=store)
+        job_manager = BackgroundJobManager(self.root / "jobs")
+        subagent_manager = SubAgentManager(
+            job_manager=job_manager,
+            attachment_store=AttachmentStore(self.root / "attachments"),
+        )
+        sub_model = _ScriptedModel("kimi/k3.1-pro", [ModelReply(content="完成")])
+
+        def factory(model, effort):
+            return sub_model, {"model": "kimi/k3.1-pro", "reasoning_effort": effort}
+
+        sleep_cmd = (
+            f'& "{sys.executable}" -c "import time; time.sleep(30)"'
+            if os.name == "nt"
+            else f'"{sys.executable}" -c "import time; time.sleep(30)"'
+        )
+        try:
+            parent_task = task_manager.create_task("派发子 Agent", str(self.workspace))
+            session = task_manager.session
+            record = subagent_manager.spawn(
+                parent_task=parent_task,
+                session=session,
+                tool_call_id="spawn_plain",
+                name="普通子Agent",
+                prompt="直接汇报完成",
+                workspace=str(self.workspace),
+                model_factory=factory,
+                background=True,
+            )
+            await asyncio.wait_for(record._runner_task, timeout=10.0)
+            self.assertTrue(record.is_terminal)
+            assert record._tool_task is not None
+
+            leftover = await job_manager.start(
+                sleep_cmd,
+                str(self.workspace),
+                initial_wait=0.2,
+                on_started=lambda job: record._tool_task.register_background_job(job.job_id),
+            )
+            self.assertEqual(leftover.status, "running")
+            ctx = ToolContext(
+                workspace=str(self.workspace),
+                session=session,
+                job_manager=job_manager,
+                subagent_manager=subagent_manager,
+            )
+            one_result = await stop_subagent_tool(
+                StopSubAgentArgs(subagent_id=record.subagent_id), ctx
+            )
+            self.assertIn(leftover.job_id, one_result["stopped_job_ids"])
+            self.assertNotEqual(job_manager.get(leftover.job_id).status, "running")
+
+            leftover_all = await job_manager.start(
+                sleep_cmd,
+                str(self.workspace),
+                initial_wait=0.2,
+                on_started=lambda job: record._tool_task.register_background_job(job.job_id),
+            )
+            self.assertEqual(leftover_all.status, "running")
+            all_result = await stop_subagent_tool(StopSubAgentArgs(), ctx)
+            self.assertEqual(all_result["stopped_ids"], [])
+            self.assertIn(leftover_all.job_id, all_result["stopped_job_ids"])
+            self.assertNotEqual(job_manager.get(leftover_all.job_id).status, "running")
         finally:
             await subagent_manager.stop_all()
             await job_manager.stop_all()

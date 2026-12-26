@@ -9,9 +9,14 @@ import signal
 import subprocess
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
-from app.tools.base import ToolContext, ToolError, is_bypass_permissions
+from app.tools.base import (
+    ToolContext,
+    ToolError,
+    coerce_optional_int,
+    is_bypass_permissions,
+)
 from app.tools.files import resolve_path, resolve_workspace
 from app.tools.registry import ToolSpec
 
@@ -126,6 +131,11 @@ class CommandStatusArgs(BaseModel):
         le=30.0,
         description="可选：若任务仍在运行，最多等待多少秒看其是否结束或产生更多日志（0-30 秒）。",
     )
+
+    @field_validator("offset", mode="before")
+    @classmethod
+    def _coerce_null_like(cls, value: Any) -> Any:
+        return coerce_optional_int(value)
 
 
 class StopCommandArgs(BaseModel):
@@ -430,7 +440,7 @@ async def run_command(params: RunCommandArgs, ctx: ToolContext) -> dict:
             ctx.task.current_process = None
 
     stdout, stdout_encoding = _decode_output(stdout_bytes)
-    stderr, stderr_encoding = _decode_output(stderr_bytes)
+    stderr = _decode_output(stderr_bytes)[0]
     data = {
         "command": command,
         "exit_code": process.returncode,

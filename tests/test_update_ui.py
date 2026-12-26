@@ -8,7 +8,6 @@ from tests.test_scroll_bottom import (
     _find_by_id,
     _node_classes,
     _parse_html_tree,
-    _walk_elements,
     run_app_js_scenario,
 )
 

@@ -1,6 +1,6 @@
 # Astra 版本控制文档
 
-> 当前最新发布版本：`v0.14.0`（科研 Agent 工具、PowerShell 语义与 Claude 风格界面，正式发布）。
+> 当前最新发布版本：`v0.14.1`（代码精简、损坏图片与子 Agent 后台任务收口、会话切换性能加固，正式发布）。
 
 ## 1. 版本号与文档联动规则
 
@@ -18,6 +18,7 @@
 
 | 版本 | 日期 | 状态 | 核心主题 |
 |---|---|---|---|
+| `v0.14.1` | 2026-12-26 | 已发布 | 全仓代码精简与实测加固：清理死代码与冗余导入、合并重复实现；损坏图片多层校验与拒收降级重试；文件工具容忍 `None` 占位参数、读图忽略行号参数、`insert` 忽略 `end_line`；子 Agent 结束自动收口其后台任务；折叠工具卡片按需渲染消除大会话切换卡顿 |
 | `v0.14.0` | 2026-12-26 | 已发布 | 科研 Agent 工具与界面升级：DeepSeek 联网搜索/网页抓取工具与设置密钥面板（复用 `DEEPSEEK_API_KEY`）、`grep`/`glob`/`patch_file` 代码检索与精确编辑工具、Windows 前后台命令切换 PowerShell 语义、设置弹窗 1:1 对齐 Claude 两栏风格、界面字体替换为 Claude 同款 Anthropic Sans / Anthropic Mono（字体仅本机提取、不入库） |
 | `v0.13.6` | 2026-12-25 | 已发布 | 项目一级实体与项目内新建会话：空项目持久化、项目列表与历史分组合并、项目名称点击打开、独立折叠箭头、项目内新建会话、新建草稿绑定当前项目；修复超大 Skills 目录资源枚举阻塞事件循环导致的桌面端「后台服务启动超时」；全局代码精简、删除全部代码注释并优化状态接口与启动性能 |
 | `v0.13.5` | 2026-12-25 | 已发布 | 更新提醒重复弹出与权限文字下伸遮挡修复：下载/安装/失败期间清除并隐藏更新提醒，恢复 `Bypass Permission` 中 `y` 下伸笔画的完整显示 |
@@ -53,6 +54,20 @@
 | `v0.2.1` | 2026-12-12 | 已发布 | 修复桌面端命令工具弹出黑框窗口与 AI 输出文本无法选择复制的问题 |
 | `v0.2.0` | 2026-12-12 | 已发布 | Markdown 安全渲染、静态资源防缓存、多目录持久化会话、自动/手动标题、`.myagent` 统一与 Windows 安装包 |
 | `v0.1.0` | 2026-12-10 | 已发布 | 本地工作台闭环、思考流式分段摘要与原生桌面启动器 |
+
+---
+
+### v0.14.1（2026-12-26 · 已发布）
+
+- **全仓代码精简与去冗余**（`app/`、`tools/`、`static/`、`tests/`，固定维护任务，无新增需求卡片）：
+  - **删除死代码**：清理未使用导入（`compaction.py` / `sessions.py` 的 `copy`、`desktop.py` 的 `json`、`mcp.py` 的 `time` / `uuid4` 及测试冗余导入）、无引用方法（`DesktopBridge.restart_application` 及 `app_restarter` 注入、`ModelManager.active_auxiliary_model_id`、`SubAgentManager.get_record`、`TaskManager.is_running`）、无用局部变量与赋值；前端移除未使用的 `renderTranscriptItems`、`bulkTranscriptRenderDepth`、`STREAM_FLUSH_INTERVAL_MS`、`hasModels`、`escapeHtml`，删除无引用 CSS 规则、keyframes、CSS 变量与 SVG 图标。
+  - **合并重复实现**：消息附件水合抽到 `app/attachments.py` 的 `hydrate_message_for_api`；UTF-8 截断统一为 `app/tools/base.py` 的 `truncate_utf8_bytes`；写入编码校验合并为 `_encode_text_for_write`；MCP 传输层重复的 RPC 响应处理、失败清理、请求取消与 Supervisor 创建/重载下沉为共享方法；合并任务停止清理、子 Agent 工具进程终止、附件 ID 清洗、任务/steer 附件解析、更新后重启应用、安装器窗口与注册表查找等重复逻辑。
+  - **范围与结果**：共 30 个文件，净减约 166 行；功能、接口、文案与磁盘格式不变；聚焦测试通过，全量回归仅剩改动前已存在的平台/环境相关失败。
+- **验收实测修复**：
+  - **损坏图片防护**：`app/attachments.py` 新增 `is_valid_image_data`（PNG 校验块 CRC、zlib 解压与像素长度，JPEG/GIF/WEBP/BMP 校验结构完整性）；上传、`read_file`、MCP 图片与 Markdown 快照入库时拒绝损坏图片，`to_data_uri` 跳过损坏附件使历史会话自动降级为文字占位；`app/model.py` 在上游 400 拒收图片时自动省略图片内容重试一次，避免单个坏图卡死整个会话。
+  - **工具参数容错**：`read_file` / `write_file` / `command_status` 的可选数值参数接受 `None` / `null` / 空串等占位字符串并视为未传；`read_file` 读取图片时忽略行号参数；`write_file` 的 `insert` 模式忽略 `end_line`（原地修订 `v0.7.0-文件读写工具` 卡片）。
+  - **子 Agent 后台任务收口**：子 Agent 结束（完成/失败/停止/取消）时在收尾自动停止其 `run_command(background=true)` 仍未完成的后台任务；`stop_subagent`（单个或全部）及 `stop_for_task`/`stop_for_session`/`stop_all` 同时清理已处于终态子 Agent 遗留的运行中后台任务，消除无主进程残留（原地修订 `v0.7.0-子Agent派发` 卡片）。
+  - **长工具输出行会话切换卡顿修复**：折叠态工具卡片正文改为首次展开时按需渲染（WeakMap 缓存输出文本，折叠时不写入大段 `textContent`），滚动事件复用同次 `distanceFromBottom` 读取减少强制布局；消除含大段 `read_file` 结果的会话切换时多秒级卡顿。
 
 ---
 

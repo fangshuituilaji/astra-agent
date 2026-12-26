@@ -7,18 +7,25 @@ import os
 import stat as stat_module
 import tempfile
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.attachments import (
     MAX_IMAGE_BYTES,
     AttachmentError,
     detect_image_info,
     is_image_filename,
+    is_valid_image_data,
 )
 from app.sessions import replace_with_retry
-from app.tools.base import ToolContext, ToolError, is_bypass_permissions
+from app.tools.base import (
+    ToolContext,
+    ToolError,
+    coerce_optional_int,
+    is_bypass_permissions,
+    truncate_utf8_bytes,
+)
 from app.tools.registry import ToolSpec
 
 
@@ -40,23 +47,28 @@ class ReadFileArgs(BaseModel):
     offset: int | None = Field(
         default=None,
         ge=1,
-        description="可选，1 起始的读取起始行号；仅用于文本文件，不支持图片。",
+        description="可选，1 起始的读取起始行号；仅用于文本文件，读取图片时忽略。",
     )
     limit: int | None = Field(
         default=None,
         ge=1,
         description=(
             f"可选，最多读取的行数；传 offset 但未传 limit 时默认 {DEFAULT_READ_LINE_LIMIT} 行；"
-            "两者均未传时从第 1 行读取至 256 KB 上限。"
+            "两者均未传时从第 1 行读取至 256 KB 上限；仅用于文本文件，读取图片时忽略。"
         ),
     )
     include_line_numbers: bool = Field(
         default=False,
         description=(
             "可选，为 true 时额外返回 cat -n 风格的 numbered_content 字段"
-            "（content 始终保留纯原文）。"
+            "（content 始终保留纯原文）；读取图片时忽略。"
         ),
     )
+
+    @field_validator("offset", "limit", mode="before")
+    @classmethod
+    def _coerce_null_like(cls, value: Any) -> Any:
+        return coerce_optional_int(value)
 
 
 class WriteFileArgs(BaseModel):
@@ -93,9 +105,14 @@ class WriteFileArgs(BaseModel):
         ge=1,
         description=(
             "1 起始闭区间结束行号（含）：仅 replace/delete 可选，省略时默认等于 start_line，"
-            "且必须 >= start_line；write/insert 模式不可传。"
+            "且必须 >= start_line；write 模式不可传，insert 模式忽略该参数。"
         ),
     )
+
+    @field_validator("start_line", "end_line", mode="before")
+    @classmethod
+    def _coerce_null_like(cls, value: Any) -> Any:
+        return coerce_optional_int(value)
 
 
 class ListFilesArgs(BaseModel):
@@ -228,17 +245,15 @@ def _dominant_eol(lf_count: int, crlf_count: int, cr_count: int) -> tuple[str, s
     return line_ending, "\n"
 
 
-def _truncate_text_utf8_bytes(text: str, max_bytes: int) -> str:
-    encoded = text.encode("utf-8")
-    if len(encoded) <= max_bytes:
-        return text
-    cut = encoded[:max_bytes]
-    while cut:
-        try:
-            return cut.decode("utf-8")
-        except UnicodeDecodeError as exc:
-            cut = cut[: exc.start]
-    return ""
+def _encode_text_for_write(text: str, encoding: str, display: str) -> bytes:
+    try:
+        return text.encode(encoding)
+    except UnicodeEncodeError as exc:
+        raise ToolError(
+            "encoding_error",
+            f"新内容包含目标编码（{encoding}）无法表示的字符，已拒绝写入。",
+            {"path": display, "encoding": encoding},
+        ) from exc
 
 
 def _iter_bounded_segments(stream: io.TextIOBase, chunk_size: int = MAX_READ_BYTES + 4):
@@ -333,7 +348,7 @@ def _stream_read_attempt(
             seg_bytes = len(segment.encode("utf-8"))
             if used_bytes + seg_bytes > MAX_READ_BYTES:
                 if not collected:
-                    clipped = _truncate_text_utf8_bytes(segment, MAX_READ_BYTES)
+                    clipped = truncate_utf8_bytes(segment, MAX_READ_BYTES)
                     collected.append(clipped)
                     used_bytes = len(clipped.encode("utf-8"))
                     end_line = lineno
@@ -563,11 +578,6 @@ def _validate_write_params(params: WriteFileArgs) -> None:
         )
 
     if params.mode == "insert":
-        if params.end_line is not None:
-            raise ToolError(
-                "invalid_arguments",
-                "mode='insert' 不能传入 end_line 参数。",
-            )
         if params.content is None:
             raise ToolError("invalid_arguments", "mode='insert' 必须提供 content 参数。")
         return
@@ -622,19 +632,8 @@ def _read_file_sync(params: ReadFileArgs, ctx: ToolContext) -> dict:
     except OSError as exc:
         raise _map_os_error(exc, display) from exc
 
-    has_line_options = (
-        params.offset is not None
-        or params.limit is not None
-        or params.include_line_numbers
-    )
     detected_head = detect_image_info(head)
     if detected_head is not None or is_image_filename(target):
-        if has_line_options:
-            raise ToolError(
-                "line_range_not_supported_for_image",
-                "图片文件不支持按行读取或行号参数，请去掉 offset/limit/include_line_numbers 后重试。",
-                {"path": display},
-            )
         if stat.st_size > MAX_IMAGE_BYTES:
             raise ToolError(
                 "image_too_large",
@@ -648,6 +647,12 @@ def _read_file_sync(params: ReadFileArgs, ctx: ToolContext) -> dict:
             raise _map_os_error(exc, display) from exc
         detected = detect_image_info(img_bytes)
         if detected is not None:
+            if not is_valid_image_data(img_bytes):
+                raise ToolError(
+                    "invalid_image",
+                    "图片文件已损坏或无法解码，请更换有效的图片文件后重试。",
+                    {"path": display},
+                )
             mime_type, _ext, width, height = detected
             attachment_id: str | None = None
             url: str | None = None
@@ -793,14 +798,7 @@ def _write_file_sync(params: WriteFileArgs, ctx: ToolContext) -> dict:
         display=display,
     )
     updated_text = "".join(updated_lines)
-    try:
-        payload = updated_text.encode(encoding)
-    except UnicodeEncodeError as exc:
-        raise ToolError(
-            "encoding_error",
-            f"新内容包含目标编码（{encoding}）无法表示的字符，已拒绝写入。",
-            {"path": display, "encoding": encoding},
-        ) from exc
+    payload = _encode_text_for_write(updated_text, encoding, display)
 
     if len(payload) > MAX_EDIT_FILE_BYTES:
         raise ToolError(
@@ -894,7 +892,7 @@ READ_FILE_SPEC = ToolSpec(
         "path 使用相对工作目录的路径；文本文件支持按行读取（1 起始 offset + limit，默认最多 "
         f"{DEFAULT_READ_LINE_LIMIT} 行，未传时从第 1 行读取至 {MAX_READ_BYTES} 字节上限），"
         "支持直接定位大文件靠后行段并可选返回 numbered_content（cat -n 风格，content 始终为纯原文）；"
-        "图片文件不支持行号参数，会自动附带视觉内容供你直接查看。"
+        "图片文件会忽略行号参数，自动附带视觉内容供你直接查看。"
     ),
     args_model=ReadFileArgs,
     handler=read_file,
@@ -906,7 +904,8 @@ WRITE_FILE_SPEC = ToolSpec(
         "在当前工作目录内写入或按行修改文本文件（仅写入，不含读取；按行读取请用 read_file）。"
         "默认 mode='write' 创建或覆盖整文件（必要时自动创建父目录，按 UTF-8 写入，上限 1 MB）；"
         "mode='replace'/'insert'/'delete' 针对已存在文本文件按 1 起始行号（start_line / end_line 闭区间）"
-        "执行替换、行前插入（total_lines+1 为末尾追加）或删除，保留原编码（utf-8/utf-8-sig/gbk）"
+        "执行替换、行前插入（仅需 start_line 与 content，end_line 会被忽略；total_lines+1 为末尾追加）或删除，"
+        "保留原编码（utf-8/utf-8-sig/gbk）"
         "与主换行风格（LF/CRLF），拒改二进制/图片/有损解码文件，单次写入 <= 1 MB、整文件 <= 10 MB，"
         "采用同目录临时文件原子替换（POSIX 下保留权限位）。"
     ),

@@ -11,10 +11,8 @@ import os
 from pathlib import Path
 import re
 import shutil
-import time
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping
 from urllib.parse import urljoin, urlparse
-from uuid import uuid4
 
 import httpx
 
@@ -525,6 +523,35 @@ class _BaseMcpTransport:
     async def close(self) -> None:
         raise NotImplementedError
 
+    def _fail_all_pending(self, exc: Exception) -> None:
+        for key in list(self._pending):
+            fut = self._pending.pop(key, None)
+            if fut is not None and not fut.done():
+                fut.set_exception(exc)
+
+    def _resolve_pending_message(self, msg: dict[str, Any]) -> None:
+        req_id = msg.get("id")
+        if req_id is None:
+            return
+        fut = self._pending.pop(str(req_id), None)
+        if fut is None or fut.done():
+            return
+        if "error" in msg and msg["error"] is not None:
+            err_obj = msg["error"] if isinstance(msg["error"], dict) else {}
+            code = int(err_obj.get("code") or -32000)
+            message = self._sanitize(str(err_obj.get("message") or "MCP RPC 错误"))
+            fut.set_exception(McpRpcError(code, message))
+            return
+        result = msg.get("result")
+        fut.set_result(result if isinstance(result, dict) else {"value": result})
+
+    async def _abort_pending_request(
+        self, key: str, req_id: int, reason: str | None = None
+    ) -> None:
+        self._pending.pop(key, None)
+        if reason is not None:
+            await self.send_cancelled(req_id, reason)
+
 
 class StdioMcpTransport(_BaseMcpTransport):
     transport_name = "stdio"
@@ -681,20 +708,7 @@ class StdioMcpTransport(_BaseMcpTransport):
             return
         if not isinstance(msg, dict):
             return
-        req_id = msg.get("id")
-        if req_id is None:
-            return
-        fut = self._pending.pop(str(req_id), None)
-        if fut is None or fut.done():
-            return
-        if "error" in msg and msg["error"] is not None:
-            err_obj = msg["error"] if isinstance(msg["error"], dict) else {}
-            code = int(err_obj.get("code") or -32000)
-            message = self._sanitize(str(err_obj.get("message") or "MCP RPC 错误"))
-            fut.set_exception(McpRpcError(code, message))
-            return
-        result = msg.get("result")
-        fut.set_result(result if isinstance(result, dict) else {"value": result})
+        self._resolve_pending_message(msg)
 
     async def _read_stderr_loop(self) -> None:
         assert self._process is not None and self._process.stderr is not None
@@ -712,12 +726,6 @@ class StdioMcpTransport(_BaseMcpTransport):
             raise
         except Exception:
             pass
-
-    def _fail_all_pending(self, exc: Exception) -> None:
-        for key in list(self._pending):
-            fut = self._pending.pop(key, None)
-            if fut is not None and not fut.done():
-                fut.set_exception(exc)
 
     async def _write_json(self, payload: dict[str, Any]) -> None:
         if not self.is_alive() or self._process is None or self._process.stdin is None:
@@ -760,17 +768,15 @@ class StdioMcpTransport(_BaseMcpTransport):
                 await self._write_json(payload)
                 return await fut
         except TimeoutError as exc:
-            self._pending.pop(key, None)
-            await self.send_cancelled(req_id, "timeout")
+            await self._abort_pending_request(key, req_id, "timeout")
             raise McpTimeoutError(
                 "mcp_timeout", f"MCP 请求超时（>{timeout:g}s）：{method}"
             ) from exc
         except asyncio.CancelledError:
-            self._pending.pop(key, None)
-            await self.send_cancelled(req_id, "cancelled")
+            await self._abort_pending_request(key, req_id, "cancelled")
             raise
         except Exception:
-            self._pending.pop(key, None)
+            await self._abort_pending_request(key, req_id)
             raise
 
     async def send_notification(
@@ -1129,26 +1135,7 @@ class LegacySseTransport(_BaseMcpTransport):
                 return
             if not isinstance(msg, dict):
                 return
-            req_id = msg.get("id")
-            if req_id is None:
-                return
-            fut = self._pending.pop(str(req_id), None)
-            if fut is None or fut.done():
-                return
-            if "error" in msg and msg["error"] is not None:
-                err_obj = msg["error"] if isinstance(msg["error"], dict) else {}
-                code = int(err_obj.get("code") or -32000)
-                message = self._sanitize(str(err_obj.get("message") or "MCP RPC 错误"))
-                fut.set_exception(McpRpcError(code, message))
-                return
-            result = msg.get("result")
-            fut.set_result(result if isinstance(result, dict) else {"value": result})
-
-    def _fail_all_pending(self, exc: Exception) -> None:
-        for key in list(self._pending):
-            fut = self._pending.pop(key, None)
-            if fut is not None and not fut.done():
-                fut.set_exception(exc)
+            self._resolve_pending_message(msg)
 
     async def _post_message(self, payload: dict[str, Any]) -> None:
         if not self.is_alive() or self._client is None or self._post_url is None:
@@ -1193,17 +1180,15 @@ class LegacySseTransport(_BaseMcpTransport):
             await self._post_message(payload)
             return await asyncio.wait_for(fut, timeout=timeout)
         except asyncio.TimeoutError as exc:
-            self._pending.pop(key, None)
-            await self.send_cancelled(req_id, "timeout")
+            await self._abort_pending_request(key, req_id, "timeout")
             raise McpTimeoutError(
                 "mcp_timeout", f"MCP 请求超时（>{timeout:g}s）：{method}"
             ) from exc
         except asyncio.CancelledError:
-            self._pending.pop(key, None)
-            await self.send_cancelled(req_id, "cancelled")
+            await self._abort_pending_request(key, req_id, "cancelled")
             raise
         except Exception:
-            self._pending.pop(key, None)
+            await self._abort_pending_request(key, req_id)
             raise
 
     async def send_notification(
@@ -1882,6 +1867,26 @@ class McpManager:
             exclude_names=exclude_names,
         )
 
+    def _install_supervisor(self, sid: str, serialized: dict[str, Any]) -> None:
+        sup = McpServerSupervisor(
+            raw_entry=serialized,
+            server_id=sid,
+            probe_interval_seconds=self.probe_interval_seconds,
+        )
+        self._supervisors[sid] = sup
+        if self._started and sup.enabled:
+            sup.start()
+
+    async def _reload_supervisor(
+        self, sup: McpServerSupervisor, serialized: dict[str, Any], *, mark_disabled: bool
+    ) -> None:
+        await sup.stop(mark_disabled=mark_disabled)
+        sup._reload_parsed_config(serialized)
+        if self._started and sup.enabled:
+            sup.start()
+        elif not sup.enabled:
+            sup.status = "disabled"
+
     async def upsert_server(
         self,
         server_id: str,
@@ -1957,22 +1962,9 @@ class McpManager:
 
             sup = self._supervisors.get(sid)
             if sup is None:
-                sup = McpServerSupervisor(
-                    raw_entry=serialized,
-                    server_id=sid,
-                    probe_interval_seconds=self.probe_interval_seconds,
-                )
-                self._supervisors[sid] = sup
-                if self._started and sup.enabled:
-                    sup.start()
-            else:
-                if not sup.update_runtime_policies(serialized):
-                    await sup.stop(mark_disabled=not parsed.enabled)
-                    sup._reload_parsed_config(serialized)
-                    if self._started and sup.enabled:
-                        sup.start()
-                    elif not sup.enabled:
-                        sup.status = "disabled"
+                self._install_supervisor(sid, serialized)
+            elif not sup.update_runtime_policies(serialized):
+                await self._reload_supervisor(sup, serialized, mark_disabled=not parsed.enabled)
         return self.get_server_snapshot(sid) or {}
 
     async def delete_server(self, server_id: str) -> None:
@@ -2071,21 +2063,9 @@ class McpManager:
             for sid, serialized in validated.items():
                 sup = self._supervisors.get(sid)
                 if sup is None:
-                    sup = McpServerSupervisor(
-                        raw_entry=serialized,
-                        server_id=sid,
-                        probe_interval_seconds=self.probe_interval_seconds,
-                    )
-                    self._supervisors[sid] = sup
-                    if self._started and sup.enabled:
-                        sup.start()
+                    self._install_supervisor(sid, serialized)
                 else:
-                    await sup.stop(mark_disabled=True)
-                    sup._reload_parsed_config(serialized)
-                    if self._started and sup.enabled:
-                        sup.start()
-                    elif not sup.enabled:
-                        sup.status = "disabled"
+                    await self._reload_supervisor(sup, serialized, mark_disabled=True)
         return [
             self.get_server_snapshot(sid) or {}
             for sid in sorted(validated)

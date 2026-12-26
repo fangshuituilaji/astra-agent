@@ -44,6 +44,27 @@ class ToolError(Exception):
         self.data = data or {}
 
 
+def coerce_optional_int(value: Any) -> Any:
+    if isinstance(value, str) and value.strip().lower() in {"", "none", "null", "nil", "undefined"}:
+        return None
+    return value
+
+
+def truncate_utf8_bytes(text: str, max_bytes: int) -> str:
+    if max_bytes <= 0:
+        return ""
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    cut = encoded[:max_bytes]
+    while cut:
+        try:
+            return cut.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            cut = cut[: exc.start]
+    return ""
+
+
 def extract_tool_images(
     tool_name: str, data: dict[str, Any] | None
 ) -> list[dict[str, Any]]:

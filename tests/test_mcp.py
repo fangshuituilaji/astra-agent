@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import contextlib
 import copy
 import ctypes
@@ -33,7 +32,7 @@ from app.main import create_app
 from app.mcp import McpManager
 from app.model import ModelReply
 from app.schemas import ToolCallRequest
-from app.mcp import McpError, McpTransportError, McpServerSupervisor, StdioMcpTransport
+from app.mcp import McpTransportError, McpServerSupervisor, StdioMcpTransport
 
 
 ROOT = Path(__file__).resolve().parents[1]

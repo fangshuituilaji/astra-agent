@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import logging
 import os
 import socket
@@ -218,7 +217,6 @@ class DesktopBridge:
         dialog_factory: Callable[[str], Any] | None = None,
         notifier: Callable[[str, str, str], bool] | None = None,
         update_service: Any = None,
-        app_restarter: Callable[[], None] | None = None,
     ) -> None:
         self._app = app
         self.workspace = workspace
@@ -227,7 +225,6 @@ class DesktopBridge:
         self._dialog_factory = dialog_factory
         self._notifier = notifier
         self._update_service = update_service
-        self._app_restarter = app_restarter
         if self._update_service is not None:
             self._update_service.task_running_provider = self._has_active_work
 
@@ -276,7 +273,6 @@ class DesktopBridge:
     def install_update(self) -> dict[str, Any]:
         if self._update_service is None:
             return {"update_capable": False, "status": "unsupported", "available": False}
-        manager = getattr(self._app.state, "manager", None) or getattr(self._app.state, "task_manager", None)
         try:
             return self._update_service.install_update(task_running_provider=self._has_active_work)
         except Exception as exc:
@@ -286,12 +282,6 @@ class DesktopBridge:
                 "error": str(exc),
                 "error_code": getattr(exc, "code", "update_failed"),
             }
-
-    def restart_application(self) -> dict[str, Any]:
-        if self._app_restarter is None:
-            return {"restarted": False, "error": "当前应用不支持自动重启"}
-        self._app_restarter()
-        return {"restarted": True}
 
     def get_workspace_state(self) -> dict[str, Any]:
         return {
@@ -632,7 +622,6 @@ def main(
             desktop_root=app_root,
             restarter=restart_application,
         ),
-        app_restarter=restart_application,
     )
     app = create_app(
         settings=resolved_settings,

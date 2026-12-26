@@ -11,6 +11,7 @@ import time
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, TypeVar
 from uuid import uuid4
 
+from app.attachments import hydrate_message_for_api
 from app.config import normalize_permission_mode
 from app.events import utc_now_iso
 from app.model import ModelClient, ModelError, supports_stream_param
@@ -40,6 +41,17 @@ SubAgentModelFactory = Callable[
 ]
 
 
+async def _terminate_tool_process(record: "SubAgentRecord") -> None:
+    if (
+        record._tool_task is not None
+        and record._tool_task.current_process is not None
+        and record._tool_task.current_process.returncode is None
+    ):
+        with contextlib.suppress(Exception):
+            await terminate_process(record._tool_task.current_process)
+        record._tool_task.current_process = None
+
+
 class SubAgentStopped(Exception):
     pass
 
@@ -62,7 +74,7 @@ def build_subagent_system_prompt(
         "工作规则：\n"
         "1. 使用提供的工具读取文件（支持文本与常见图片）、写入文件、列出目录或执行命令，不要编造工具结果。\n"
         f"{boundary_rule}"
-        "3. 普通短命令直接调用 run_command 执行；长耗时命令可使用 run_command(background=true) 并用 command_status / stop_command 管理；不要执行需要交互输入的命令。\n"
+        "3. 普通短命令直接调用 run_command 执行；长耗时命令可使用 run_command(background=true) 并用 command_status 等待完成或 stop_command 管理（子 Agent 结束汇报时会自动清理仍未完成的后台任务，请勿把未跑完的后台任务留作最终交付）；不要执行需要交互输入的命令。\n"
         "4. 每次工具调用后根据返回结果决定下一步，直至完成任务目标。\n"
         "5. 工具失败时说明可读原因并调整方案或如实汇报。\n"
         "6. 完成后直接用简洁、结构化的中文汇报结果、关键发现与产物路径，方便主 Agent 汇总。"
@@ -344,33 +356,6 @@ class SubAgentManager:
             if item.status in ("pending", "running")
         )
 
-    def _hydrate_message_for_api(self, raw: dict[str, Any]) -> dict[str, Any]:
-        attachments = raw.get("attachments")
-        if not attachments or not isinstance(attachments, list):
-            return raw
-        cleaned = {k: v for k, v in raw.items() if k != "attachments"}
-        text = str(cleaned.get("content") or "")
-        parts: list[dict[str, Any]] = []
-        if text:
-            parts.append({"type": "text", "text": text})
-        image_count = 0
-        if self.attachment_store is not None:
-            for item in attachments:
-                att_id = str((item or {}).get("id") or "")
-                if not att_id:
-                    continue
-                data_uri = self.attachment_store.to_data_uri(att_id)
-                if data_uri:
-                    parts.append(
-                        {"type": "image_url", "image_url": {"url": data_uri}}
-                    )
-                    image_count += 1
-        if image_count == 0:
-            cleaned["content"] = text or "（附带的图片暂不可用）"
-            return cleaned
-        cleaned["content"] = parts
-        return cleaned
-
     def spawn(
         self,
         *,
@@ -501,6 +486,65 @@ class SubAgentManager:
                 pass
         return record
 
+    def _has_running_background_jobs(self, record: SubAgentRecord) -> bool:
+        if (
+            self.job_manager is None
+            or record._tool_task is None
+            or not record._tool_task.background_job_ids
+        ):
+            return False
+        return any(
+            (job := self.job_manager.get(job_id)) is not None and job.status == "running"
+            for job_id in record._tool_task.background_job_ids
+        )
+
+    def has_running_jobs(self, subagent_id: str) -> bool:
+        record = self._records.get((subagent_id or "").strip())
+        return record is not None and self._has_running_background_jobs(record)
+
+    async def stop_remaining_jobs(self, subagent_id: str) -> list[str]:
+        record = self._records.get((subagent_id or "").strip())
+        if record is None:
+            return []
+        before = set(record._stopped_job_ids)
+        await self._stop_subagent_jobs(record)
+        return [jid for jid in record._stopped_job_ids if jid not in before]
+
+    async def _stop_subagent_jobs(self, record: SubAgentRecord) -> list[str]:
+        if (
+            self.job_manager is None
+            or record._tool_task is None
+            or not record._tool_task.background_job_ids
+        ):
+            return []
+        stopped_now: list[str] = []
+        for job_id in list(record._tool_task.background_job_ids):
+            job = self.job_manager.get(job_id)
+            if job is None or job.status != "running":
+                continue
+            with contextlib.suppress(Exception):
+                stopped_job = await self.job_manager.stop(job_id)
+                if (
+                    stopped_job.status != "running"
+                    and job_id not in record._stopped_job_ids
+                ):
+                    record._stopped_job_ids.append(job_id)
+                    stopped_now.append(job_id)
+        return stopped_now
+
+    def _cleanup_targets(
+        self, *, session_id: str | None = None, parent_task_id: str | None = None, stop_jobs: bool
+    ) -> list[str]:
+        targets: list[str] = []
+        for item in self._records.values():
+            if session_id is not None and item.session_id != session_id:
+                continue
+            if parent_task_id is not None and item.parent_task_id != parent_task_id:
+                continue
+            if not item.is_terminal or (stop_jobs and self._has_running_background_jobs(item)):
+                targets.append(item.subagent_id)
+        return targets
+
     async def stop_subagent(
         self,
         subagent_id: str,
@@ -512,16 +556,11 @@ class SubAgentManager:
         if record is None:
             return None
         if record.is_terminal:
+            if stop_jobs:
+                await self._stop_subagent_jobs(record)
             return record
         record.request_stop(reason=reason)
-        if (
-            record._tool_task is not None
-            and record._tool_task.current_process is not None
-            and record._tool_task.current_process.returncode is None
-        ):
-            with contextlib.suppress(Exception):
-                await terminate_process(record._tool_task.current_process)
-            record._tool_task.current_process = None
+        await _terminate_tool_process(record)
         runner = record._runner_task
         if runner is not None and not runner.done():
             try:
@@ -530,23 +569,8 @@ class SubAgentManager:
                 runner.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await runner
-        if (
-            stop_jobs
-            and self.job_manager is not None
-            and record._tool_task is not None
-            and record._tool_task.background_job_ids
-        ):
-            for job_id in list(record._tool_task.background_job_ids):
-                job = self.job_manager.get(job_id)
-                if job is None or job.status != "running":
-                    continue
-                with contextlib.suppress(Exception):
-                    stopped_job = await self.job_manager.stop(job_id)
-                    if (
-                        stopped_job.status != "running"
-                        and job_id not in record._stopped_job_ids
-                    ):
-                        record._stopped_job_ids.append(job_id)
+        if stop_jobs:
+            await self._stop_subagent_jobs(record)
         return record
 
     async def stop_for_task(
@@ -556,11 +580,7 @@ class SubAgentManager:
         reason: str | None = "子 Agent 已随主任务停止。",
         stop_jobs: bool = True,
     ) -> None:
-        targets = [
-            item.subagent_id
-            for item in self._records.values()
-            if item.parent_task_id == parent_task_id and not item.is_terminal
-        ]
+        targets = self._cleanup_targets(parent_task_id=parent_task_id, stop_jobs=stop_jobs)
         if not targets:
             return
         await asyncio.gather(
@@ -581,11 +601,7 @@ class SubAgentManager:
         cleaned = (session_id or "").strip()
         if not cleaned:
             return []
-        targets = [
-            item.subagent_id
-            for item in self._records.values()
-            if item.session_id == cleaned and not item.is_terminal
-        ]
+        targets = self._cleanup_targets(session_id=cleaned, stop_jobs=stop_jobs)
         if not targets:
             return []
         results = await asyncio.gather(
@@ -597,21 +613,14 @@ class SubAgentManager:
         )
         return [item for item in results if isinstance(item, SubAgentRecord)]
 
-    async def stop_all(self) -> None:
-        targets = [
-            item.subagent_id
-            for item in self._records.values()
-            if not item.is_terminal
-        ]
+    async def stop_all(self, *, stop_jobs: bool = True) -> None:
+        targets = self._cleanup_targets(stop_jobs=stop_jobs)
         if not targets:
             return
         await asyncio.gather(
-            *(self.stop_subagent(sub_id, stop_jobs=True) for sub_id in targets),
+            *(self.stop_subagent(sub_id, stop_jobs=stop_jobs) for sub_id in targets),
             return_exceptions=True,
         )
-
-    def get_record(self, subagent_id: str) -> SubAgentRecord | None:
-        return self._records.get((subagent_id or "").strip())
 
     def list_for_session(
         self,
@@ -866,7 +875,10 @@ class SubAgentManager:
                             parent_task, record, "subagent.updated"
                         )
 
-                hydrated = [self._hydrate_message_for_api(msg) for msg in messages]
+                hydrated = [
+                    hydrate_message_for_api(msg, self.attachment_store)
+                    for msg in messages
+                ]
                 active_registry = record._registry or self.base_registry
                 tool_definitions = active_registry.definitions()
                 stream_kwargs: dict[str, Any] = {}
@@ -1055,14 +1067,14 @@ class SubAgentManager:
             await self._notify_background_finished(record, parent_task, session)
             await self._publish_update(parent_task, record, "subagent.finished")
         finally:
-            if (
-                record._tool_task is not None
-                and record._tool_task.current_process is not None
-                and record._tool_task.current_process.returncode is None
-            ):
-                with contextlib.suppress(Exception):
-                    await terminate_process(record._tool_task.current_process)
-                record._tool_task.current_process = None
+            await _terminate_tool_process(record)
+            cleaned_jobs = await self._stop_subagent_jobs(record)
+            if cleaned_jobs:
+                logger.info(
+                    "子 Agent 结束自动清理未完成的后台任务 id=%s jobs=%s",
+                    record.subagent_id,
+                    ",".join(cleaned_jobs),
+                )
             record._done_event.set()
             logger.info(
                 "子 Agent 结束 id=%s status=%s model=%s tools=%s",

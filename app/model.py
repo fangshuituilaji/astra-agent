@@ -146,6 +146,32 @@ def _extract_usage_metrics(usage_obj: Any) -> dict[str, Any] | None:
     }
 
 
+def _strip_images_from_messages(
+    messages: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], bool]:
+    changed = False
+    cleaned: list[dict[str, Any]] = []
+    for message in messages:
+        content = message.get("content")
+        if isinstance(content, list) and any(
+            isinstance(part, dict) and part.get("type") == "image_url"
+            for part in content
+        ):
+            parts: list[Any] = []
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "image_url":
+                    parts.append(
+                        {"type": "text", "text": "（图片内容无法被当前模型解析，已省略）"}
+                    )
+                    changed = True
+                else:
+                    parts.append(part)
+            cleaned.append({**message, "content": parts})
+        else:
+            cleaned.append(message)
+    return cleaned, changed
+
+
 class ModelError(Exception):
     def __init__(self, message: str) -> None:
         super().__init__(message)
@@ -444,6 +470,15 @@ class OpenAICompatClient:
                 if "user" in attempt:
                     attempt = _without("user")
                     continue
+                messages = attempt.get("messages")
+                if isinstance(messages, list):
+                    stripped_messages, changed = _strip_images_from_messages(messages)
+                    if changed:
+                        logger.warning(
+                            "上游拒收图片输入，已省略图片内容重试 model=%s", model_name
+                        )
+                        attempt = {**attempt, "messages": stripped_messages}
+                        continue
                 raise
 
     async def _create_auxiliary_completion(

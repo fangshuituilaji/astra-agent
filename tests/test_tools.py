@@ -418,19 +418,63 @@ class FileLineIOTests(ToolTestCase):
             self.assertFalse(result.ok, extra)
             self.assertEqual(result.error.code, "invalid_arguments", extra)
 
-    def test_read_file_image_rejects_line_range_options(self):
+    def test_read_file_image_ignores_line_range_options(self):
         (self.workspace / "tiny.png").write_bytes(_TINY_PNG_BYTES)
 
-        for extra in ({"offset": 1}, {"limit": 1}, {"include_line_numbers": True}):
+        for extra in (
+            {"offset": 1},
+            {"limit": 1},
+            {"offset": 1, "limit": 10, "include_line_numbers": False},
+            {"include_line_numbers": True},
+        ):
             result = self.execute("read_file", {"path": "tiny.png", **extra})
-            self.assertFalse(result.ok, extra)
-            self.assertEqual(
-                result.error.code, "line_range_not_supported_for_image", extra
-            )
+            self.assertTrue(result.ok, extra)
+            self.assertEqual(result.data["kind"], "image", extra)
+            self.assertNotIn("numbered_content", result.data, extra)
 
         normal = self.execute("read_file", {"path": "tiny.png"})
         self.assertTrue(normal.ok)
         self.assertEqual(normal.data["kind"], "image")
+
+    def test_null_like_optional_arguments_are_treated_as_omitted(self):
+        target = self.workspace / "nullish.txt"
+        written = self.execute(
+            "write_file",
+            {
+                "path": "nullish.txt",
+                "content": "alpha\nbeta\n",
+                "mode": "write",
+                "start_line": "None",
+                "end_line": "None",
+            },
+        )
+        self.assertTrue(written.ok)
+        self.assertEqual(target.read_bytes(), b"alpha\nbeta\n")
+
+        read = self.execute(
+            "read_file",
+            {
+                "path": "nullish.txt",
+                "offset": "None",
+                "limit": "null",
+                "include_line_numbers": False,
+            },
+        )
+        self.assertTrue(read.ok)
+        self.assertEqual(read.data["content"], "alpha\nbeta\n")
+
+        inserted = self.execute(
+            "write_file",
+            {
+                "path": "nullish.txt",
+                "mode": "insert",
+                "start_line": 2,
+                "end_line": "None",
+                "content": "mid",
+            },
+        )
+        self.assertTrue(inserted.ok)
+        self.assertEqual(target.read_bytes(), b"alpha\nmid\nbeta\n")
 
     def test_read_file_detects_line_endings(self):
         cases = (
@@ -564,6 +608,20 @@ class FileLineIOTests(ToolTestCase):
         self.assertEqual(bom_bytes, b"\xef\xbb\xbf" + "甲\n丁\n丙\n".encode("utf-8"))
         self.assertEqual(bom_res.data["encoding"], "utf-8-sig")
 
+        bom_delete = self.execute(
+            "write_file",
+            {
+                "path": "bom.txt",
+                "mode": "delete",
+                "start_line": 1,
+                "end_line": 2,
+            },
+        )
+        self.assertTrue(bom_delete.ok)
+        self.assertTrue(bom_target.read_bytes().startswith(b"\xef\xbb\xbf"))
+        self.assertEqual(bom_target.read_bytes(), b"\xef\xbb\xbf" + "丙\n".encode("utf-8"))
+        self.assertEqual(bom_delete.data["encoding"], "utf-8-sig")
+
         gbk_target = self.workspace / "gbk.txt"
         gbk_original = "第一行\n第二行\n第三行\n".encode("gbk")
         gbk_target.write_bytes(gbk_original)
@@ -616,7 +674,7 @@ class FileLineIOTests(ToolTestCase):
         self.assertEqual(at_mid.data["total_lines"], 5)
         self.assertEqual(target.read_bytes(), b"top\nm1\nm2\na\nb\n")
 
-        bad_end = self.execute(
+        ignored_end = self.execute(
             "write_file",
             {
                 "path": "ins.txt",
@@ -626,9 +684,9 @@ class FileLineIOTests(ToolTestCase):
                 "content": "x",
             },
         )
-        self.assertFalse(bad_end.ok)
-        self.assertEqual(bad_end.error.code, "invalid_arguments")
-        self.assertEqual(target.read_bytes(), b"top\nm1\nm2\na\nb\n")
+        self.assertTrue(ignored_end.ok)
+        self.assertIsNone(ignored_end.data["end_line"])
+        self.assertEqual(target.read_bytes(), b"x\ntop\nm1\nm2\na\nb\n")
 
         no_eol = self.workspace / "append_no_eol.txt"
         no_eol.write_bytes(b"a\nb")

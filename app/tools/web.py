@@ -13,7 +13,7 @@ import httpx
 from pydantic import BaseModel, Field, field_validator
 
 from app.config import get_deepseek_api_key, is_valid_deepseek_api_key
-from app.tools.base import ToolContext, ToolError
+from app.tools.base import ToolContext, ToolError, truncate_utf8_bytes
 from app.tools.registry import ToolSpec
 
 
@@ -137,21 +137,6 @@ class FetchUrlArgs(BaseModel):
     @classmethod
     def _validate_url(cls, value: str) -> str:
         return validate_fetch_url(value)
-
-
-def truncate_utf8_bytes(text: str, max_bytes: int) -> str:
-    if max_bytes <= 0:
-        return ""
-    encoded = text.encode("utf-8")
-    if len(encoded) <= max_bytes:
-        return text
-    cut = encoded[:max_bytes]
-    while cut:
-        try:
-            return cut.decode("utf-8")
-        except UnicodeDecodeError as exc:
-            cut = cut[: exc.start]
-    return ""
 
 
 def _serialized_result_bytes(data: dict[str, Any]) -> int:

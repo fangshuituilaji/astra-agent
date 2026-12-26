@@ -4,7 +4,6 @@ import asyncio
 import copy
 import json
 import os
-import re
 import tempfile
 import threading
 import time
@@ -581,7 +580,7 @@ class ApiTestCase(unittest.TestCase):
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
         )
         blue_png = base64.b64decode(
-            "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mNk+M9QzwAEjAwMAC6GAwH4x4nXAAAAAElFTkSuQmCC"
+            "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4nGNgYPgPRmAKABf2A/1+6zfzAAAAAElFTkSuQmCC"
         )
         plot_path = Path(self.workspace) / "plot.png"
         plot_path.write_bytes(red_png)

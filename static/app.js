@@ -222,7 +222,6 @@
   const DEFAULT_CONTEXT_WINDOW = 128000;
   const SCROLL_BOTTOM_THRESHOLD = 180;
   const AUTO_REATTACH_THRESHOLD = 24;
-  const STREAM_FLUSH_INTERVAL_MS = 75;
   const SUBAGENT_DETAIL_THROTTLE_MS = 1000;
 
   const STATUS = {
@@ -288,6 +287,7 @@
   let typingEl = null;
   let toolCount = 0;
   const toolCards = new Map();
+  const toolOutputText = new WeakMap();
   const thinkingCards = new Map();
   const streamingMessages = new Map();
   const renderedSteerIds = new Set();
@@ -352,7 +352,6 @@
   let subagentRefreshSeq = 0;
   let jobLogActiveRequest = null;
   let jobLogReloadQueued = false;
-  let bulkTranscriptRenderDepth = 0;
   let streamingRenderCostMs = 0;
   let streamingSkipFrames = 0;
   const sessionDrafts = new Map();
@@ -409,12 +408,6 @@
 
   function icon(id) {
     return `<svg><use href="#${id}"/></svg>`;
-  }
-
-  function escapeHtml(value) {
-    return String(value).replace(/[&<>"']/g, (char) => ({
-      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-    }[char]));
   }
 
   function truncate(value, length) {
@@ -682,9 +675,9 @@
     }
   }
 
-  function syncScrollBottomBtn() {
+  function syncScrollBottomBtn(distance = null) {
     if (!scrollBottomBtn || !messagesEl) return;
-    const shouldShow = isChatScrollActive() && distanceFromBottom() >= SCROLL_BOTTOM_THRESHOLD;
+    const shouldShow = isChatScrollActive() && (typeof distance === "number" ? distance : distanceFromBottom()) >= SCROLL_BOTTOM_THRESHOLD;
     if (!shouldShow && document.activeElement === scrollBottomBtn && typeof scrollBottomBtn.blur === "function") {
       scrollBottomBtn.blur();
     }
@@ -722,7 +715,7 @@
     }
     lastKnownScrollTop = currentTop;
     maybePrependHistory(currentTop, previousTop);
-    syncScrollBottomBtn();
+    syncScrollBottomBtn(distance);
   }
 
   function appendTimelineNode(node) {
@@ -3772,9 +3765,14 @@
     }
     head.addEventListener("click", () => {
       const body = wrapper.querySelector(".tool-body");
-      if (!body || !body.textContent.trim()) return;
+      const outputText = toolOutputText.get(wrapper) || "";
+      if (!body || !outputText.trim()) return;
       const willOpen = !wrapper.classList.contains("open");
-      body.hidden = false;
+      if (willOpen && body.dataset.loaded !== "1") {
+        body.textContent = outputText;
+        body.dataset.loaded = "1";
+      }
+      body.hidden = !willOpen;
       wrapper.classList.toggle("open", willOpen);
       syncScrollBottomBtn();
     });
@@ -3817,9 +3815,11 @@
     if (meta) meta.textContent = "";
     const body = wrapper.querySelector(".tool-body");
     const outputText = formatToolOutput(payload.name, payload.data, payload.error);
+    toolOutputText.set(wrapper, outputText);
     body.className = `tool-body${status === "error" ? " error" : ""}`;
-    body.textContent = outputText;
-    body.hidden = !outputText.trim();
+    body.textContent = "";
+    body.dataset.loaded = "";
+    body.hidden = true;
     wrapper.classList.toggle("no-body", !outputText.trim());
     wrapper.classList.remove("open");
     if (payload.arguments && typeof payload.arguments === "object") {
@@ -4015,16 +4015,6 @@
       wrapper.classList.remove("open");
       head.setAttribute("aria-expanded", "false");
     });
-  }
-
-  function renderTranscriptItems(items, renderer = renderTranscriptItem) {
-    if (!Array.isArray(items) || !items.length) return;
-    bulkTranscriptRenderDepth += 1;
-    try {
-      items.forEach((item, index) => renderer(item, index));
-    } finally {
-      bulkTranscriptRenderDepth = Math.max(0, bulkTranscriptRenderDepth - 1);
-    }
   }
 
   function renderTranscriptItem(item) {
@@ -4608,7 +4598,6 @@
 
   function syncModelControlsDisabled() {
     const busy = running || savingModels || refreshingModels;
-    const hasModels = Boolean(lastModelState && Array.isArray(lastModelState.models) && lastModelState.models.length);
     const title = running ? "任务运行中，暂不可切换模型" : "";
     if (busy && pickerOpen) closeModelPicker();
     if (modelPickerTrigger) {

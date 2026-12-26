@@ -21,7 +21,12 @@ from unittest import mock
 
 from fastapi.testclient import TestClient
 
-from app.attachments import AttachmentError, AttachmentStore, detect_image_info
+from app.attachments import (
+    AttachmentError,
+    AttachmentStore,
+    detect_image_info,
+    hydrate_message_for_api,
+)
 from app.background_jobs import BackgroundJobManager
 from app.config import Settings
 from app.main import create_app
@@ -156,6 +161,40 @@ class AttachmentAndReadImageTests(unittest.IsolatedAsyncioTestCase):
     def test_invalid_image_bytes_rejected(self):
         with self.assertRaises(AttachmentError):
             self.store.save_bytes(b"not an image at all", filename="fake.png")
+
+    def test_corrupt_image_bytes_rejected_and_omitted_from_model_history(self):
+        corrupt = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nH8AAAAASUVORK5CYII="
+        )
+        with self.assertRaises(AttachmentError) as ctx:
+            self.store.save_bytes(corrupt, filename="corrupt.png")
+        self.assertEqual(ctx.exception.code, "invalid_image")
+
+        info = self.store.save_bytes(make_test_png(8, 6), filename="ok.png")
+        found = self.store.get_file(info.id)
+        assert found is not None
+        blob_path, _ = found
+        blob_path.write_bytes(corrupt)
+        self.assertIsNone(self.store.to_data_uri(info.id))
+        hydrated = hydrate_message_for_api(
+            {"role": "user", "content": "看这张图", "attachments": [{"id": info.id}]},
+            self.store,
+        )
+        self.assertEqual(hydrated["content"], "看这张图")
+        self.assertNotIn("attachments", hydrated)
+
+    async def test_read_file_rejects_corrupt_image_bytes(self):
+        corrupt = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nH8AAAAASUVORK5CYII="
+        )
+        (self.workspace / "corrupt.png").write_bytes(corrupt)
+        result = await self.registry.execute(
+            "read_file",
+            {"path": "corrupt.png"},
+            ToolContext(workspace=str(self.workspace), attachment_store=self.store),
+        )
+        self.assertFalse(result.ok)
+        self.assertEqual(result.error.code, "invalid_image")
 
     async def test_read_file_reads_image_and_respects_workspace_boundary(self):
         img_path = self.workspace / "diagram.png"

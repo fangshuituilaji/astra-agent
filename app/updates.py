@@ -539,6 +539,18 @@ def stage_update_worker(
     return worker_state
 
 
+def _restart_installed_app(
+    payload: dict[str, Any],
+    runner: Callable[..., Any],
+    launcher: Callable[[list[str]], Any] | None,
+) -> None:
+    if payload["platform"] == "darwin":
+        runner(["open", "-n", str(payload["install_dir"])], check=True, capture_output=True, text=True)
+    elif payload["platform"] == "win32":
+        launch = launcher or (lambda command: subprocess.Popen(command, close_fds=True))
+        launch([str(Path(payload["install_dir"]) / "Astra.exe")])
+
+
 def run_update_worker(
     state_file: Path,
     *,
@@ -575,11 +587,7 @@ def run_update_worker(
         except Exception:
             pass
         try:
-            if payload["platform"] == "darwin":
-                runner(["open", "-n", str(payload["install_dir"])], check=True, capture_output=True, text=True)
-            elif payload["platform"] == "win32":
-                launch = launcher or (lambda command: subprocess.Popen(command, close_fds=True))
-                launch([str(Path(payload["install_dir"]) / "Astra.exe")])
+            _restart_installed_app(payload, runner, launcher)
         except Exception:
             result["restart_error"] = "更新失败且旧版本重启失败"
             _atomic_json(state_file, result)
@@ -636,11 +644,7 @@ def run_update_worker(
         except (OSError, ValueError):
             pass
         try:
-            if payload["platform"] == "darwin":
-                runner(["open", "-n", str(payload["install_dir"])], check=True, capture_output=True, text=True)
-            elif payload["platform"] == "win32":
-                launch = launcher or (lambda command: subprocess.Popen(command, close_fds=True))
-                launch([str(Path(payload["install_dir"]) / "Astra.exe")])
+            _restart_installed_app(payload, runner, launcher)
         except Exception:
             result["restart_error"] = "更新完成但新版本启动失败"
             _atomic_json(state_file, result)

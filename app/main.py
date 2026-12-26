@@ -221,6 +221,19 @@ def create_app(
         else user_mcp_config_file()
     )
     attachment_store = AttachmentStore(resolved_attachments_dir)
+
+    def _resolve_attachments(att_ids: list[str]) -> list[dict[str, Any]] | JSONResponse:
+        resolved: list[dict[str, Any]] = []
+        for att_id in att_ids:
+            info = attachment_store.get_meta(att_id)
+            if info is None:
+                return JSONResponse(
+                    status_code=400,
+                    content=_error_detail(f"图片附件不存在或已失效：{att_id}"),
+                )
+            resolved.append(info.to_dict())
+        return resolved
+
     job_manager = BackgroundJobManager(resolved_jobs_dir)
     resolved_mcp_manager = mcp_manager or McpManager(
         config_file=resolved_mcp_config_file,
@@ -1271,15 +1284,9 @@ def create_app(
                 content=_error_detail(exc.message),
             )
 
-        resolved_attachments: list[dict[str, Any]] = []
-        for att_id in payload.attachments:
-            info = attachment_store.get_meta(att_id)
-            if info is None:
-                return JSONResponse(
-                    status_code=400,
-                    content=_error_detail(f"图片附件不存在或已失效：{att_id}"),
-                )
-            resolved_attachments.append(info.to_dict())
+        resolved_attachments = _resolve_attachments(payload.attachments)
+        if isinstance(resolved_attachments, JSONResponse):
+            return resolved_attachments
 
         try:
             task = task_manager.create_task(
@@ -1533,15 +1540,9 @@ def create_app(
 
     @app.post("/api/tasks/{task_id}/steer", status_code=202)
     async def steer_task(task_id: str, payload: TaskSteerRequest) -> Any:
-        resolved_attachments: list[dict[str, Any]] = []
-        for att_id in payload.attachments:
-            info = attachment_store.get_meta(att_id)
-            if info is None:
-                return JSONResponse(
-                    status_code=400,
-                    content=_error_detail(f"图片附件不存在或已失效：{att_id}"),
-                )
-            resolved_attachments.append(info.to_dict())
+        resolved_attachments = _resolve_attachments(payload.attachments)
+        if isinstance(resolved_attachments, JSONResponse):
+            return resolved_attachments
         try:
             task, steer = await task_manager.steer_task(
                 task_id,

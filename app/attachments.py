@@ -10,6 +10,7 @@ import struct
 from typing import Any
 from urllib.parse import unquote
 from uuid import uuid4
+import zlib
 
 from app.sessions import atomic_write_bytes, atomic_write_text
 
@@ -122,6 +123,182 @@ def detect_image_info(data: bytes) -> tuple[str, str, int | None, int | None] | 
     return None
 
 
+def _validate_png(data: bytes) -> bool:
+    pos = 8
+    size = len(data)
+    header: tuple[int, int, int, int, int] | None = None
+    idat = bytearray()
+    seen_iend = False
+    while pos + 12 <= size:
+        length = struct.unpack(">I", data[pos:pos + 4])[0]
+        kind = data[pos + 4:pos + 8]
+        end = pos + 12 + length
+        if end > size:
+            return False
+        body = data[pos + 8:pos + 8 + length]
+        expected_crc = struct.unpack(">I", data[pos + 8 + length:end])[0]
+        if zlib.crc32(kind + body) & 0xFFFFFFFF != expected_crc:
+            return False
+        if header is None:
+            if kind != b"IHDR" or length != 13:
+                return False
+            width, height, bit_depth, color_type, _comp, _filt, interlace = struct.unpack(
+                ">IIBBBBB", body
+            )
+            if width <= 0 or height <= 0:
+                return False
+            header = (width, height, bit_depth, color_type, interlace)
+        elif kind == b"IDAT":
+            idat.extend(body)
+        elif kind == b"IEND":
+            seen_iend = True
+            break
+        pos = end
+    if header is None or not seen_iend or not idat:
+        return False
+    try:
+        raw = zlib.decompress(bytes(idat))
+    except zlib.error:
+        return False
+    width, height, bit_depth, color_type, interlace = header
+    if interlace == 0:
+        channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(color_type)
+        if channels is None or bit_depth not in (1, 2, 4, 8, 16):
+            return False
+        row_bytes = (width * channels * bit_depth + 7) // 8
+        if len(raw) != height * (row_bytes + 1):
+            return False
+    return True
+
+
+def _validate_jpeg(data: bytes) -> bool:
+    eoi = data.rfind(b"\xff\xd9")
+    if eoi < 4:
+        return False
+    end = eoi + 2
+    pos = 2
+    saw_frame = False
+    while pos < end:
+        if data[pos] != 0xFF:
+            return False
+        while pos < end and data[pos] == 0xFF:
+            pos += 1
+        if pos >= end:
+            return False
+        marker = data[pos]
+        pos += 1
+        if marker == 0xD9:
+            return saw_frame
+        if marker == 0xD8 or marker == 0x01 or 0xD0 <= marker <= 0xD7:
+            continue
+        if pos + 2 > end:
+            return False
+        seg_len = struct.unpack(">H", data[pos:pos + 2])[0]
+        if seg_len < 2 or pos + seg_len > end:
+            return False
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            saw_frame = True
+        if marker == 0xDA:
+            return saw_frame
+        pos += seg_len
+    return False
+
+
+def _validate_gif(data: bytes) -> bool:
+    if len(data) < 14 or data[:6] not in (b"GIF87a", b"GIF89a"):
+        return False
+    width, height = struct.unpack("<HH", data[6:10])
+    if width == 0 or height == 0:
+        return False
+    pos = 13
+    packed = data[10]
+    if packed & 0x80:
+        pos += 3 * (1 << ((packed & 0x07) + 1))
+
+    def _skip_blocks(start: int) -> int:
+        p = start
+        while p < len(data):
+            block = data[p]
+            p += 1
+            if block == 0:
+                return p
+            p += block
+        return -1
+
+    while pos < len(data):
+        block = data[pos]
+        pos += 1
+        if block == 0x3B:
+            return True
+        if block == 0x21:
+            if pos >= len(data):
+                return False
+            pos = _skip_blocks(pos + 1)
+        elif block == 0x2C:
+            if pos + 9 > len(data):
+                return False
+            local_packed = data[pos + 8]
+            pos += 9
+            if local_packed & 0x80:
+                pos += 3 * (1 << ((local_packed & 0x07) + 1))
+            if pos >= len(data):
+                return False
+            pos = _skip_blocks(pos + 1)
+        else:
+            return False
+        if pos < 0:
+            return False
+    return False
+
+
+def _validate_webp(data: bytes) -> bool:
+    if len(data) < 12:
+        return False
+    declared = struct.unpack("<I", data[4:8])[0] + 8
+    if declared != len(data):
+        return False
+    pos = 12
+    seen_chunk = False
+    while pos < declared:
+        if pos + 8 > declared:
+            return False
+        chunk_size = struct.unpack("<I", data[pos + 4:pos + 8])[0]
+        pos += 8 + chunk_size + (chunk_size & 1)
+        if pos > declared:
+            return False
+        seen_chunk = True
+    return seen_chunk and pos == declared
+
+
+def _validate_bmp(data: bytes) -> bool:
+    if len(data) < 26:
+        return False
+    declared = struct.unpack("<I", data[2:6])[0]
+    if declared and declared != len(data):
+        return False
+    offset = struct.unpack("<I", data[10:14])[0]
+    dib_size = struct.unpack("<I", data[14:18])[0]
+    return 12 <= dib_size <= 124 and 14 + dib_size <= len(data) and offset < len(data)
+
+
+def is_valid_image_data(data: bytes) -> bool:
+    detected = detect_image_info(data)
+    if detected is None:
+        return False
+    mime_type = detected[0]
+    if mime_type == "image/png":
+        return _validate_png(data)
+    if mime_type == "image/jpeg":
+        return _validate_jpeg(data)
+    if mime_type == "image/gif":
+        return _validate_gif(data)
+    if mime_type == "image/webp":
+        return _validate_webp(data)
+    if mime_type == "image/bmp":
+        return _validate_bmp(data)
+    return False
+
+
 def _clean_filename(raw: str | None, ext: str) -> str:
     base = os.path.basename((raw or "").strip())
     base = re.sub(r"[\x00-\x1f<>:\"/\\|?*]", "_", base).strip(" .")
@@ -163,6 +340,7 @@ class AttachmentInfo:
 class AttachmentStore:
     def __init__(self, attachments_dir: Path) -> None:
         self.attachments_dir = Path(attachments_dir).resolve()
+        self._blob_validity: dict[tuple[str, int, int], bool] = {}
 
     def _meta_path(self, attachment_id: str) -> Path:
         if not is_valid_attachment_id(attachment_id):
@@ -186,6 +364,11 @@ class AttachmentStore:
             raise AttachmentError(
                 "unsupported_image",
                 "仅支持 PNG、JPEG、WEBP、GIF、BMP 格式的有效图片文件。",
+            )
+        if not is_valid_image_data(data):
+            raise AttachmentError(
+                "invalid_image",
+                "图片文件已损坏或无法解码，请更换有效的图片文件后重试。",
             )
         mime_type, ext, width, height = detected
         attachment_id = f"img_{uuid4().hex[:20]}"
@@ -269,8 +452,16 @@ class AttachmentStore:
             return None
         blob_path, info = found
         try:
+            stat = blob_path.stat()
             raw = blob_path.read_bytes()
         except OSError:
+            return None
+        cache_key = (str(blob_path), stat.st_mtime_ns, stat.st_size)
+        valid = self._blob_validity.get(cache_key)
+        if valid is None:
+            valid = is_valid_image_data(raw)
+            self._blob_validity[cache_key] = valid
+        if not valid:
             return None
         encoded = base64.b64encode(raw).decode("ascii")
         return f"data:{info.mime_type};base64,{encoded}"
@@ -278,6 +469,34 @@ class AttachmentStore:
 
 _FENCED_CODE_RE = re.compile(r"```[\s\S]*?```|~~~[\s\S]*?~~~")
 _MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\s*\(([^)\r\n]+)\)")
+
+
+def hydrate_message_for_api(
+    raw: dict[str, Any], attachment_store: "AttachmentStore | None"
+) -> dict[str, Any]:
+    attachments = raw.get("attachments")
+    if not attachments or not isinstance(attachments, list):
+        return raw
+    cleaned = {k: v for k, v in raw.items() if k != "attachments"}
+    text = str(cleaned.get("content") or "")
+    parts: list[dict[str, Any]] = []
+    if text:
+        parts.append({"type": "text", "text": text})
+    image_count = 0
+    if attachment_store is not None:
+        for item in attachments:
+            att_id = str((item or {}).get("id") or "")
+            if not att_id:
+                continue
+            data_uri = attachment_store.to_data_uri(att_id)
+            if data_uri:
+                parts.append({"type": "image_url", "image_url": {"url": data_uri}})
+                image_count += 1
+    if image_count == 0:
+        cleaned["content"] = text or "（附带的图片暂不可用）"
+        return cleaned
+    cleaned["content"] = parts
+    return cleaned
 
 
 def _extract_markdown_image_target(raw_inside: str) -> str:

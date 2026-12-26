@@ -599,7 +599,7 @@ def uninstall_application(
 
     resolved_target = target_dir.expanduser().resolve()
     resolved_home = (user_home or default_user_home()).expanduser().resolve()
-    meta = _validate_uninstall_target(resolved_target)
+    _validate_uninstall_target(resolved_target)
     if remove_user_data:
         _validate_user_data_directory(resolved_home, resolved_target)
     desktop_lnk = desktop_lnk or desktop_shortcut_path()
@@ -664,6 +664,45 @@ def launch_installed_app(target_dir: Path) -> None:
     subprocess.Popen([str(exe)], cwd=str(target_dir), close_fds=True)
 
 
+def _create_gui_root(tk: Any, title: str) -> Any:
+    root = tk.Tk()
+    root.title(title)
+    root.resizable(False, False)
+    root.configure(bg="#f5f6f8")
+    icon_file = default_icon_path()
+    if icon_file and os.name == "nt":
+        try:
+            root.iconbitmap(str(icon_file))
+        except Exception:
+            pass
+    return root
+
+
+def _build_gui_footer(root: Any, tk: Any, ttk: Any, action_label: str) -> tuple[Any, Any]:
+    footer = tk.Frame(root, bg="#ffffff", padx=24, pady=12)
+    footer.pack(fill="x", side="bottom")
+    tk.Frame(root, height=1, bg="#e7e9ee").pack(fill="x", side="bottom")
+    cancel_btn = ttk.Button(footer, text="取消", command=root.destroy)
+    cancel_btn.pack(side="right")
+    action_btn = ttk.Button(footer, text=action_label)
+    action_btn.pack(side="right", padx=(0, 8))
+    return cancel_btn, action_btn
+
+
+def _run_gui_window(
+    root: Any, *, min_width: int, min_height: int, auto_close_ms: int | None
+) -> int:
+    root.update_idletasks()
+    win_w = max(min_width, root.winfo_reqwidth() + 16)
+    win_h = max(min_height, root.winfo_reqheight() + 16)
+    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+    root.geometry(f"{win_w}x{win_h}+{max(0, (sw - win_w) // 2)}+{max(0, (sh - win_h) // 2)}")
+    if auto_close_ms is not None:
+        root.after(auto_close_ms, root.destroy)
+    root.mainloop()
+    return 0
+
+
 def run_install_gui(
     initial_dir: Path | None = None,
     *,
@@ -685,16 +724,7 @@ def run_install_gui(
     )
     user_home = default_user_home()
 
-    root = tk.Tk()
-    root.title(f"{APP_NAME} v{APP_VERSION} {'更新安装程序' if is_upgrade else '安装程序'}")
-    root.resizable(False, False)
-    root.configure(bg="#f5f6f8")
-    icon_file = default_icon_path()
-    if icon_file and os.name == "nt":
-        try:
-            root.iconbitmap(str(icon_file))
-        except Exception:
-            pass
+    root = _create_gui_root(tk, f"{APP_NAME} v{APP_VERSION} {'更新安装程序' if is_upgrade else '安装程序'}")
 
     header = tk.Frame(root, bg="#ffffff", padx=24, pady=18)
     header.pack(fill="x")
@@ -784,18 +814,10 @@ def run_install_gui(
         anchor="w",
     ).pack(fill="x")
 
-    footer = tk.Frame(root, bg="#ffffff", padx=24, pady=12)
-    footer.pack(fill="x", side="bottom")
-    tk.Frame(root, height=1, bg="#e7e9ee").pack(fill="x", side="bottom")
-
     state = {"busy": False, "done": False, "target": chosen_default}
 
-    cancel_btn = ttk.Button(footer, text="取消", command=root.destroy)
-    cancel_btn.pack(side="right")
-
     action_label = "立即更新" if is_upgrade else "开始安装"
-    install_btn = ttk.Button(footer, text=action_label)
-    install_btn.pack(side="right", padx=(0, 8))
+    cancel_btn, install_btn = _build_gui_footer(root, tk, ttk, action_label)
 
     def set_progress(percent: int, msg: str) -> None:
         root.after(0, lambda: (progress.configure(value=percent), status_var.set(msg)))
@@ -859,15 +881,7 @@ def run_install_gui(
 
     install_btn.configure(command=on_install)
 
-    root.update_idletasks()
-    win_w = max(560, root.winfo_reqwidth() + 16)
-    win_h = max(430, root.winfo_reqheight() + 16)
-    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-    root.geometry(f"{win_w}x{win_h}+{max(0, (sw - win_w) // 2)}+{max(0, (sh - win_h) // 2)}")
-    if auto_close_ms is not None:
-        root.after(auto_close_ms, root.destroy)
-    root.mainloop()
-    return 0
+    return _run_gui_window(root, min_width=560, min_height=430, auto_close_ms=auto_close_ms)
 
 
 def run_uninstall_gui(
@@ -879,16 +893,7 @@ def run_uninstall_gui(
     from tkinter import messagebox, ttk
 
     user_home = default_user_home()
-    root = tk.Tk()
-    root.title(f"卸载 {APP_NAME}")
-    root.resizable(False, False)
-    root.configure(bg="#f5f6f8")
-    icon_file = default_icon_path()
-    if icon_file and os.name == "nt":
-        try:
-            root.iconbitmap(str(icon_file))
-        except Exception:
-            pass
+    root = _create_gui_root(tk, f"卸载 {APP_NAME}")
 
     body = tk.Frame(root, bg="#f5f6f8", padx=24, pady=20)
     body.pack(fill="both", expand=True)
@@ -929,13 +934,7 @@ def run_uninstall_gui(
         anchor="w",
     ).pack(fill="x")
 
-    footer = tk.Frame(root, bg="#ffffff", padx=24, pady=12)
-    footer.pack(fill="x", side="bottom")
-    tk.Frame(root, height=1, bg="#e7e9ee").pack(fill="x", side="bottom")
-    cancel_btn = ttk.Button(footer, text="取消", command=root.destroy)
-    cancel_btn.pack(side="right")
-    action_btn = ttk.Button(footer, text="开始卸载")
-    action_btn.pack(side="right", padx=(0, 8))
+    cancel_btn, action_btn = _build_gui_footer(root, tk, ttk, "开始卸载")
 
     def set_progress(percent: int, msg: str) -> None:
         root.after(0, lambda: (progress.configure(value=percent), status_var.set(msg)))
@@ -976,15 +975,7 @@ def run_uninstall_gui(
 
     action_btn.configure(command=on_uninstall)
 
-    root.update_idletasks()
-    win_w = max(500, root.winfo_reqwidth() + 16)
-    win_h = max(290, root.winfo_reqheight() + 16)
-    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-    root.geometry(f"{win_w}x{win_h}+{max(0, (sw - win_w) // 2)}+{max(0, (sh - win_h) // 2)}")
-    if auto_close_ms is not None:
-        root.after(auto_close_ms, root.destroy)
-    root.mainloop()
-    return 0
+    return _run_gui_window(root, min_width=500, min_height=290, auto_close_ms=auto_close_ms)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -1001,6 +992,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _lookup_installed_registry(
+    reg_key: str | None,
+) -> tuple[dict[str, str] | None, str | None]:
+    registry_candidates = dict.fromkeys(
+        filter(None, (reg_key, LEGACY_UNINSTALL_REG_SUBKEY if reg_key == UNINSTALL_REG_SUBKEY else None))
+    )
+    for candidate in registry_candidates:
+        existing = read_install_registry(candidate)
+        if existing is not None:
+            return existing, candidate
+    return None, reg_key
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     exe_name = Path(sys.executable).name.lower() if getattr(sys, "frozen", False) else ""
@@ -1009,15 +1013,7 @@ def main(argv: list[str] | None = None) -> int:
     reg_key = None if args.no_registry else args.reg_key
 
     if uninstall_mode:
-        existing = None
-        registry_candidates = dict.fromkeys(
-            filter(None, (reg_key, LEGACY_UNINSTALL_REG_SUBKEY if reg_key == UNINSTALL_REG_SUBKEY else None))
-        )
-        for candidate in registry_candidates:
-            existing = read_install_registry(candidate)
-            if existing is not None:
-                reg_key = candidate
-                break
+        existing, reg_key = _lookup_installed_registry(reg_key)
         if args.install_dir:
             target = Path(args.install_dir).expanduser().resolve()
         elif existing and existing.get("InstallLocation"):
@@ -1045,15 +1041,7 @@ def main(argv: list[str] | None = None) -> int:
         return run_uninstall_gui(target)
 
     if args.silent:
-        existing = None
-        registry_candidates = dict.fromkeys(
-            filter(None, (reg_key, LEGACY_UNINSTALL_REG_SUBKEY if reg_key == UNINSTALL_REG_SUBKEY else None))
-        )
-        for candidate in registry_candidates:
-            existing = read_install_registry(candidate)
-            if existing is not None:
-                reg_key = candidate
-                break
+        existing, reg_key = _lookup_installed_registry(reg_key)
         if args.install_dir:
             target = Path(args.install_dir).expanduser().resolve()
         elif existing and existing.get("InstallLocation"):

@@ -18,7 +18,6 @@ from fastapi.testclient import TestClient
 from app.agent import AgentRunner
 from app.compaction import (
     COMPACTION_SYSTEM_PROMPT,
-    DEFAULT_COMPACTION_CONFIG,
     calculate_compaction_threshold,
     normalize_compaction_config,
     serialize_history_for_compaction,
@@ -27,16 +26,14 @@ from app.config import Settings, user_config_file
 from app.main import create_app
 from app.model import (
     COMPACTION_MAX_OUTPUT_TOKENS,
-    COMPACTION_TIMEOUT_SECONDS,
     EndpointConfig,
     ModelError,
     ModelReply,
     OpenAICompatClient,
 )
-from app.model_manager import ModelManager, ModelSelection
 from app.schemas import ToolCallRequest
 from app.sessions import SessionStore
-from app.tasks import Session, TaskManager
+from app.tasks import TaskManager
 from app.tools.registry import build_default_registry
 
 

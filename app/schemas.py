@@ -16,6 +16,15 @@ PERMISSION_MODE_BYPASS = "bypass"
 PERMISSION_MODES = (PERMISSION_MODE_AUTO, PERMISSION_MODE_BYPASS)
 
 
+def _clean_attachment_ids(value: list[str]) -> list[str]:
+    cleaned: list[str] = []
+    for item in value:
+        text = str(item or "").strip()
+        if text and text not in cleaned:
+            cleaned.append(text)
+    return cleaned
+
+
 class TaskState(str, Enum):
     PENDING = "pending"
     RUNNING = "running"
@@ -59,12 +68,7 @@ class TaskCreateRequest(BaseModel):
     @field_validator("attachments")
     @classmethod
     def clean_attachments(cls, value: list[str]) -> list[str]:
-        cleaned: list[str] = []
-        for item in value:
-            text = str(item or "").strip()
-            if text and text not in cleaned:
-                cleaned.append(text)
-        return cleaned
+        return _clean_attachment_ids(value)
 
     @model_validator(mode="after")
     def require_prompt_or_attachments(self) -> "TaskCreateRequest":
@@ -85,12 +89,7 @@ class TaskSteerRequest(BaseModel):
     @field_validator("attachments")
     @classmethod
     def clean_attachments(cls, value: list[str]) -> list[str]:
-        cleaned: list[str] = []
-        for item in value:
-            text = str(item or "").strip()
-            if text and text not in cleaned:
-                cleaned.append(text)
-        return cleaned
+        return _clean_attachment_ids(value)
 
     @model_validator(mode="after")
     def require_prompt_or_attachments(self) -> "TaskSteerRequest":

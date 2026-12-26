@@ -4,7 +4,6 @@ import asyncio
 import copy
 import json
 import os
-import shutil
 import struct
 import subprocess
 import sys
@@ -42,7 +41,6 @@ from tests.test_scroll_bottom import (
     STYLES_CSS,
     _find_by_id,
     _find_first_by_class,
-    _node_classes,
     _parse_html_tree,
     _walk_elements,
     run_app_js_scenario,

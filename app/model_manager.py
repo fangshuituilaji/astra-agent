@@ -691,11 +691,6 @@ class ModelManager:
             return info.label
         return self.active_model_label(sel)
 
-    def active_auxiliary_model_id(
-        self, selection: ModelSelection | None = None
-    ) -> str | None:
-        return self.active_compaction_model_id(selection) or self.active_title_model_id(selection)
-
     def active_compaction_model_id(
         self, selection: ModelSelection | None = None
     ) -> str | None:

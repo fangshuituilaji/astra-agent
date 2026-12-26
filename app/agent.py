@@ -7,7 +7,7 @@ import logging
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, TypeVar
 from uuid import uuid4
 
-from app.attachments import snapshot_markdown_workspace_images
+from app.attachments import hydrate_message_for_api, snapshot_markdown_workspace_images
 from app.compaction import (
     build_handover_messages,
     compute_compaction_metrics,
@@ -467,26 +467,14 @@ class AgentRunner:
                 )
                 return
         except TaskStopped:
-            await self._safe_stop_subagents(stop_session=True)
-            await self._finalize_partial_stream()
-            await self._safe_cancel_thinking()
-            await self._safe_cancel_title()
-            self.session.close_running_tools(
-                message="任务已停止，工具调用未完成。",
-                code="stopped",
-            )
-            self.session.record_notice(task.id, "stopped", "任务已停止。")
-            await self._publish_context_usage(streaming=False)
+            await self._finalize_stopped_task()
             await self._finish(
                 TaskState.STOPPED,
                 "task.stopped",
                 {"message": "任务已停止。"},
             )
         except ModelError as exc:
-            await self._safe_stop_subagents()
-            await self._finalize_partial_stream()
-            await self._safe_cancel_thinking()
-            await self._safe_cancel_title()
+            await self._teardown_stream()
             task.error = exc.message
             self.session.close_running_tools(
                 message=exc.message or "模型请求失败，工具调用未完成。",
@@ -500,17 +488,8 @@ class AgentRunner:
                 {"message": exc.message},
             )
         except asyncio.CancelledError:
-            await self._safe_stop_subagents(stop_session=True)
-            await self._finalize_partial_stream()
-            await self._safe_cancel_thinking()
-            await self._safe_cancel_title()
-            self.session.close_running_tools(
-                message="任务已停止，工具调用未完成。",
-                code="stopped",
-            )
+            await self._finalize_stopped_task()
             task.error = "任务已停止。"
-            self.session.record_notice(task.id, "stopped", "任务已停止。")
-            await self._publish_context_usage(streaming=False)
             await self._finish(
                 TaskState.STOPPED,
                 "task.stopped",
@@ -524,10 +503,7 @@ class AgentRunner:
                 type(exc).__name__,
                 exc_info=True,
             )
-            await self._safe_stop_subagents()
-            await self._finalize_partial_stream()
-            await self._safe_cancel_thinking()
-            await self._safe_cancel_title()
+            await self._teardown_stream()
             message = f"任务执行异常：{type(exc).__name__}"
             task.error = message
             self.session.close_running_tools(
@@ -550,32 +526,20 @@ class AgentRunner:
                 task.tool_count,
             )
 
-    def _hydrate_message_for_api(self, raw: dict[str, Any]) -> dict[str, Any]:
-        attachments = raw.get("attachments")
-        if not attachments or not isinstance(attachments, list):
-            return raw
-        cleaned = {k: v for k, v in raw.items() if k != "attachments"}
-        text = str(cleaned.get("content") or "")
-        parts: list[dict[str, Any]] = []
-        if text:
-            parts.append({"type": "text", "text": text})
-        image_count = 0
-        if self.attachment_store is not None:
-            for item in attachments:
-                att_id = str((item or {}).get("id") or "")
-                if not att_id:
-                    continue
-                data_uri = self.attachment_store.to_data_uri(att_id)
-                if data_uri:
-                    parts.append(
-                        {"type": "image_url", "image_url": {"url": data_uri}}
-                    )
-                    image_count += 1
-        if image_count == 0:
-            cleaned["content"] = text or "（附带的图片暂不可用）"
-            return cleaned
-        cleaned["content"] = parts
-        return cleaned
+    async def _teardown_stream(self, *, stop_session: bool = False) -> None:
+        await self._safe_stop_subagents(stop_session=stop_session)
+        await self._finalize_partial_stream()
+        await self._safe_cancel_thinking()
+        await self._safe_cancel_title()
+
+    async def _finalize_stopped_task(self) -> None:
+        await self._teardown_stream(stop_session=True)
+        self.session.close_running_tools(
+            message="任务已停止，工具调用未完成。",
+            code="stopped",
+        )
+        self.session.record_notice(self.task.id, "stopped", "任务已停止。")
+        await self._publish_context_usage(streaming=False)
 
     def _resolve_system_prompt(self) -> str:
         current_ws_key = normalize_workspace_key(self.task.workspace)
@@ -625,7 +589,8 @@ class AgentRunner:
 
     def _chat_messages(self) -> list[dict[str, Any]]:
         hydrated = [
-            self._hydrate_message_for_api(msg) for msg in self.session.messages
+            hydrate_message_for_api(msg, self.attachment_store)
+            for msg in self.session.messages
         ]
         return [
             {

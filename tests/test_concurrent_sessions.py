@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from app.config import Settings, load_settings
 from app.main import create_app
 from app.model import ModelReply
-from app.schemas import TaskState, ToolCallRequest
+from app.schemas import TaskState
 from app.tasks import MAX_CONCURRENT_SESSIONS, TaskConflictError, TaskManager
 from tests.test_models import _RecordedGatewayServer
 
