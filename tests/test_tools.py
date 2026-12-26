@@ -5,13 +5,16 @@ import base64
 import hashlib
 import os
 import shlex
+import shutil
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from app.tools.base import ToolContext
 from app.tools.commands import MAX_COMMAND_OUTPUT_BYTES, _read_stream
@@ -45,6 +48,72 @@ def _kill_posix_process(pid: int | None) -> None:
         os.kill(pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
+
+
+def _windows_process_running(pid: int) -> bool:
+    import ctypes
+    import ctypes.wintypes
+
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.OpenProcess(0x1000, False, int(pid))
+    if not handle:
+        return False
+    try:
+        code = ctypes.wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return False
+        return code.value == 259
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _kill_windows_pid(pid: int | None) -> None:
+    if pid is None or os.name != "nt":
+        return
+    subprocess.run(
+        ["taskkill", "/F", "/T", "/PID", str(pid)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
+def _wait_until(predicate, timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.05)
+    return predicate()
+
+
+_TREE_CHILD_SCRIPT = """import os, pathlib, subprocess, sys, time
+child_pid_file, grandchild_pid_file = sys.argv[1], sys.argv[2]
+pathlib.Path(child_pid_file).write_text(str(os.getpid()), encoding="utf-8")
+inner = (
+    "import os, pathlib, sys, time\\n"
+    "pathlib.Path(sys.argv[1]).write_text(str(os.getpid()), encoding='utf-8')\\n"
+    "print('GRANDCHILD_READY', flush=True)\\n"
+    "time.sleep(60)\\n"
+)
+subprocess.Popen([sys.executable, "-u", "-c", inner, grandchild_pid_file])
+print("CHILD_READY", flush=True)
+time.sleep(60)
+"""
+
+
+_POWERSHELL_UTF8_BOOTSTRAP = (
+    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+    "$OutputEncoding = [System.Text.Encoding]::UTF8;"
+)
+_POWERSHELL_FLAGS = [
+    "-NoLogo",
+    "-NoProfile",
+    "-NonInteractive",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-Command",
+]
 
 
 class ToolTestCase(unittest.TestCase):
@@ -874,24 +943,34 @@ class CommandToolTests(ToolTestCase):
         finally:
             _kill_posix_process(child_pid)
 
-    async def _cancel_command(self, command, child_pid_file):
+    async def _cancel_command(self, command, child_pid_file, extra_pid_file=None):
         task = asyncio.create_task(
             self.registry.execute(
                 "run_command", {"command": command, "timeout_seconds": 60}, self.ctx
             )
         )
-        for _ in range(100):
-            if child_pid_file.exists():
+        for _ in range(500):
+            ready = child_pid_file.exists() and child_pid_file.stat().st_size > 0
+            if extra_pid_file is not None:
+                ready = (
+                    ready
+                    and extra_pid_file.exists()
+                    and extra_pid_file.stat().st_size > 0
+                )
+            if ready:
                 break
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0.02)
         self.assertTrue(child_pid_file.exists())
+        if extra_pid_file is not None:
+            self.assertTrue(extra_pid_file.exists())
+            await asyncio.sleep(0.05)
         task.cancel()
         with self.assertRaises(asyncio.CancelledError):
             await task
 
     def test_command_output_limit_is_enforced(self):
         command = (
-            "for /L %i in (1,1,20000) do @echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            "1..20000 | ForEach-Object { 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' }"
             if os.name == "nt"
             else "yes xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx | head -n 20000"
         )
@@ -911,30 +990,342 @@ class CommandToolTests(ToolTestCase):
         self.assertFalse(result.ok)
         self.assertEqual(result.error.code, "invalid_arguments")
 
-    @unittest.skipUnless(os.name == "nt", "仅在 Windows 验证 CREATE_NO_WINDOW")
-    def test_windows_command_and_taskkill_hide_console_window(self):
-        import subprocess
-        from unittest import mock
+    def _write_tree_script(self, name: str) -> tuple[Path, Path, Path]:
+        script = self.root / f"{name}-tree.py"
+        script.write_text(_TREE_CHILD_SCRIPT, encoding="utf-8")
+        return (
+            script,
+            self.root / f"{name}-child.pid",
+            self.root / f"{name}-grandchild.pid",
+        )
 
-        from app.tools.commands import terminate_process
+    def test_shell_program_selects_powershell_on_windows_and_sh_on_posix(self):
+        from app.tools import commands
 
-        recorded_kwargs: list[dict] = []
+        commands._windows_powershell.cache_clear()
+        try:
+            with (
+                mock.patch.object(commands.os, "name", "nt"),
+                mock.patch.object(
+                    commands.shutil, "which", return_value="/usr/local/bin/pwsh"
+                ) as which,
+            ):
+                program = commands.build_shell_program("Write-Output 'hi'")
+                self.assertEqual(program[0], "pwsh")
+                self.assertEqual(program[1:7], _POWERSHELL_FLAGS)
+                self.assertEqual(len(program), 8)
+                self.assertIn(_POWERSHELL_UTF8_BOOTSTRAP, program[7])
+                self.assertIn("Write-Output 'hi'", program[7])
+                commands.build_shell_program("Get-Location")
+                self.assertEqual(which.call_count, 1, "pwsh 探测结果必须缓存")
+            commands._windows_powershell.cache_clear()
+            with (
+                mock.patch.object(commands.os, "name", "nt"),
+                mock.patch.object(commands.shutil, "which", return_value=None) as which,
+            ):
+                program = commands.build_shell_program("Get-Location")
+                self.assertEqual(program[0], "powershell.exe")
+                self.assertEqual(program[1:7], _POWERSHELL_FLAGS)
+                which.assert_called_once_with("pwsh")
+            with mock.patch.object(commands.os, "name", "posix"):
+                self.assertEqual(
+                    commands.build_shell_program("echo hi"),
+                    ["/bin/sh", "-c", "echo hi"],
+                )
+        finally:
+            commands._windows_powershell.cache_clear()
+
+    def test_posix_foreground_command_uses_bin_sh_and_new_session(self):
+        from app.tools import commands
+
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = build_default_registry()
+            ctx = ToolContext(workspace=tmp)
+            created: list[tuple[tuple, dict]] = []
+
+            class FakeProcess:
+                pid = 424242
+                returncode = None
+
+                def __init__(self):
+                    self.stdout = asyncio.StreamReader()
+                    self.stderr = asyncio.StreamReader()
+                    self.stdout.feed_data(b"posix-ok\n")
+                    self.stdout.feed_eof()
+                    self.stderr.feed_eof()
+
+                async def wait(self):
+                    self.returncode = 0
+                    return 0
+
+            async def fake_exec(*args, **kwargs):
+                created.append((args, dict(kwargs)))
+                return FakeProcess()
+
+            with (
+                mock.patch.object(commands.os, "name", "posix"),
+                mock.patch.object(
+                    commands.asyncio,
+                    "create_subprocess_exec",
+                    side_effect=fake_exec,
+                ),
+            ):
+                result = asyncio.run(
+                    registry.execute("run_command", {"command": "echo posix-ok"}, ctx)
+                )
+            self.assertTrue(result.ok, result.error)
+            self.assertEqual(result.data["stdout"], "posix-ok\n")
+            self.assertEqual(len(created), 1)
+            args, kwargs = created[0]
+            self.assertEqual(list(args), ["/bin/sh", "-c", "echo posix-ok"])
+            self.assertTrue(kwargs.get("start_new_session"))
+            self.assertNotIn("creationflags", kwargs)
+
+    @unittest.skipUnless(os.name == "nt", "仅在 Windows 验证 PowerShell 执行语义")
+    def test_windows_command_runs_in_powershell(self):
+        location = self.execute("run_command", {"command": "Get-Location"})
+        self.assertTrue(location.ok, location.error)
+        self.assertEqual(location.data["exit_code"], 0)
+        self.assertIn(
+            os.path.normcase(str(self.workspace.resolve())),
+            os.path.normcase(location.data["stdout"]),
+        )
+        version = self.execute(
+            "run_command", {"command": "$PSVersionTable.PSVersion.ToString()"}
+        )
+        self.assertTrue(version.ok, version.error)
+        self.assertRegex(version.data["stdout"].strip(), r"^\d+\.\d+")
+        edition = self.execute(
+            "run_command", {"command": "$PSVersionTable.PSEdition"}
+        )
+        self.assertTrue(edition.ok, edition.error)
+        self.assertIn(edition.data["stdout"].strip(), ("Desktop", "Core"))
+
+    @unittest.skipUnless(os.name == "nt", "仅在 Windows 验证 PowerShell 语法")
+    def test_windows_command_supports_powershell_syntax(self):
+        pipeline = self.execute(
+            "run_command", {"command": "1..3 | ForEach-Object { $_ * 2 }"}
+        )
+        self.assertTrue(pipeline.ok, pipeline.error)
+        self.assertEqual(pipeline.data["stdout"].split(), ["2", "4", "6"])
+
+        env_cmd = (
+            "$env:MYAGENT_PS_VAR = 'ps-value'; "
+            'Write-Output "env=$env:MYAGENT_PS_VAR"; '
+            "Write-Output 'second-step'"
+        )
+        env_result = self.execute("run_command", {"command": env_cmd})
+        self.assertTrue(env_result.ok, env_result.error)
+        self.assertIn("env=ps-value", env_result.data["stdout"])
+        self.assertIn("second-step", env_result.data["stdout"])
+
+        multiline = (
+            "$total = 0\n"
+            "1..5 | ForEach-Object { $total += $_ }\n"
+            'Write-Output "total=$total"'
+        )
+        multiline_result = self.execute("run_command", {"command": multiline})
+        self.assertTrue(multiline_result.ok, multiline_result.error)
+        self.assertIn("total=15", multiline_result.data["stdout"])
+
+        quotes = self.execute(
+            "run_command",
+            {"command": "Write-Output ('quoted ' + \"双引号\" + ' ' + (2 + 3))"},
+        )
+        self.assertTrue(quotes.ok, quotes.error)
+        self.assertIn("quoted 双引号 5", quotes.data["stdout"])
+
+    @unittest.skipUnless(os.name == "nt", "仅在 Windows 验证 PowerShell 退出码语义")
+    def test_windows_command_exit_codes_preserve_stdout_and_stderr(self):
+        exited = self.execute(
+            "run_command",
+            {
+                "command": (
+                    "Write-Output 'out-before'; "
+                    "[Console]::Error.WriteLine('err-before'); exit 3"
+                )
+            },
+        )
+        self.assertFalse(exited.ok)
+        self.assertEqual(exited.error.code, "command_failed")
+        self.assertEqual(exited.data["exit_code"], 3)
+        self.assertIn("out-before", exited.data["stdout"])
+        self.assertIn("err-before", exited.data["stderr"])
+
+        native_script = (
+            "import sys; print('native-out'); "
+            "sys.stderr.write('native-err'); sys.exit(7)"
+        )
+        native = self.execute(
+            "run_command",
+            {"command": f'& "{sys.executable}" -c "{native_script}"'},
+        )
+        self.assertFalse(native.ok)
+        self.assertEqual(native.error.code, "command_failed")
+        self.assertEqual(native.data["exit_code"], 7)
+        self.assertIn("native-out", native.data["stdout"])
+        self.assertIn("native-err", native.data["stderr"])
+
+        continued = self.execute(
+            "run_command",
+            {
+                "command": (
+                    "Get-Item 'no_such_path_myagent_xyz'; "
+                    "Write-Output 'continued-after-error'"
+                )
+            },
+        )
+        self.assertTrue(continued.ok, continued.error)
+        self.assertIn("continued-after-error", continued.data["stdout"])
+        self.assertIn("no_such_path_myagent_xyz", continued.data["stderr"])
+
+        cmdlet_error = self.execute(
+            "run_command", {"command": "Write-Error 'cmdlet-boom'"}
+        )
+        self.assertFalse(cmdlet_error.ok)
+        self.assertEqual(cmdlet_error.error.code, "command_failed")
+        self.assertNotEqual(cmdlet_error.data["exit_code"], 0)
+        self.assertIn("cmdlet-boom", cmdlet_error.data["stderr"])
+
+    @unittest.skipUnless(os.name == "nt", "仅在 Windows 验证中文 UTF-8 输出")
+    def test_windows_command_utf8_chinese_output(self):
+        native_script = (
+            "import sys; "
+            "sys.stdout.buffer.write('原生命令中文'.encode('utf-8'))"
+        )
+        command = (
+            "Write-Output '中文输出无乱码'; "
+            f'& "{sys.executable}" -c "{native_script}"'
+        )
+        result = self.execute("run_command", {"command": command})
+        self.assertTrue(result.ok, result.error)
+        self.assertIn("中文输出无乱码", result.data["stdout"])
+        self.assertIn("原生命令中文", result.data["stdout"])
+        self.assertEqual(result.data["encoding"], "utf-8")
+        self.assertFalse(result.data["stdout_truncated"])
+
+    @unittest.skipUnless(os.name == "nt", "仅在 Windows 验证 PowerShell 进程树超时终止")
+    def test_windows_command_timeout_terminates_powershell_process_tree(self):
+        script, child_pid_file, grandchild_pid_file = self._write_tree_script(
+            "timeout"
+        )
+        command = (
+            f'& "{sys.executable}" -u "{script}" '
+            f'"{child_pid_file}" "{grandchild_pid_file}"'
+        )
+        launched: list[int] = []
         real_exec = asyncio.create_subprocess_exec
 
         async def spy_exec(*args, **kwargs):
-            recorded_kwargs.append(dict(kwargs))
+            process = await real_exec(*args, **kwargs)
+            if args and args[0] != "taskkill":
+                launched.append(process.pid)
+            return process
+
+        pids: list[int] = []
+        try:
+            with mock.patch(
+                "app.tools.commands.asyncio.create_subprocess_exec",
+                side_effect=spy_exec,
+            ):
+                result = self.execute(
+                    "run_command", {"command": command, "timeout_seconds": 2.0}
+                )
+            self.assertFalse(result.ok)
+            self.assertEqual(result.error.code, "command_timeout")
+            self.assertTrue(result.data["timed_out"])
+            self.assertLess(result.duration_ms, 8000)
+            self.assertEqual(len(launched), 1)
+            child_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
+            grandchild_pid = int(
+                grandchild_pid_file.read_text(encoding="utf-8").strip()
+            )
+            pids = [*launched, child_pid, grandchild_pid]
+            self.assertTrue(
+                _wait_until(
+                    lambda: not any(_windows_process_running(pid) for pid in pids)
+                ),
+                f"进程树成员仍存活：{pids}",
+            )
+        finally:
+            for pid in pids:
+                _kill_windows_pid(pid)
+
+    @unittest.skipUnless(os.name == "nt", "仅在 Windows 验证 PowerShell 进程树取消终止")
+    def test_windows_cancellation_terminates_powershell_process_tree(self):
+        script, child_pid_file, grandchild_pid_file = self._write_tree_script(
+            "cancel"
+        )
+        command = (
+            f'& "{sys.executable}" -u "{script}" '
+            f'"{child_pid_file}" "{grandchild_pid_file}"'
+        )
+        launched: list[int] = []
+        real_exec = asyncio.create_subprocess_exec
+
+        async def spy_exec(*args, **kwargs):
+            process = await real_exec(*args, **kwargs)
+            if args and args[0] != "taskkill":
+                launched.append(process.pid)
+            return process
+
+        pids: list[int] = []
+        try:
+            with mock.patch(
+                "app.tools.commands.asyncio.create_subprocess_exec",
+                side_effect=spy_exec,
+            ):
+                asyncio.run(
+                    self._cancel_command(
+                        command, child_pid_file, extra_pid_file=grandchild_pid_file
+                    )
+                )
+            child_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
+            grandchild_pid = int(
+                grandchild_pid_file.read_text(encoding="utf-8").strip()
+            )
+            pids = [*launched, child_pid, grandchild_pid]
+            self.assertEqual(len(launched), 1)
+            self.assertTrue(
+                _wait_until(
+                    lambda: not any(_windows_process_running(pid) for pid in pids)
+                ),
+                f"进程树成员仍存活：{pids}",
+            )
+        finally:
+            for pid in pids:
+                _kill_windows_pid(pid)
+
+    @unittest.skipUnless(os.name == "nt", "仅在 Windows 验证 CREATE_NO_WINDOW")
+    def test_windows_command_and_taskkill_hide_console_window(self):
+        from app.tools.commands import terminate_process
+
+        recorded: list[tuple[tuple, dict]] = []
+        real_exec = asyncio.create_subprocess_exec
+
+        async def spy_exec(*args, **kwargs):
+            recorded.append((args, dict(kwargs)))
             return await real_exec(*args, **kwargs)
 
         with mock.patch("app.tools.commands.asyncio.create_subprocess_exec", side_effect=spy_exec):
             result = self.execute("run_command", {"command": "echo silent"})
             self.assertTrue(result.ok)
-            self.assertEqual(len(recorded_kwargs), 1)
+            self.assertEqual(len(recorded), 1)
+            launch_args, launch_kwargs = recorded[0]
             self.assertEqual(
-                recorded_kwargs[0].get("creationflags"),
+                launch_args[0],
+                "pwsh" if shutil.which("pwsh") else "powershell.exe",
+            )
+            self.assertEqual(list(launch_args[1:7]), _POWERSHELL_FLAGS)
+            self.assertEqual(len(launch_args), 8)
+            self.assertIn(_POWERSHELL_UTF8_BOOTSTRAP, launch_args[7])
+            self.assertIn("echo silent", launch_args[7])
+            self.assertEqual(
+                launch_kwargs.get("creationflags"),
                 subprocess.CREATE_NO_WINDOW,
             )
 
-        kill_kwargs: list[dict] = []
+        kill_calls: list[tuple[tuple, dict]] = []
 
         class DummyKiller:
             async def wait(self):
@@ -949,14 +1340,18 @@ class CommandToolTests(ToolTestCase):
                 return 0
 
         async def fake_kill_exec(*args, **kwargs):
-            kill_kwargs.append(dict(kwargs))
+            kill_calls.append((args, dict(kwargs)))
             return DummyKiller()
 
         with mock.patch("app.tools.commands.asyncio.create_subprocess_exec", side_effect=fake_kill_exec):
             asyncio.run(terminate_process(DummyTarget()))
-        self.assertEqual(len(kill_kwargs), 1)
+        self.assertEqual(len(kill_calls), 1)
+        kill_args, kill_kwargs = kill_calls[0]
+        self.assertEqual(kill_args[:2], ("taskkill", "/F"))
+        self.assertIn("/T", kill_args)
+        self.assertIn("/PID", kill_args)
         self.assertEqual(
-            kill_kwargs[0].get("creationflags"),
+            kill_kwargs.get("creationflags"),
             subprocess.CREATE_NO_WINDOW,
         )
 
