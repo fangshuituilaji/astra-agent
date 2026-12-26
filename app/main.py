@@ -14,6 +14,7 @@ from fastapi import Body, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
 from app import __version__
 from app.agent import AgentRunner, build_system_prompt
@@ -37,9 +38,11 @@ from app.config import (
     PROJECT_ROOT,
     RESOURCE_ROOT,
     Settings,
+    clear_deepseek_api_key,
     load_default_permission_mode,
     load_settings,
     normalize_permission_mode,
+    save_deepseek_api_key,
     save_default_permission_mode,
     user_attachments_dir,
     user_config_file,
@@ -47,6 +50,7 @@ from app.config import (
     user_jobs_dir,
     user_mcp_config_file,
     user_sessions_dir,
+    web_tools_config_status,
 )
 from app.context_usage import (
     build_context_usage_snapshot,
@@ -138,6 +142,10 @@ def _render_index_html(static_dir: Path) -> str:
 
 def _error_detail(message: str) -> dict[str, str]:
     return {"detail": message}
+
+
+class WebToolsConfigPayload(BaseModel):
+    api_key: str = ""
 
 
 def create_app(
@@ -1085,6 +1093,34 @@ def create_app(
             config_file=resolved_config_file,
         )
         return {"compaction_config": saved}
+
+    @app.get("/api/web-tools/config")
+    async def get_web_tools_config() -> dict[str, Any]:
+        return web_tools_config_status()
+
+    @app.put("/api/web-tools/config")
+    async def update_web_tools_config(payload: WebToolsConfigPayload) -> Any:
+        try:
+            save_deepseek_api_key(payload.api_key)
+        except ValueError as exc:
+            return JSONResponse(status_code=422, content=_error_detail(str(exc)))
+        except OSError:
+            return JSONResponse(
+                status_code=500,
+                content=_error_detail("写入 ~/.astra/.env 失败，请检查文件权限。"),
+            )
+        return web_tools_config_status()
+
+    @app.delete("/api/web-tools/config")
+    async def delete_web_tools_config() -> Any:
+        try:
+            clear_deepseek_api_key()
+        except OSError:
+            return JSONResponse(
+                status_code=500,
+                content=_error_detail("更新 ~/.astra/.env 失败，请检查文件权限。"),
+            )
+        return web_tools_config_status()
 
     @app.post("/api/sessions/{session_id}/compact")
     async def compact_session(

@@ -197,6 +197,7 @@ def build_subagent_registry() -> ToolRegistry:
         STOP_COMMAND_SPEC,
     )
     from app.tools.files import LIST_FILES_SPEC, READ_FILE_SPEC, WRITE_FILE_SPEC
+    from app.tools.web import FETCH_URL_SPEC, WEB_SEARCH_SPEC
 
     return ToolRegistry(
         [
@@ -206,6 +207,8 @@ def build_subagent_registry() -> ToolRegistry:
             RUN_COMMAND_SPEC,
             COMMAND_STATUS_SPEC,
             STOP_COMMAND_SPEC,
+            WEB_SEARCH_SPEC,
+            FETCH_URL_SPEC,
         ]
     )
 
@@ -223,6 +226,7 @@ def build_default_registry() -> ToolRegistry:
         STOP_SUBAGENT_SPEC,
         SUBAGENT_STATUS_SPEC,
     )
+    from app.tools.web import FETCH_URL_SPEC, WEB_SEARCH_SPEC
 
     return ToolRegistry(
         [
@@ -237,5 +241,7 @@ def build_default_registry() -> ToolRegistry:
             STOP_SUBAGENT_SPEC,
             LOAD_SKILL_SPEC,
             READ_SKILL_RESOURCE_SPEC,
+            WEB_SEARCH_SPEC,
+            FETCH_URL_SPEC,
         ]
     )

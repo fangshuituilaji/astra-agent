@@ -21,6 +21,7 @@
     <symbol id="lucideFolder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
     <symbol id="shieldCheck" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></symbol>
     <symbol id="settingsGear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.5 4 5.5 4 9s-1.4 6.5-4 9c-2.6-2.5-4-5.5-4-9s1.4-6.5 4-9Z"/></symbol>
   </defs>
   <symbol id="spark" viewBox="0 0 24 24"><path d="M12 2C12.8 7.5 16.5 11.2 22 12C16.5 12.8 12.8 16.5 12 22C11.2 16.5 7.5 12.8 2 12C7.5 11.2 11.2 7.5 12 2Z" fill="url(#gemSparkGrad)"/></symbol>
   <symbol id="brain" viewBox="0 0 24 24"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M17.599 6.5a3 3 0 0 0 .399-1.375M6.003 5.125A3 3 0 0 0 6.401 6.5M3.477 10.896a4 4 0 0 1 .585-.396M19.938 10.5a4 4 0 0 1 .585.396M6 18a4 4 0 0 1-1.967-.516M19.967 17.484A4 4 0 0 1 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
@@ -372,6 +373,7 @@
     </div>
     <div class="tools-modal-tabs" id="toolsModalTabs" role="tablist" aria-label="设置分类">
       <button class="tools-tab-btn active" id="toolsTabBtnBuiltin" type="button" role="tab" aria-selected="true" data-tools-tab="builtin">内置工具</button>
+      <button class="tools-tab-btn" id="toolsTabBtnWeb" type="button" role="tab" aria-selected="false" data-tools-tab="web">联网工具</button>
       <button class="tools-tab-btn" id="toolsTabBtnSkills" type="button" role="tab" aria-selected="false" data-tools-tab="skills">Skills <span class="tools-tab-badge" id="skillsTabCount">0</span></button>
       <button class="tools-tab-btn" id="toolsTabBtnMcp" type="button" role="tab" aria-selected="false" data-tools-tab="mcp">MCP <span class="tools-tab-badge" id="mcpTabCount" hidden>0</span></button>
       <button class="tools-tab-btn" id="toolsTabBtnCompaction" type="button" role="tab" aria-selected="false" data-tools-tab="compaction">上下文压缩</button>
@@ -401,6 +403,27 @@
             <span id="toolsModalWorkspace">—</span>
           </div>
         </div>
+      </div>
+      <div class="tools-tab-panel" id="toolsTabWeb" data-tools-panel="web" hidden>
+        <form class="web-tools-panel" id="webToolsConfigForm" novalidate>
+          <div class="tools-modal-sec">
+            <div class="tools-modal-label">DeepSeek 联网工具</div>
+            <p class="web-tools-desc">网页搜索（web_search）与网页抓取（fetch_url）由 DeepSeek Search / Fetch 接口提供，按成功请求次数计费。API Key 复用本机 ~/.astra/.env 中的 DEEPSEEK_API_KEY，保存后立即生效，无需重启。</p>
+          </div>
+          <div class="mcp-field web-tools-field">
+            <label for="webToolsApiKeyInput">API Key</label>
+            <div class="web-tools-key-row">
+              <input id="webToolsApiKeyInput" name="deepseek_api_key" type="password" autocomplete="off" spellcheck="false" placeholder="请输入 DeepSeek API Key（sk-...）">
+              <button class="mcp-action-btn web-tools-toggle" id="webToolsToggleKeyBtn" type="button" aria-label="显示 API Key" aria-pressed="false">显示</button>
+            </div>
+          </div>
+          <div class="mcp-form-error" id="webToolsConfigError" hidden></div>
+          <div class="web-tools-actions">
+            <button class="mcp-action-btn primary" id="webToolsSaveBtn" type="submit">保存</button>
+            <button class="mcp-action-btn danger" id="webToolsClearBtn" type="button">清除 Key</button>
+          </div>
+          <div class="web-tools-status" id="webToolsStatus" role="status">正在读取联网工具配置…</div>
+        </form>
       </div>
       <div class="tools-tab-panel" id="toolsTabSkills" data-tools-panel="skills" hidden>
         <div class="skills-panel-head">

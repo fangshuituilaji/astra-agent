@@ -299,6 +299,8 @@ class SubAgentExecutionTests(unittest.IsolatedAsyncioTestCase):
                 "run_command",
                 "command_status",
                 "stop_command",
+                "web_search",
+                "fetch_url",
             ],
         )
         self.assertEqual(

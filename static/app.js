@@ -170,6 +170,13 @@
   const compactionPreviewText = $("compactionPreviewText");
   const compactionConfigError = $("compactionConfigError");
   const compactionSaveBtn = $("compactionSaveBtn");
+  const webToolsConfigForm = $("webToolsConfigForm");
+  const webToolsApiKeyInput = $("webToolsApiKeyInput");
+  const webToolsToggleKeyBtn = $("webToolsToggleKeyBtn");
+  const webToolsSaveBtn = $("webToolsSaveBtn");
+  const webToolsClearBtn = $("webToolsClearBtn");
+  const webToolsConfigError = $("webToolsConfigError");
+  const webToolsStatus = $("webToolsStatus");
   const slashMenu = $("slashMenu");
   const ctxSlot = $("ctxSlot");
   const ctxRingTrigger = $("ctxRingTrigger");
@@ -227,6 +234,8 @@
     stop_subagent: "停止子 Agent",
     load_skill: "加载技能",
     read_skill_resource: "读取技能资源",
+    web_search: "网页搜索",
+    fetch_url: "网页抓取",
     mcp_list_resources: "列举 MCP 资源",
     mcp_read_resource: "读取 MCP 资源",
   };
@@ -279,6 +288,9 @@
   let workspaceOpen = false;
   let toolsModalOpen = false;
   let activeToolsTab = "builtin";
+  let webToolsConfigState = { configured: false, key_preview: "", effective: false };
+  let webToolsBusy = false;
+  let webToolsKeyVisible = false;
   let skillsState = [];
   let skillsDirs = { global_dir: "", project_dir: "" };
   let refreshingSkills = false;
@@ -2075,8 +2087,127 @@
     syncScrollBottomBtn();
   }
 
+  function setWebToolsKeyVisible(visible) {
+    webToolsKeyVisible = Boolean(visible);
+    if (webToolsApiKeyInput) webToolsApiKeyInput.type = webToolsKeyVisible ? "text" : "password";
+    if (webToolsToggleKeyBtn) {
+      webToolsToggleKeyBtn.textContent = webToolsKeyVisible ? "隐藏" : "显示";
+      webToolsToggleKeyBtn.setAttribute("aria-pressed", String(webToolsKeyVisible));
+      webToolsToggleKeyBtn.setAttribute("aria-label", webToolsKeyVisible ? "隐藏 API Key" : "显示 API Key");
+    }
+  }
+
+  function setWebToolsError(message) {
+    if (!webToolsConfigError) return;
+    if (!message) {
+      webToolsConfigError.textContent = "";
+      webToolsConfigError.hidden = true;
+      return;
+    }
+    webToolsConfigError.textContent = message;
+    webToolsConfigError.hidden = false;
+  }
+
+  function resetWebToolsInput(options = null) {
+    if (webToolsApiKeyInput) webToolsApiKeyInput.value = "";
+    setWebToolsKeyVisible(false);
+    setWebToolsError("");
+    if (options && options.clearStatus && webToolsStatus) {
+      webToolsStatus.classList.remove("configured");
+      webToolsStatus.textContent = "正在读取联网工具配置…";
+    }
+  }
+
+  function applyWebToolsConfig(payload) {
+    const configured = Boolean(payload && payload.configured);
+    const preview = configured && payload && payload.key_preview ? String(payload.key_preview) : "";
+    const effective = payload && payload.effective !== undefined ? Boolean(payload.effective) : configured;
+    webToolsConfigState = { configured, key_preview: preview, effective };
+    if (!webToolsStatus) return;
+    webToolsStatus.classList.toggle("configured", configured);
+    if (configured) {
+      webToolsStatus.textContent = `状态：已配置（${preview || "已隐藏"}） · 保存后立即生效，无需重启`;
+    } else {
+      webToolsStatus.textContent = "状态：未配置 · 保存 DeepSeek API Key 后即可使用网页搜索与网页抓取";
+    }
+  }
+
+  async function refreshWebToolsConfig() {
+    try {
+      const response = await fetch("/api/web-tools/config");
+      const payload = await readJson(response);
+      if (!response.ok) {
+        throw new Error(payload.detail || `读取联网工具配置失败（HTTP ${response.status}）`);
+      }
+      applyWebToolsConfig(payload);
+    } catch (err) {
+      if (webToolsStatus) {
+        webToolsStatus.classList.remove("configured");
+        webToolsStatus.textContent = `状态读取失败：${(err && err.message) || "请稍后重试"}`;
+      }
+    }
+  }
+
+  function setWebToolsBusy(busy) {
+    webToolsBusy = Boolean(busy);
+    if (webToolsSaveBtn) webToolsSaveBtn.disabled = webToolsBusy;
+    if (webToolsClearBtn) webToolsClearBtn.disabled = webToolsBusy;
+    if (webToolsToggleKeyBtn) webToolsToggleKeyBtn.disabled = webToolsBusy;
+  }
+
+  async function saveWebToolsConfig(event) {
+    if (event && event.preventDefault) event.preventDefault();
+    if (webToolsBusy) return;
+    setWebToolsError("");
+    const apiKey = String((webToolsApiKeyInput && webToolsApiKeyInput.value) || "").trim();
+    if (!apiKey) {
+      setWebToolsError("请输入 DeepSeek API Key。");
+      if (webToolsApiKeyInput) webToolsApiKeyInput.focus();
+      return;
+    }
+    setWebToolsBusy(true);
+    try {
+      const response = await fetch("/api/web-tools/config", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ api_key: apiKey }),
+      });
+      const payload = await readJson(response);
+      if (!response.ok) {
+        throw new Error(payload.detail || `保存失败（HTTP ${response.status}）`);
+      }
+      applyWebToolsConfig(payload);
+      resetWebToolsInput();
+      showToast("已保存联网工具 API Key", { variant: "success" });
+    } catch (err) {
+      setWebToolsError((err && err.message) || "保存失败，请稍后重试。");
+    } finally {
+      setWebToolsBusy(false);
+    }
+  }
+
+  async function clearWebToolsConfig() {
+    if (webToolsBusy) return;
+    setWebToolsError("");
+    setWebToolsBusy(true);
+    try {
+      const response = await fetch("/api/web-tools/config", { method: "DELETE" });
+      const payload = await readJson(response);
+      if (!response.ok) {
+        throw new Error(payload.detail || `清除失败（HTTP ${response.status}）`);
+      }
+      applyWebToolsConfig(payload);
+      resetWebToolsInput();
+      showToast("已清除联网工具 API Key", { variant: "success" });
+    } catch (err) {
+      setWebToolsError((err && err.message) || "清除失败，请稍后重试。");
+    } finally {
+      setWebToolsBusy(false);
+    }
+  }
+
   function setToolsTab(tabName) {
-    const nextTab = ["builtin", "skills", "mcp", "compaction", "about"].includes(tabName) ? tabName : "builtin";
+    const nextTab = ["builtin", "web", "skills", "mcp", "compaction", "about"].includes(tabName) ? tabName : "builtin";
     activeToolsTab = nextTab;
     if (toolsModalTabs) {
       toolsModalTabs.querySelectorAll(".tools-tab-btn[data-tools-tab]").forEach((btn) => {
@@ -2089,6 +2220,9 @@
       toolsModal.querySelectorAll(".tools-tab-panel[data-tools-panel]").forEach((panel) => {
         panel.hidden = panel.dataset.toolsPanel !== activeToolsTab;
       });
+    }
+    if (toolsModalOpen && activeToolsTab === "web") {
+      refreshWebToolsConfig();
     }
     if (toolsModalOpen && activeToolsTab === "skills") {
       loadSkills({ silent: true });
@@ -2607,6 +2741,7 @@
       openToolsBtn.classList.toggle("active", toolsModalOpen);
     }
     if (toolsModalOpen) {
+      resetWebToolsInput({ clearStatus: true });
       setToolsTab(activeToolsTab);
       if (toolsModalWorkspace) {
         toolsModalWorkspace.textContent = (workspaceInput && workspaceInput.value.trim()) || "未选择工作目录";
@@ -2616,6 +2751,8 @@
       syncCompactionForm();
       loadSkills({ silent: true });
       refreshMcpServers();
+    } else {
+      resetWebToolsInput();
     }
     syncMcpPolling();
   }
@@ -3088,8 +3225,31 @@
     }, status === "stopped" ? "任务已停止" : status === "failed" ? "任务失败" : "系统提示");
   }
 
-  function toolSummary(name, args) {
+  function toolSummary(name, args, data = null, durationMs = null) {
     if (!args || typeof args !== "object") return truncate(String(args || ""), 80);
+    if (name === "web_search") {
+      const query = truncate(args.query || "", 60);
+      if (data && typeof data === "object") {
+        const parts = [];
+        if (query) parts.push(query);
+        if (Array.isArray(data.results)) parts.push(`${data.results.length} 条结果`);
+        if (typeof durationMs === "number" && Number.isFinite(durationMs)) parts.push(`${durationMs}ms`);
+        if (parts.length) return parts.join(" · ");
+      }
+      return query;
+    }
+    if (name === "fetch_url") {
+      const url = truncate(args.url || "", 70);
+      if (data && typeof data === "object") {
+        const title = String(data.title || "").trim();
+        const content = typeof data.content === "string" ? data.content : "";
+        const extra = title ? truncate(title, 40) : (content ? `${content.length} 字` : "");
+        const parts = [url, extra].filter(Boolean);
+        if (typeof durationMs === "number" && Number.isFinite(durationMs)) parts.push(`${durationMs}ms`);
+        if (parts.length) return parts.join(" · ");
+      }
+      return url;
+    }
     if (name === "run_command") {
       const prefix = args.background ? "[后台] " : "";
       return truncate(prefix + (args.command || ""), 90);
@@ -3324,6 +3484,47 @@
           lines.push(`图片：${formatImageMeta(img)}`);
         });
       }
+    } else if (name === "web_search" && (Array.isArray(payload.results) || typeof payload.query === "string")) {
+      const results = Array.isArray(payload.results) ? payload.results : [];
+      const query = String(payload.query || "");
+      const count = typeof payload.count === "number" ? payload.count : results.length;
+      lines.push(`搜索「${truncate(query, 120)}」· ${count} 条结果`);
+      if (!results.length) lines.push("(未找到相关结果)");
+      results.forEach((item, idx) => {
+        const entry = item && typeof item === "object" ? item : {};
+        const title = String(entry.title || "").trim() || "(无标题)";
+        const url = String(entry.url || "").trim();
+        const meta = [];
+        if (entry.site_name) meta.push(`站点：${entry.site_name}`);
+        if (entry.date) meta.push(`日期：${entry.date}`);
+        if (entry.authority !== undefined && entry.authority !== null) meta.push(`权威度：${entry.authority}`);
+        if (entry.rerank_score !== undefined && entry.rerank_score !== null) meta.push(`重排分：${entry.rerank_score}`);
+        const block = [`[${idx + 1}] ${title}`];
+        if (url) block.push(`链接：${url}`);
+        if (meta.length) block.push(meta.join(" · "));
+        const snippet = String(entry.snippet || "").trim();
+        const summary = String(entry.summary || "").trim();
+        const content = String(entry.content || "").trim();
+        if (snippet) block.push(`片段：${truncate(snippet, 240)}`);
+        if (summary) block.push(`摘要：${truncate(summary, 400)}`);
+        if (content) block.push(`正文：${truncate(content, 600)}`);
+        lines.push(block.join("\n"));
+      });
+      if (payload.truncated) lines.push("\n[内容已截断]");
+    } else if (name === "fetch_url" && (typeof payload.content === "string" || typeof payload.title === "string")) {
+      const title = String(payload.title || "").trim();
+      const url = String(payload.url || "").trim();
+      const content = typeof payload.content === "string" ? payload.content : "";
+      lines.push(`标题：${title || "(无标题)"}`);
+      if (url) lines.push(`链接：${url}`);
+      lines.push(`字数：${content.length}`);
+      if (content) {
+        const previewLimit = 2000;
+        lines.push("");
+        lines.push(truncate(content, previewLimit));
+        if (content.length > previewLimit) lines.push(`…（正文较长，仅显示前 ${previewLimit} 字）`);
+      }
+      if (payload.truncated) lines.push("\n[内容已截断]");
     } else if (data && Object.keys(data).length) {
       lines.push(JSON.stringify(data, null, 2));
     }
@@ -3340,6 +3541,7 @@
     if (name === "list_files") return "folder";
     if (name === "write_file") return "filePen";
     if (name === "mcp_list_resources" || name === "mcp_read_resource" || (name && name.startsWith("mcp__"))) return "mcpPlug";
+    if (name === "web_search" || name === "fetch_url") return "globe";
     return "file";
   }
 
@@ -3485,6 +3687,12 @@
     body.hidden = !outputText.trim();
     wrapper.classList.toggle("no-body", !outputText.trim());
     wrapper.classList.remove("open");
+    if (payload.arguments && typeof payload.arguments === "object") {
+      const pathEl = wrapper.querySelector(".tool-path");
+      if (pathEl) {
+        pathEl.textContent = toolSummary(payload.name, payload.arguments, payload.data, payload.duration_ms);
+      }
+    }
     if (payload.name === "run_subagent" && payload.data && payload.data.subagent_id) {
       wrapper.dataset.subagentId = payload.data.subagent_id;
     }
@@ -5982,7 +6190,7 @@
               : entry.status === "stopped"
                 ? "已停止"
                 : "成功";
-          const summary = toolSummary(entry.name, entry.arguments);
+          const summary = toolSummary(entry.name, entry.arguments, entry.data, entry.duration_ms);
           title.textContent = `工具 ${entry.name || "tool"}${summary ? ` · ${summary}` : ""}（${stText}）`;
           head.append(title, timeEl);
           box.appendChild(head);
@@ -6662,6 +6870,21 @@
     }
     if (compactionConfigForm) {
       compactionConfigForm.addEventListener("submit", saveCompactionConfigForm);
+    }
+    if (webToolsConfigForm) {
+      webToolsConfigForm.addEventListener("submit", saveWebToolsConfig);
+    }
+    if (webToolsToggleKeyBtn) {
+      webToolsToggleKeyBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        setWebToolsKeyVisible(!webToolsKeyVisible);
+      });
+    }
+    if (webToolsClearBtn) {
+      webToolsClearBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        clearWebToolsConfig();
+      });
     }
     if (compactionEnabledInput) compactionEnabledInput.addEventListener("change", syncCompactionPreview);
     if (compactionModeRatio) compactionModeRatio.addEventListener("change", syncCompactionPreview);

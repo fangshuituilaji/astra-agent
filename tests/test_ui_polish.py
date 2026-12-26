@@ -555,6 +555,409 @@ class SidebarComposerAestheticTests(unittest.TestCase):
         )
 
 
+class WebToolsSettingsPanelTests(unittest.TestCase):
+    def test_web_tools_panel_markup_hooks_and_password_input(self):
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        tree = _parse_html_tree(html)
+        modal = _find_by_id(tree, "toolsModal")
+        self.assertIsNotNone(modal)
+
+        tab = _find_by_id(tree, "toolsTabBtnWeb")
+        self.assertIsNotNone(tab, "设置弹窗必须包含联网工具导航")
+        self.assertEqual(tab["attrs"].get("data-tools-tab"), "web")
+        self.assertEqual(tab["attrs"].get("role"), "tab")
+        self.assertEqual(tab["attrs"].get("type"), "button")
+        self.assertIn("联网工具", json_text(tab))
+
+        panel = _find_by_id(tree, "toolsTabWeb")
+        self.assertIsNotNone(panel, "设置弹窗必须包含联网工具面板")
+        self.assertEqual(panel["attrs"].get("data-tools-panel"), "web")
+        self.assertIn("hidden", panel["attrs"])
+        self.assertIn("tools-tab-panel", _node_classes(panel))
+
+        form = _find_by_id(panel, "webToolsConfigForm")
+        self.assertIsNotNone(form)
+        self.assertEqual(form["tag"], "form")
+
+        key_input = _find_by_id(panel, "webToolsApiKeyInput")
+        self.assertIsNotNone(key_input)
+        self.assertEqual(key_input["tag"], "input")
+        self.assertEqual(key_input["attrs"].get("type"), "password")
+        self.assertEqual(key_input["attrs"].get("autocomplete"), "off")
+        self.assertNotIn("value", key_input["attrs"], "输入框不得预填或回填 Key")
+
+        toggle = _find_by_id(panel, "webToolsToggleKeyBtn")
+        self.assertIsNotNone(toggle)
+        self.assertEqual(toggle["tag"], "button")
+        self.assertEqual(toggle["attrs"].get("type"), "button")
+        self.assertIn("显示", json_text(toggle))
+
+        save = _find_by_id(panel, "webToolsSaveBtn")
+        self.assertIsNotNone(save)
+        self.assertEqual(save["attrs"].get("type"), "submit")
+        self.assertIn("保存", json_text(save))
+
+        clear = _find_by_id(panel, "webToolsClearBtn")
+        self.assertIsNotNone(clear)
+        self.assertEqual(clear["attrs"].get("type"), "button")
+        self.assertIn("清除", json_text(clear))
+
+        status = _find_by_id(panel, "webToolsStatus")
+        self.assertIsNotNone(status)
+        self.assertEqual(status["attrs"].get("role"), "status")
+
+        error = _find_by_id(panel, "webToolsConfigError")
+        self.assertIsNotNone(error)
+        self.assertIn("hidden", error["attrs"])
+
+        panel_text = json_text(panel)
+        for token in ("web_search", "fetch_url", "DeepSeek API Key", "按成功请求次数计费"):
+            self.assertIn(token, panel_text)
+        self.assertNotRegex(html, r"sk-[A-Za-z0-9]{16,}", "页面源码不得硬编码 API Key")
+        app_js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertNotRegex(app_js, r"sk-[A-Za-z0-9]{16,}", "前端脚本不得硬编码 API Key")
+        self.assertNotIn("fonts.googleapis.com", html)
+        self.assertNotIn("https://cdn", html)
+        self.assertIn("/api/web-tools/config", app_js)
+        self.assertIn('web_search: "网页搜索"', app_js)
+        self.assertIn('fetch_url: "网页抓取"', app_js)
+
+    def test_web_tools_panel_styles_defined(self):
+        rules = css_rules()
+        for selector in (
+            ".web-tools-panel",
+            ".web-tools-desc",
+            ".web-tools-key-row",
+            ".web-tools-key-row input",
+            ".web-tools-actions",
+            ".web-tools-status",
+        ):
+            self.assertIn(selector, rules, f"缺少样式 {selector}")
+        self.assertEqual(rules[".web-tools-panel"].get("display"), "flex")
+        self.assertEqual(rules[".web-tools-key-row"].get("display"), "flex")
+
+    def test_web_tools_config_panel_flow_never_echoes_full_key(self):
+        run_app_js_scenario(
+            """
+            const calls = { get: 0, put: [], del: 0 };
+            let configState = { configured: false, key_preview: "", effective: false };
+            h.setRoute("GET /api/web-tools/config", () => {
+              calls.get += 1;
+              return configState;
+            });
+            h.setRoute("PUT /api/web-tools/config", (_url, options) => {
+              const body = JSON.parse((options && options.body) || "{}");
+              calls.put.push(body);
+              if (body.api_key === "sk-fail-00000000") {
+                throw new Error("写入失败模拟");
+              }
+              configState = { configured: true, key_preview: "sk-****abcd", effective: true };
+              return configState;
+            });
+            h.setRoute("DELETE /api/web-tools/config", () => {
+              calls.del += 1;
+              configState = { configured: false, key_preview: "", effective: false };
+              return configState;
+            });
+
+            const modal = h.doc.getElementById("toolsModal");
+            const tabBtn = h.doc.getElementById("toolsTabBtnWeb");
+            const panel = h.doc.getElementById("toolsTabWeb");
+            const form = h.doc.getElementById("webToolsConfigForm");
+            const input = h.doc.getElementById("webToolsApiKeyInput");
+            const toggle = h.doc.getElementById("webToolsToggleKeyBtn");
+            const clearBtn = h.doc.getElementById("webToolsClearBtn");
+            const statusEl = h.doc.getElementById("webToolsStatus");
+            const errorEl = h.doc.getElementById("webToolsConfigError");
+            h.assert.ok(modal && tabBtn && panel && form && input && toggle && clearBtn && statusEl && errorEl);
+
+            h.assert.strictEqual(calls.get, 0, "页面加载阶段不得请求联网工具配置");
+            h.assert.strictEqual(input.value, "", "页面加载时不得回填 Key");
+            h.assert.strictEqual(input.type, "password");
+            h.assert.strictEqual(modal.hidden, true);
+
+            h.clickElement(h.doc.getElementById("openToolsBtn"));
+            h.assert.strictEqual(modal.hidden, false);
+            h.assert.strictEqual(calls.get, 0, "未切换到联网工具面板前无需读取配置");
+
+            h.clickElement(tabBtn);
+            await h.flushMicrotasks(16);
+            h.assert.strictEqual(panel.hidden, false);
+            h.assert.ok(tabBtn.classList.contains("active"));
+            h.assert.strictEqual(tabBtn.getAttribute("aria-selected"), "true");
+            h.assert.strictEqual(calls.get, 1);
+            h.assert.ok(statusEl.textContent.includes("未配置"), statusEl.textContent);
+            h.assert.ok(!statusEl.textContent.includes("已配置"));
+            h.assert.strictEqual(input.value, "");
+
+            h.clickElement(toggle);
+            h.assert.strictEqual(input.type, "text");
+            h.assert.strictEqual(toggle.getAttribute("aria-pressed"), "true");
+            h.assert.ok(toggle.textContent.includes("隐藏"));
+            h.clickElement(toggle);
+            h.assert.strictEqual(input.type, "password");
+            h.assert.strictEqual(toggle.getAttribute("aria-pressed"), "false");
+            h.assert.ok(toggle.textContent.includes("显示"));
+
+            const submitForm = () => form.dispatchEvent(new h.DomEvent("submit", { bubbles: true, cancelable: true }));
+            input.value = "   ";
+            submitForm();
+            await h.flushMicrotasks(8);
+            h.assert.strictEqual(calls.put.length, 0, "空输入不得发起保存请求");
+            h.assert.strictEqual(errorEl.hidden, false);
+            h.assert.ok(errorEl.textContent.includes("请输入"), errorEl.textContent);
+            h.assert.ok(statusEl.textContent.includes("未配置"));
+
+            input.value = "sk-fail-00000000";
+            submitForm();
+            await h.flushMicrotasks(16);
+            h.assert.strictEqual(calls.put.length, 1);
+            h.assert.strictEqual(calls.put[0].api_key, "sk-fail-00000000");
+            h.assert.strictEqual(errorEl.hidden, false);
+            h.assert.ok(errorEl.textContent.includes("写入失败模拟"), errorEl.textContent);
+            h.assert.strictEqual(input.value, "sk-fail-00000000", "保存失败应保留输入便于重试");
+            h.assert.ok(!statusEl.textContent.includes("已配置"));
+
+            input.value = "  sk-live-secret-1234abcd  ";
+            h.clickElement(toggle);
+            h.assert.strictEqual(input.type, "text");
+            submitForm();
+            await h.flushMicrotasks(16);
+            h.assert.strictEqual(calls.put.length, 2);
+            h.assert.strictEqual(calls.put[1].api_key, "sk-live-secret-1234abcd", "保存前应去除首尾空白");
+            h.assert.strictEqual(errorEl.hidden, true);
+            h.assert.ok(errorEl.textContent === "");
+            h.assert.ok(statusEl.textContent.includes("已配置"), statusEl.textContent);
+            h.assert.ok(statusEl.textContent.includes("sk-****abcd"), statusEl.textContent);
+            h.assert.strictEqual(input.value, "", "保存成功后应清空输入框");
+            h.assert.strictEqual(input.type, "password", "保存成功后应恢复密码隐藏");
+            h.assert.strictEqual(toggle.getAttribute("aria-pressed"), "false");
+            h.assert.ok(!h.doc.body.textContent.includes("sk-live-secret-1234abcd"), "页面 DOM 不得出现完整 Key");
+
+            h.clickElement(clearBtn);
+            await h.flushMicrotasks(16);
+            h.assert.strictEqual(calls.del, 1);
+            h.assert.ok(statusEl.textContent.includes("未配置"), statusEl.textContent);
+            h.assert.ok(!statusEl.textContent.includes("sk-****abcd"));
+            h.assert.strictEqual(input.value, "");
+
+            input.value = "sk-temp-typed-9999";
+            h.clickElement(toggle);
+            h.assert.strictEqual(input.type, "text");
+            h.clickElement(h.doc.getElementById("toolsModalClose"));
+            h.assert.strictEqual(modal.hidden, true);
+            h.assert.strictEqual(input.value, "", "关闭设置弹窗后应清空未保存输入");
+            h.assert.strictEqual(input.type, "password");
+            h.assert.ok(!h.doc.body.textContent.includes("sk-temp-typed-9999"));
+            """,
+        )
+
+    def test_web_tools_panel_renders_configured_mask_without_backfill(self):
+        run_app_js_scenario(
+            """
+            h.setRoute("GET /api/web-tools/config", {
+              configured: true,
+              key_preview: "sk-****wxyz",
+              effective: true,
+            });
+            const input = h.doc.getElementById("webToolsApiKeyInput");
+            const statusEl = h.doc.getElementById("webToolsStatus");
+            h.clickElement(h.doc.getElementById("openToolsBtn"));
+            h.clickElement(h.doc.getElementById("toolsTabBtnWeb"));
+            await h.flushMicrotasks(16);
+            h.assert.ok(statusEl.textContent.includes("已配置"), statusEl.textContent);
+            h.assert.ok(statusEl.textContent.includes("sk-****wxyz"), statusEl.textContent);
+            h.assert.strictEqual(input.value, "", "已配置状态也不得回填 Key");
+            h.assert.strictEqual(input.type, "password");
+            h.assert.ok(!h.doc.getElementById("webToolsApiKeyInput").parentNode.textContent.includes("sk-****wxyz"), "输入行不重复展示 Key 掩码");
+            """,
+        )
+
+
+class WebToolsTimelineRenderingTests(unittest.TestCase):
+    def test_web_tool_timeline_summary_expand_and_safe_text_rendering(self):
+        long_content = "长" * 5000
+        transcript = [
+            {
+                "kind": "tool",
+                "task_id": "task_web",
+                "tool_call_id": "call_ws_1",
+                "name": "web_search",
+                "arguments": {
+                    "query": 'site:example.com DeepSeek V4 "发布" 最新进展与模型能力详细评测汇总',
+                    "count": 5,
+                },
+                "status": "success",
+                "data": {
+                    "query": "site:example.com",
+                    "count": 5,
+                    "results": [
+                        {
+                            "title": "Result <b>One</b>",
+                            "url": "https://example.com/1?q=<script>alert(1)</script>",
+                            "snippet": '片段 <img src=x onerror="window.__xss=1">',
+                            "summary": "摘要内容 <i>斜体</i>",
+                            "content": "正文 extends",
+                            "site_name": "Example News",
+                            "date": "2026-06-01T08:00:00+08:00",
+                            "authority": 3,
+                            "rerank_score": 2.4,
+                        }
+                    ],
+                    "truncated": False,
+                },
+                "duration_ms": 412,
+                "timestamp": "2026-01-01T00:00:01Z",
+            },
+            {
+                "kind": "tool",
+                "task_id": "task_web",
+                "tool_call_id": "call_fu_1",
+                "name": "fetch_url",
+                "arguments": {"url": "https://example.com/article"},
+                "status": "success",
+                "data": {
+                    "url": "https://example.com/article",
+                    "title": "Example article",
+                    "content": "# Example article\n\nArticle content. <script>window.__xss=2</script>",
+                    "truncated": False,
+                },
+                "duration_ms": 730,
+                "timestamp": "2026-01-01T00:00:02Z",
+            },
+            {
+                "kind": "tool",
+                "task_id": "task_web",
+                "tool_call_id": "call_fu_no_title",
+                "name": "fetch_url",
+                "arguments": {"url": "https://example.com/plain"},
+                "status": "success",
+                "data": {
+                    "url": "https://example.com/plain",
+                    "title": "",
+                    "content": "abc",
+                    "truncated": False,
+                },
+                "duration_ms": 12,
+                "timestamp": "2026-01-01T00:00:03Z",
+            },
+            {
+                "kind": "tool",
+                "task_id": "task_web",
+                "tool_call_id": "call_fu_long",
+                "name": "fetch_url",
+                "arguments": {"url": "https://example.com/long"},
+                "status": "success",
+                "data": {
+                    "url": "https://example.com/long",
+                    "title": "超长文章",
+                    "content": long_content,
+                    "truncated": True,
+                },
+                "duration_ms": 55,
+                "timestamp": "2026-01-01T00:00:04Z",
+            },
+            {
+                "kind": "tool",
+                "task_id": "task_web",
+                "tool_call_id": "call_ws_err",
+                "name": "web_search",
+                "arguments": {"query": "未配置查询"},
+                "status": "error",
+                "data": {},
+                "error": {
+                    "code": "web_tools_not_configured",
+                    "message": "尚未配置 DeepSeek API Key，请在 设置 → 联网工具 中填写 DeepSeek API Key。",
+                },
+                "duration_ms": 3,
+                "timestamp": "2026-01-01T00:00:05Z",
+            },
+        ]
+        run_app_js_scenario(
+            """
+            const cards = Array.from(h.messagesEl.querySelectorAll(".tool"));
+            h.assert.strictEqual(cards.length, 5);
+            const byCall = (id) => cards.find((card) => card.dataset.callId === id);
+            const openCard = (card) => {
+              h.clickElement(card.querySelector(".tool-head"));
+              return card.querySelector(".tool-body");
+            };
+
+            const searchCard = byCall("call_ws_1");
+            h.assert.ok(searchCard, "应渲染 web_search 工具卡片");
+            h.assert.strictEqual(searchCard.querySelector(".tool-name").textContent, "web_search");
+            h.assert.strictEqual(searchCard.querySelector(".tool-icon use").getAttribute("href"), "#globe");
+            const searchPath = searchCard.querySelector(".tool-path").textContent;
+            h.assert.ok(searchPath.includes("site:example.com"), searchPath);
+            h.assert.ok(searchPath.includes("1 条结果"), searchPath);
+            h.assert.ok(searchPath.includes("412ms"), searchPath);
+            h.assert.ok(searchPath.length <= 140, "过长查询词在摘要行必须截断");
+
+            const searchBody = openCard(searchCard);
+            h.assert.strictEqual(searchBody.hidden, false);
+            h.assert.ok(searchCard.classList.contains("open"));
+            h.assert.ok(searchBody.textContent.includes("Result <b>One</b>"), "标题按纯文本展示");
+            h.assert.ok(searchBody.textContent.includes("https://example.com/1?q=<script>alert(1)</script>"), "链接列表按纯文本展示");
+            h.assert.ok(searchBody.textContent.includes("摘要内容 <i>斜体</i>"), "结构化摘要按纯文本展示");
+            h.assert.ok(searchBody.textContent.includes("片段 <img src=x"), "片段按纯文本展示");
+            h.assert.ok(searchBody.textContent.includes("正文 extends"));
+            h.assert.strictEqual(searchBody.querySelectorAll("script, img, b, i").length, 0, "不得把网络原文当 HTML 注入页面");
+
+            const fetchCard = byCall("call_fu_1");
+            h.assert.ok(fetchCard, "应渲染 fetch_url 工具卡片");
+            h.assert.strictEqual(fetchCard.querySelector(".tool-name").textContent, "fetch_url");
+            const fetchPath = fetchCard.querySelector(".tool-path").textContent;
+            h.assert.ok(fetchPath.includes("https://example.com/article"), fetchPath);
+            h.assert.ok(fetchPath.includes("Example article"), fetchPath);
+            const fetchBody = openCard(fetchCard);
+            h.assert.ok(fetchBody.textContent.includes("# Example article"));
+            h.assert.ok(fetchBody.textContent.includes("<script>window.__xss=2</script>"), "正文中的脚本标签只作为文本显示");
+            h.assert.strictEqual(fetchBody.querySelectorAll("script, img").length, 0);
+
+            const plainCard = byCall("call_fu_no_title");
+            const plainPath = plainCard.querySelector(".tool-path").textContent;
+            h.assert.ok(plainPath.includes("https://example.com/plain"), plainPath);
+            h.assert.ok(plainPath.includes("3 字"), "无标题时显示正文字数");
+
+            const longCard = byCall("call_fu_long");
+            h.assert.ok(longCard.querySelector(".tool-path").textContent.includes("超长文章"));
+            const longBody = openCard(longCard).textContent;
+            h.assert.ok(longBody.includes("仅显示前"), longBody.slice(0, 200));
+            h.assert.ok(longBody.includes("[内容已截断]"));
+            h.assert.ok(longBody.length < 4000, "长正文需截断展示，实际 " + longBody.length);
+            h.assert.ok(!longBody.includes("长".repeat(2500)), "长正文不得整段铺开");
+
+            const errorCard = byCall("call_ws_err");
+            h.assert.ok(errorCard.querySelector(".tool-path").textContent.includes("未配置查询"));
+            const errorBody = openCard(errorCard);
+            h.assert.ok(errorBody.classList.contains("error"));
+            h.assert.ok(errorBody.textContent.includes("web_tools_not_configured"), errorBody.textContent);
+            h.assert.ok(errorBody.textContent.includes("设置 → 联网工具"), errorBody.textContent);
+            """,
+            initial_state={
+                "version": "0.14.0",
+                "model": "deepseek-chat",
+                "model_display": "DeepSeek Chat",
+                "workspace": "C:/demo/workspace",
+                "default_workspace": "C:/demo/workspace",
+                "tools": [],
+                "jobs": [],
+                "subagents": [],
+                "sessions": [],
+                "workspace_groups": [],
+                "running_sessions": [],
+                "task": None,
+                "session": {
+                    "id": "sess_web_tools",
+                    "title": "联网工具时间线",
+                    "has_content": True,
+                    "workspace": "C:/demo/workspace",
+                    "transcript": transcript,
+                },
+            },
+        )
+
+
 def json_text(node) -> str:
     return json.dumps(node, ensure_ascii=False)
 

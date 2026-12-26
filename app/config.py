@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from app.schemas import PERMISSION_MODE_AUTO, PERMISSION_MODES
-from app.sessions import atomic_write_text
+from app.sessions import atomic_write_bytes, atomic_write_text
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -395,3 +395,160 @@ def save_default_permission_mode(
         raise ValueError("不支持的权限模式，仅允许 auto 或 bypass。")
     update_user_config({"default_permission_mode": mode}, config_file=config_file)
     return mode
+
+
+DEEPSEEK_API_KEY_NAME = "DEEPSEEK_API_KEY"
+_MAX_API_KEY_LENGTH = 512
+
+
+def _env_line_key(line: str) -> str | None:
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        return None
+    if stripped.startswith("export "):
+        stripped = stripped[len("export "):].strip()
+    if "=" not in stripped:
+        return None
+    key = stripped.split("=", 1)[0].strip()
+    return key if _ENV_KEY_PATTERN.match(key) else None
+
+
+def _env_line_ending(line: str) -> str:
+    if line.endswith("\r\n"):
+        return "\r\n"
+    if line.endswith("\n"):
+        return "\n"
+    if line.endswith("\r"):
+        return "\r"
+    return ""
+
+
+def _unquote_env_value(value: str) -> str:
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        return value[1:-1]
+    return value
+
+
+def read_user_env_value(key: str, env_file: Path | None = None) -> str | None:
+    target = env_file or user_env_file()
+    if not target.is_file():
+        return None
+    try:
+        content = target.read_text(encoding="utf-8-sig")
+    except OSError:
+        return None
+    for raw_line in content.splitlines():
+        if _env_line_key(raw_line) != key:
+            continue
+        line = raw_line.strip()
+        if line.startswith("export "):
+            line = line[len("export "):].strip()
+        value = _unquote_env_value(line.split("=", 1)[1])
+        if value:
+            return value
+    return None
+
+
+def _read_env_text(target: Path) -> tuple[str, bool]:
+    try:
+        raw = target.read_bytes()
+    except FileNotFoundError:
+        return "", False
+    has_bom = raw.startswith(b"\xef\xbb\xbf")
+    return (raw.decode("utf-8-sig") if raw else ""), has_bom
+
+
+def update_user_env_value(key: str, value: str, env_file: Path | None = None) -> None:
+    if not _ENV_KEY_PATTERN.match(key):
+        raise ValueError("环境变量名无效。")
+    if any(ch in value for ch in ("\n", "\r", "\x00")):
+        raise ValueError("环境变量值不能包含换行或空字符。")
+    target = env_file or user_env_file()
+    text, has_bom = _read_env_text(target)
+    lines = text.splitlines(keepends=True)
+    eol = "\r\n" if "\r\n" in text else "\n"
+    updated: list[str] = []
+    replaced = False
+    for line in lines:
+        if _env_line_key(line) == key:
+            ending = _env_line_ending(line)
+            if not replaced:
+                updated.append(f"{key}={value}{ending}")
+                replaced = True
+            continue
+        updated.append(line)
+    if not replaced:
+        if updated and not updated[-1].endswith(("\n", "\r")):
+            updated[-1] = updated[-1] + eol
+        updated.append(f"{key}={value}{eol}")
+    payload = "".join(updated).encode("utf-8-sig" if has_bom else "utf-8")
+    atomic_write_bytes(target, payload)
+
+
+def remove_user_env_value(key: str, env_file: Path | None = None) -> bool:
+    target = env_file or user_env_file()
+    if not target.is_file():
+        return False
+    text, has_bom = _read_env_text(target)
+    lines = text.splitlines(keepends=True)
+    kept = [line for line in lines if _env_line_key(line) != key]
+    if len(kept) == len(lines):
+        return False
+    payload = "".join(kept).encode("utf-8-sig" if has_bom else "utf-8")
+    atomic_write_bytes(target, payload)
+    return True
+
+
+def mask_api_key(key: str | None) -> str:
+    cleaned = (key or "").strip()
+    if not cleaned:
+        return ""
+    if len(cleaned) <= 4:
+        return "****"
+    if len(cleaned) >= 8:
+        return f"{cleaned[:3]}****{cleaned[-4:]}"
+    return f"****{cleaned[-2:]}"
+
+
+def normalize_deepseek_api_key(raw: Any) -> str:
+    if not isinstance(raw, str):
+        raise ValueError("DeepSeek API Key 必须是字符串。")
+    cleaned = raw.strip()
+    if not cleaned:
+        raise ValueError("请输入 DeepSeek API Key。")
+    if len(cleaned) > _MAX_API_KEY_LENGTH:
+        raise ValueError(f"DeepSeek API Key 过长（最多 {_MAX_API_KEY_LENGTH} 个字符）。")
+    if any(ord(ch) < 0x21 or ord(ch) > 0x7E for ch in cleaned):
+        raise ValueError("DeepSeek API Key 格式无效：不能包含空白、控制字符或非 ASCII 字符。")
+    return cleaned
+
+
+def get_deepseek_api_key(env_file: Path | None = None) -> str | None:
+    file_value = read_user_env_value(DEEPSEEK_API_KEY_NAME, env_file)
+    if file_value:
+        return file_value
+    env_value = (os.environ.get(DEEPSEEK_API_KEY_NAME) or "").strip()
+    return env_value or None
+
+
+def save_deepseek_api_key(raw: Any, env_file: Path | None = None) -> str:
+    cleaned = normalize_deepseek_api_key(raw)
+    update_user_env_value(DEEPSEEK_API_KEY_NAME, cleaned, env_file)
+    os.environ[DEEPSEEK_API_KEY_NAME] = cleaned
+    return cleaned
+
+
+def clear_deepseek_api_key(env_file: Path | None = None) -> None:
+    remove_user_env_value(DEEPSEEK_API_KEY_NAME, env_file)
+    os.environ.pop(DEEPSEEK_API_KEY_NAME, None)
+
+
+def web_tools_config_status(env_file: Path | None = None) -> dict[str, Any]:
+    key = get_deepseek_api_key(env_file)
+    configured = bool(key)
+    return {
+        "configured": configured,
+        "key_preview": mask_api_key(key) if configured else "",
+        "effective": configured,
+    }
