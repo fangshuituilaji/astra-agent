@@ -114,6 +114,9 @@
   const toolsModalBackdrop = $("toolsModalBackdrop");
   const toolsModalClose = $("toolsModalClose");
   const toolsModalTabs = $("toolsModalTabs");
+  const toolsModalNav = $("toolsModalNav");
+  const toolsNavSearchInput = $("toolsNavSearchInput");
+  const toolsNavEmpty = $("toolsNavEmpty");
   const skillsTabCount = $("skillsTabCount");
   const mcpTabCount = $("mcpTabCount");
   const skillsListEl = $("skillsList");
@@ -2209,6 +2212,33 @@
     }
   }
 
+  function filterToolsNav(rawQuery) {
+    const query = String(rawQuery || "").trim().toLowerCase();
+    if (!toolsModalTabs) return;
+    let visibleCount = 0;
+    toolsModalTabs.querySelectorAll(".tools-nav-group[data-tools-group]").forEach((group) => {
+      const groupTitle = group.querySelector(".tools-nav-group-title");
+      const groupText = String(groupTitle ? groupTitle.textContent : "").trim().toLowerCase();
+      let groupVisible = 0;
+      group.querySelectorAll(".tools-tab-btn[data-tools-tab]").forEach((btn) => {
+        const labelEl = btn.querySelector(".tools-tab-label");
+        const labelText = String(labelEl ? labelEl.textContent : btn.textContent).trim().toLowerCase();
+        const match = !query || labelText.includes(query) || groupText.includes(query);
+        btn.hidden = !match;
+        if (match) groupVisible += 1;
+      });
+      group.hidden = groupVisible === 0;
+      visibleCount += groupVisible;
+    });
+    if (toolsNavEmpty) toolsNavEmpty.hidden = visibleCount > 0;
+    if (toolsModalNav) toolsModalNav.classList.toggle("is-searching", Boolean(query));
+  }
+
+  function resetToolsNavSearch() {
+    if (toolsNavSearchInput) toolsNavSearchInput.value = "";
+    filterToolsNav("");
+  }
+
   function setToolsTab(tabName) {
     const nextTab = ["builtin", "web", "skills", "mcp", "compaction", "about"].includes(tabName) ? tabName : "builtin";
     activeToolsTab = nextTab;
@@ -2745,6 +2775,7 @@
     }
     if (toolsModalOpen) {
       resetWebToolsInput({ clearStatus: true });
+      resetToolsNavSearch();
       setToolsTab(activeToolsTab);
       if (toolsModalWorkspace) {
         toolsModalWorkspace.textContent = (workspaceInput && workspaceInput.value.trim()) || "未选择工作目录";
@@ -2756,6 +2787,7 @@
       refreshMcpServers();
     } else {
       resetWebToolsInput();
+      resetToolsNavSearch();
     }
     syncMcpPolling();
   }
@@ -5091,6 +5123,7 @@
       toggleLabel.className = "mcp-switch";
       const toggleInput = document.createElement("input");
       toggleInput.type = "checkbox";
+      toggleInput.className = "claude-switch";
       toggleInput.checked = Boolean(srv.enabled);
       toggleInput.addEventListener("change", () => toggleMcpServer(srv.server_id, toggleInput.checked));
       const toggleText = document.createElement("span");
@@ -6931,6 +6964,10 @@
           setToolsTab(btn.dataset.toolsTab);
         });
       });
+    }
+    if (toolsNavSearchInput) {
+      toolsNavSearchInput.addEventListener("input", () => filterToolsNav(toolsNavSearchInput.value));
+      toolsNavSearchInput.addEventListener("search", () => filterToolsNav(toolsNavSearchInput.value));
     }
     if (refreshSkillsBtn) {
       refreshSkillsBtn.addEventListener("click", (event) => {

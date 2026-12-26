@@ -47,6 +47,11 @@
   <symbol id="arrowDown" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="arrowLeft" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="mcpPlug" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M7 8h10v3a5 5 0 01-5 5v5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M20 20l-3.6-3.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+  <symbol id="wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="archive" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4.5" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.65"/><path d="M5 8.5V19a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 19V8.5M10 12.5h4" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="sparkles" viewBox="0 0 24 24"><path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2Z" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/><path d="M19 3v4M17 5h4" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/></symbol>
+  <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.65"/><path d="M12 11v6M12 7.5h.01" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
 </svg>
 
 <div class="app" id="appRoot">
@@ -371,47 +376,84 @@
         <svg><use href="#close"/></svg>
       </button>
     </div>
-    <div class="tools-modal-tabs" id="toolsModalTabs" role="tablist" aria-label="设置分类">
-      <button class="tools-tab-btn active" id="toolsTabBtnBuiltin" type="button" role="tab" aria-selected="true" data-tools-tab="builtin">内置工具</button>
-      <button class="tools-tab-btn" id="toolsTabBtnWeb" type="button" role="tab" aria-selected="false" data-tools-tab="web">联网工具</button>
-      <button class="tools-tab-btn" id="toolsTabBtnSkills" type="button" role="tab" aria-selected="false" data-tools-tab="skills">Skills <span class="tools-tab-badge" id="skillsTabCount">0</span></button>
-      <button class="tools-tab-btn" id="toolsTabBtnMcp" type="button" role="tab" aria-selected="false" data-tools-tab="mcp">MCP <span class="tools-tab-badge" id="mcpTabCount" hidden>0</span></button>
-      <button class="tools-tab-btn" id="toolsTabBtnCompaction" type="button" role="tab" aria-selected="false" data-tools-tab="compaction">上下文压缩</button>
-      <button class="tools-tab-btn" id="toolsTabBtnAbout" type="button" role="tab" aria-selected="false" data-tools-tab="about">关于与更新</button>
-    </div>
-    <div class="tools-modal-body">
-      <div class="tools-tab-panel" id="toolsTabBuiltin" data-tools-panel="builtin">
-        <div class="tools-modal-sec">
-          <div class="tools-modal-label">新开会话默认权限</div>
-          <div class="perm-default-seg" role="radiogroup" aria-label="新开会话默认权限">
-            <button class="perm-seg-btn active" id="defaultPermAutoBtn" type="button" role="radio" aria-checked="true" aria-pressed="true" data-default-permission="auto">Auto（工作目录边界）</button>
-            <button class="perm-seg-btn" id="defaultPermBypassBtn" type="button" role="radio" aria-checked="false" aria-pressed="false" data-default-permission="bypass">Bypass Permission（无限制）</button>
-          </div>
-          <div class="perm-default-hint">仅影响新开对话；在单次对话中切换权限不会改写此默认值。</div>
+    <div class="tools-modal-layout">
+      <aside class="tools-modal-nav" id="toolsModalNav" aria-label="设置导航">
+        <div class="tools-nav-search">
+          <svg class="tools-nav-search-icon" aria-hidden="true"><use href="#search"/></svg>
+          <input class="tools-nav-search-input" id="toolsNavSearchInput" type="search" placeholder="搜索设置" aria-label="搜索设置" autocomplete="off" spellcheck="false">
         </div>
-        <div class="tools-modal-sec">
-          <div class="tools-modal-label">内置工具列表</div>
-          <div id="toolList"></div>
-        </div>
-        <div class="tools-modal-sec">
-          <div class="tools-modal-label">运行环境与边界</div>
-          <div class="note" id="securityNote">
-            <svg class="note-icon"><use href="#shield"/></svg>文件读写与命令执行限制在当前工作目录内；服务默认只监听 127.0.0.1。
+        <div class="tools-modal-tabs" id="toolsModalTabs" role="tablist" aria-label="设置分类" aria-orientation="vertical">
+          <div class="tools-nav-group" data-tools-group="general">
+            <div class="tools-nav-group-title">通用</div>
+            <button class="tools-tab-btn active" id="toolsTabBtnBuiltin" type="button" role="tab" aria-selected="true" aria-controls="toolsTabBuiltin" data-tools-tab="builtin">
+              <svg class="tools-tab-icon" aria-hidden="true"><use href="#wrench"/></svg>
+              <span class="tools-tab-label">内置工具</span>
+            </button>
+            <button class="tools-tab-btn" id="toolsTabBtnWeb" type="button" role="tab" aria-selected="false" aria-controls="toolsTabWeb" data-tools-tab="web">
+              <svg class="tools-tab-icon" aria-hidden="true"><use href="#globe"/></svg>
+              <span class="tools-tab-label">联网工具</span>
+            </button>
+            <button class="tools-tab-btn" id="toolsTabBtnCompaction" type="button" role="tab" aria-selected="false" aria-controls="toolsTabCompaction" data-tools-tab="compaction">
+              <svg class="tools-tab-icon" aria-hidden="true"><use href="#archive"/></svg>
+              <span class="tools-tab-label">上下文压缩</span>
+            </button>
           </div>
+          <div class="tools-nav-group" data-tools-group="extensions">
+            <div class="tools-nav-group-title">扩展</div>
+            <button class="tools-tab-btn" id="toolsTabBtnSkills" type="button" role="tab" aria-selected="false" aria-controls="toolsTabSkills" data-tools-tab="skills">
+              <svg class="tools-tab-icon" aria-hidden="true"><use href="#sparkles"/></svg>
+              <span class="tools-tab-label">Skills</span>
+              <span class="tools-tab-badge" id="skillsTabCount">0</span>
+            </button>
+            <button class="tools-tab-btn" id="toolsTabBtnMcp" type="button" role="tab" aria-selected="false" aria-controls="toolsTabMcp" data-tools-tab="mcp">
+              <svg class="tools-tab-icon" aria-hidden="true"><use href="#mcpPlug"/></svg>
+              <span class="tools-tab-label">MCP</span>
+              <span class="tools-tab-badge" id="mcpTabCount" hidden>0</span>
+            </button>
+          </div>
+          <div class="tools-nav-group" data-tools-group="app">
+            <div class="tools-nav-group-title">应用</div>
+            <button class="tools-tab-btn" id="toolsTabBtnAbout" type="button" role="tab" aria-selected="false" aria-controls="toolsTabAbout" data-tools-tab="about">
+              <svg class="tools-tab-icon" aria-hidden="true"><use href="#info"/></svg>
+              <span class="tools-tab-label">关于与更新</span>
+            </button>
+          </div>
+        </div>
+        <div class="tools-nav-empty" id="toolsNavEmpty" role="status" hidden>无匹配设置</div>
+      </aside>
+      <div class="tools-modal-body">
+      <div class="tools-tab-panel" id="toolsTabBuiltin" data-tools-panel="builtin" role="tabpanel" aria-labelledby="toolsTabBtnBuiltin">
+        <h2 class="settings-title">通用</h2>
+        <div class="setting-row">
+          <div class="setting-row-copy">
+            <div class="setting-row-label">新开会话默认权限</div>
+            <div class="setting-row-desc perm-default-hint">仅影响新开对话；在单次对话中切换权限不会改写此默认值。</div>
+          </div>
+          <div class="setting-row-control">
+            <div class="perm-default-seg" role="radiogroup" aria-label="新开会话默认权限">
+              <button class="perm-seg-btn active" id="defaultPermAutoBtn" type="button" role="radio" aria-checked="true" aria-pressed="true" data-default-permission="auto">Auto（工作目录边界）</button>
+              <button class="perm-seg-btn" id="defaultPermBypassBtn" type="button" role="radio" aria-checked="false" aria-pressed="false" data-default-permission="bypass">Bypass Permission（无限制）</button>
+            </div>
+          </div>
+        </div>
+        <h3 class="settings-heading">内置工具</h3>
+        <div class="tool-list" id="toolList"></div>
+        <h3 class="settings-heading">运行环境与边界</h3>
+        <div class="setting-block">
+          <div class="note" id="securityNote"><svg class="note-icon"><use href="#shield"/></svg>文件读写与命令执行限制在当前工作目录内；服务默认只监听 127.0.0.1。</div>
           <div class="tools-env-row">
-            <svg><use href="#folder"/></svg>
-            <span id="toolsModalWorkspace">—</span>
+            <svg aria-hidden="true"><use href="#folder"/></svg>
+            <span class="tools-env-label">当前工作目录</span>
+            <span class="tools-env-value" id="toolsModalWorkspace">—</span>
           </div>
         </div>
       </div>
-      <div class="tools-tab-panel" id="toolsTabWeb" data-tools-panel="web" hidden>
+      <div class="tools-tab-panel" id="toolsTabWeb" data-tools-panel="web" role="tabpanel" aria-labelledby="toolsTabBtnWeb" hidden>
         <form class="web-tools-panel" id="webToolsConfigForm" novalidate>
-          <div class="tools-modal-sec">
-            <div class="tools-modal-label">DeepSeek 联网工具</div>
-            <p class="web-tools-desc">网页搜索（web_search）与网页抓取（fetch_url）由 DeepSeek Search / Fetch 接口提供，按成功请求次数计费。API Key 复用本机 ~/.astra/.env 中的 DEEPSEEK_API_KEY，保存后立即生效，无需重启。</p>
-          </div>
-          <div class="mcp-field web-tools-field">
-            <label for="webToolsApiKeyInput">API Key</label>
+          <h2 class="settings-title">联网工具</h2>
+          <p class="web-tools-desc">网页搜索（web_search）与网页抓取（fetch_url）由 DeepSeek Search / Fetch 接口提供，按成功请求次数计费。API Key 复用本机 ~/.astra/.env 中的 DEEPSEEK_API_KEY，保存后立即生效，无需重启。</p>
+          <div class="setting-block web-tools-field">
+            <label class="setting-row-label" for="webToolsApiKeyInput">DeepSeek API Key</label>
             <div class="web-tools-key-row">
               <input id="webToolsApiKeyInput" name="deepseek_api_key" type="password" autocomplete="off" spellcheck="false" placeholder="请输入 DeepSeek API Key（sk-...）">
               <button class="mcp-action-btn web-tools-toggle" id="webToolsToggleKeyBtn" type="button" aria-label="显示 API Key" aria-pressed="false">显示</button>
@@ -425,23 +467,24 @@
           <div class="web-tools-status" id="webToolsStatus" role="status">正在读取联网工具配置…</div>
         </form>
       </div>
-      <div class="tools-tab-panel" id="toolsTabSkills" data-tools-panel="skills" hidden>
+      <div class="tools-tab-panel" id="toolsTabSkills" data-tools-panel="skills" role="tabpanel" aria-labelledby="toolsTabBtnSkills" hidden>
         <div class="skills-panel-head">
           <div class="skills-panel-meta">
-            <span class="tools-modal-label">可用 Skills（渐进式披露）</span>
+            <h2 class="settings-title">Skills</h2>
             <span class="skills-dir-hint" id="skillsDirHint">仅扫描全局 ~/.agents/skills 与项目 &lt;workspace&gt;/skills</span>
           </div>
           <button class="path-button skills-refresh-btn" id="refreshSkillsBtn" type="button" title="刷新 Skills 列表" aria-label="刷新 Skills 列表">
-            <svg class="skills-refresh-icon"><use href="#refresh"/></svg>
+            <svg class="skills-refresh-icon" aria-hidden="true"><use href="#refresh"/></svg>
             <span>刷新</span>
           </button>
         </div>
         <div class="skills-list" id="skillsList"></div>
       </div>
 
-      <div class="tools-tab-panel" id="toolsTabMcp" data-tools-panel="mcp" hidden>
+      <div class="tools-tab-panel" id="toolsTabMcp" data-tools-panel="mcp" role="tabpanel" aria-labelledby="toolsTabBtnMcp" hidden>
         <div class="mcp-toolbar">
           <div class="mcp-toolbar-meta">
+            <h2 class="settings-title">MCP</h2>
             <span class="mcp-config-hint" id="mcpConfigPathHint">全局配置：~/.astra/mcp.json（不扫描项目目录）</span>
           </div>
           <div class="mcp-toolbar-actions">
@@ -510,7 +553,7 @@
               <input id="mcpFieldTimeout" type="number" min="0.5" max="600" step="0.5" value="60">
             </label>
             <label class="mcp-check-field">
-              <input id="mcpFieldEnabled" type="checkbox" checked>
+              <input id="mcpFieldEnabled" class="claude-switch" type="checkbox" checked>
               <span>启用并开启保活探查</span>
             </label>
           </div>
@@ -540,37 +583,50 @@
         <div class="mcp-server-list" id="mcpServerList"></div>
       </div>
 
-      <div class="tools-tab-panel" id="toolsTabAbout" data-tools-panel="about" hidden>
-        <div class="tools-modal-sec update-about-card">
-          <div>
-            <div class="tools-modal-label">当前版本</div>
-            <strong id="updateCurrentVersion">—</strong>
+      <div class="tools-tab-panel" id="toolsTabAbout" data-tools-panel="about" role="tabpanel" aria-labelledby="toolsTabBtnAbout" hidden>
+        <h2 class="settings-title">关于与更新</h2>
+        <div class="setting-row update-about-card">
+          <div class="setting-row-copy">
+            <div class="setting-row-label">当前版本</div>
+            <strong class="update-version" id="updateCurrentVersion">—</strong>
           </div>
-          <button class="path-button" id="updateCheckBtn" type="button">检查更新</button>
+          <div class="setting-row-control">
+            <button class="path-button" id="updateCheckBtn" type="button">检查更新</button>
+          </div>
         </div>
         <div class="update-status" id="updateStatusText" role="status">正在读取更新状态…</div>
         <div class="update-details" id="updateDetails" hidden>
-          <div class="tools-modal-label">最新版本</div>
-          <strong id="updateLatestVersion">—</strong>
+          <div class="setting-row">
+            <div class="setting-row-copy">
+              <div class="setting-row-label">最新版本</div>
+              <strong class="update-version" id="updateLatestVersion">—</strong>
+            </div>
+          </div>
           <div class="update-release-meta" id="updatePublishedAt"></div>
           <div class="update-release-meta" id="updateAssetInfo"></div>
           <div class="update-release-notes" id="updateReleaseNotes"></div>
         </div>
-        <button class="mcp-action-btn primary update-install-btn" id="updateInstallBtn" type="button" disabled>下载并更新</button>
+        <div class="update-actions">
+          <button class="mcp-action-btn primary update-install-btn" id="updateInstallBtn" type="button" disabled>下载并更新</button>
+        </div>
       </div>
 
-      <div class="tools-tab-panel" id="toolsTabCompaction" data-tools-panel="compaction" hidden>
+      <div class="tools-tab-panel" id="toolsTabCompaction" data-tools-panel="compaction" role="tabpanel" aria-labelledby="toolsTabBtnCompaction" hidden>
         <form class="compaction-panel" id="compactionConfigForm" novalidate>
-          <div class="compaction-hero">
+          <h2 class="settings-title">上下文压缩</h2>
+          <div class="setting-row compaction-hero">
             <div class="compaction-hero-copy">
-              <div class="tools-modal-label">半窗自动全量压缩与接力重置</div>
+              <div class="setting-row-label">半窗自动全量压缩与接力重置</div>
               <p class="compaction-desc">达到阈值或输入 <code>/compact</code> 时，仅把真实对话、用户原话与工具输入输出交由「压缩模型」浓缩为接力提示词（不传系统提示词），在当前会话内无缝开启新起点。若压缩模型超出上限或报错，将直接停止任务以保护原上下文。</p>
             </div>
-            <label class="mcp-switch-label compaction-toggle" title="启用/关闭自动上下文压缩">
-              <input type="checkbox" id="compactionEnabledInput" checked>
-              <span id="compactionEnabledLabel">已开启</span>
-            </label>
+            <div class="setting-row-control">
+              <label class="mcp-switch-label compaction-toggle" title="启用/关闭自动上下文压缩">
+                <input type="checkbox" id="compactionEnabledInput" class="claude-switch" checked>
+                <span id="compactionEnabledLabel">已开启</span>
+              </label>
+            </div>
           </div>
+          <h3 class="settings-heading">压缩阈值模式</h3>
 
           <div class="compaction-mode-card">
             <label class="compaction-mode-option">
@@ -610,6 +666,7 @@
             <button class="mcp-action-btn primary" id="compactionSaveBtn" type="submit">保存设置</button>
           </div>
         </form>
+      </div>
       </div>
     </div>
   </div>
