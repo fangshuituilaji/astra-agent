@@ -1,5 +1,3 @@
-"""上下文自动压缩：可配置阈值计算、去系统提示词序列化与接力新起点构造。"""
-
 from __future__ import annotations
 
 import copy
@@ -14,7 +12,7 @@ from app.context_usage import build_context_usage_snapshot, estimate_text_tokens
 
 COMPACTION_CONFIG_KEY = "context_compaction"
 COMPACTION_DEFAULT_RATIO_PERCENT = 50
-COMPACTION_DEFAULT_MAX_TOKENS = 512_000  # 512K 固定阈值示例（1M 窗口约一半）
+COMPACTION_DEFAULT_MAX_TOKENS = 512_000
 COMPACTION_MIN_RATIO_PERCENT = 10
 COMPACTION_MAX_RATIO_PERCENT = 95
 COMPACTION_MIN_TOKENS = 4096
@@ -55,7 +53,6 @@ DEFAULT_COMPACTION_CONFIG: dict[str, Any] = {
 
 
 def normalize_compaction_config(raw: Any) -> dict[str, Any]:
-    """规范化上下文压缩配置，确保开关、模式与阈值落在安全合法范围内。"""
     data = raw if isinstance(raw, Mapping) else {}
     enabled = bool(data.get("enabled", DEFAULT_COMPACTION_CONFIG["enabled"]))
 
@@ -88,7 +85,6 @@ def normalize_compaction_config(raw: Any) -> dict[str, Any]:
 
 
 def load_compaction_config(config_file: Path | None = None) -> dict[str, Any]:
-    """从 ~/.astra/config.json 读取上下文压缩配置。"""
     cfg = load_user_config(config_file=config_file)
     return normalize_compaction_config(cfg.get(COMPACTION_CONFIG_KEY))
 
@@ -97,7 +93,6 @@ def save_compaction_config(
     raw: Mapping[str, Any],
     config_file: Path | None = None,
 ) -> dict[str, Any]:
-    """校验并原子写入上下文压缩配置到 ~/.astra/config.json。"""
     normalized = normalize_compaction_config(raw)
     update_user_config({COMPACTION_CONFIG_KEY: normalized}, config_file=config_file)
     return normalized
@@ -107,7 +102,6 @@ def calculate_compaction_threshold(
     context_window: int,
     config: Mapping[str, Any] | None = None,
 ) -> int:
-    """结合模型窗口与用户配置计算当前生效的压缩触发 Token 阈值。"""
     normalized = normalize_compaction_config(config)
     window = max(COMPACTION_MIN_TOKENS, int(context_window or 0))
     if normalized["mode"] == "tokens":
@@ -117,7 +111,6 @@ def calculate_compaction_threshold(
 
 
 def minimum_valid_fixed_tokens(baseline_tokens: int) -> int:
-    """固定压缩阈值至少需高于系统提示词与工具定义基础占用，防止空载反复触发。"""
     return max(8192, int(baseline_tokens or 0) + 4096)
 
 
@@ -126,7 +119,6 @@ def should_compact_context(
     context_window: int,
     config: Mapping[str, Any] | None = None,
 ) -> tuple[bool, int]:
-    """判定当前上下文占用是否已触发自动压缩，并返回 (是否触发, 生效阈值)。"""
     normalized = normalize_compaction_config(config)
     threshold = calculate_compaction_threshold(context_window, normalized)
     if not normalized["enabled"]:
@@ -177,7 +169,6 @@ def serialize_history_for_compaction(
     *,
     extra_instructions: str | None = None,
 ) -> str:
-    """将对话轨迹序列化为纯净文本供独立压缩模型总结（不含 system_prompt/tools/Base64）。"""
     blocks: list[str] = []
     turn_index = 0
 
@@ -245,7 +236,6 @@ def build_handover_messages(
     *,
     continue_mode: bool = False,
 ) -> list[dict[str, Any]]:
-    """根据接力摘要构造重置后的全新起点消息列表。"""
     cleaned = (summary_text or "").strip()
     if continue_mode:
         return [
@@ -276,7 +266,6 @@ def build_handover_messages(
 
 
 def is_handover_prefix_only(messages: list[dict[str, Any]]) -> bool:
-    """判断当前消息列表是否仅为刚压缩完、尚未开展新一轮的接力起点。"""
     if not messages:
         return True
     first = messages[0] if isinstance(messages[0], Mapping) else {}
@@ -310,7 +299,6 @@ def compute_compaction_metrics(
     model_display: str,
     summary_text: str,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """计算压缩前后的上下文占用快照与展示指标。"""
     before_snap = build_context_usage_snapshot(
         messages=before_messages,
         system_prompt=system_prompt,

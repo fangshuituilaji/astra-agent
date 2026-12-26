@@ -1,10 +1,7 @@
-# -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller 打包配置：生成单文件图形化安装包 dist/Astra-Setup.exe。"""
-
 import os
 
 
-project_root = SPECPATH  # noqa: F821 - PyInstaller 注入
+project_root = SPECPATH
 payload_zip = os.path.join(project_root, "build", "installer_payload", "Astra-payload.zip")
 icon_file = os.path.join(project_root, "assets", "icon.ico")
 

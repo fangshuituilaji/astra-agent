@@ -1,5 +1,3 @@
-"""上下文自动压缩、阈值弹窗配置、/compact 与直调摘要失败即停测试。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -82,8 +80,6 @@ def _build_local_openai_server(
 
 
 class CompactionConfigAndSerializerTests(unittest.TestCase):
-    """规则 1 & 2：阈值计算、默认半窗、序列化去系统提示词/tools/Base64 与凸显用户原话。"""
-
     def test_threshold_calculation_and_config_normalization(self) -> None:
         cfg = normalize_compaction_config(None)
         self.assertEqual(cfg["enabled"], True)
@@ -144,8 +140,6 @@ class CompactionConfigAndSerializerTests(unittest.TestCase):
 
 
 class CompactionAgentLoopTests(unittest.TestCase):
-    """规则 3 & 4：低于阈值保缓存；工具结束后触发；新消息前触发；中断/失败安全。"""
-
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
@@ -229,10 +223,8 @@ class CompactionAgentLoopTests(unittest.TestCase):
                                 arguments='{"path": "demo.txt"}',
                             )
                         ],
-                        # 工具调用前仅约 15%（4050），未达 10K 阈值
                         usage={"prompt_tokens": 4000, "completion_tokens": 50, "total_tokens": 4050},
                     )
-                # 第二次请求主模型：此时已做完工具且触发了全量压缩接力！
                 if on_c is not None:
                     await on_c("已根据接力背景完成任务。")
                 return ModelReply(
@@ -248,7 +240,6 @@ class CompactionAgentLoopTests(unittest.TestCase):
                 self.compact_inputs.append(text)
                 return "## 一、用户想要什么\n检查 demo.txt 并完成任务\n## 二、已完成\n已读 demo.txt"
 
-        # 构造足够长的大文件使工具返回后上下文跨过 10000 tokens 阈值（远大于系统提示词约 2K）
         (self.workspace / "demo.txt").write_text("hello compaction baseline line\n" * 1600, encoding="utf-8")
         store = SessionStore(self.home / "sessions")
         tm = TaskManager(store=store)
@@ -266,7 +257,6 @@ class CompactionAgentLoopTests(unittest.TestCase):
         )
         asyncio.run(runner.run())
 
-        # 1) 同会话 ID 未变、compaction_epoch 递增、发生了 1 次压缩且摘要输入不含系统提示词
         self.assertEqual(tm.session.id, orig_sid)
         self.assertEqual(len(model.compact_inputs), 1)
         compact_payload = model.compact_inputs[0]
@@ -275,7 +265,6 @@ class CompactionAgentLoopTests(unittest.TestCase):
         self.assertIn("read_file", compact_payload)
         self.assertIn("hello compaction", compact_payload)
 
-        # 2) 第二次发给主模型时：同一会话 cache_key 已更新 epoch，messages 已重设为干净接力起点
         self.assertEqual(len(model.stream_calls), 2)
         self.assertEqual(model.stream_calls[0]["cache_key"], f"myagent-{orig_sid}")
         self.assertEqual(model.stream_calls[1]["cache_key"], f"myagent-{orig_sid}-c1")
@@ -283,9 +272,8 @@ class CompactionAgentLoopTests(unittest.TestCase):
         self.assertEqual(second_msgs[0]["role"], "system")
         self.assertEqual(second_msgs[1]["role"], "user")
         self.assertIn("检查 demo.txt 并完成任务", second_msgs[1]["content"])
-        self.assertEqual(len(second_msgs), 2)  # [system, handover_continue_user]
+        self.assertEqual(len(second_msgs), 2)
 
-        # 3) 界面 transcript 完整保留旧 user、tool 与新增的折叠 compaction 卡片
         kinds = [item.get("kind") for item in tm.session.transcript]
         self.assertIn("user", kinds)
         self.assertIn("tool", kinds)
@@ -293,7 +281,6 @@ class CompactionAgentLoopTests(unittest.TestCase):
         self.assertIn("assistant", kinds)
         event_types = [ev.type for ev in task.events]
         self.assertIn("context.compacted", event_types)
-        # last_usage 对应第二轮真实低值 1200（压缩瞬间曾重置为 None 再推送低水位 usage）
         self.assertEqual(tm.session.last_usage["prompt_tokens"], 1200)
 
     def test_compacts_prior_history_before_new_user_message_chronologically(self) -> None:
@@ -321,7 +308,6 @@ class CompactionAgentLoopTests(unittest.TestCase):
         model = _TwoTurnModel()
         registry = build_default_registry()
 
-        # 第一轮完成后，模型返回 prompt_tokens=14000（> 10000）
         t1 = tm.create_task("第一轮需求：保留全部配置。", str(self.workspace))
         asyncio.run(
             AgentRunner(
@@ -335,7 +321,6 @@ class CompactionAgentLoopTests(unittest.TestCase):
         )
         self.assertEqual(model.compact_calls, 0)
 
-        # 第二轮提交新问题：已有历史已 14020 >= 10000，应在发送第二轮前压缩全部旧历史、保留新提问！
         t2 = tm.create_task("第二轮新提问：请开始改动。", str(self.workspace))
         asyncio.run(
             AgentRunner(
@@ -355,7 +340,6 @@ class CompactionAgentLoopTests(unittest.TestCase):
         self.assertIn("旧历史精炼接力摘要", second_msgs[1]["content"])
         self.assertEqual(second_msgs[3]["content"], "第二轮新提问：请开始改动。")
 
-        # 确认时间线中 compaction 卡片排在 t2 的 user 气泡之前（时间顺序正确）
         comp_idx = next(i for i, x in enumerate(tm.session.transcript) if x.get("kind") == "compaction")
         t2_user_idx = next(
             i for i, x in enumerate(tm.session.transcript) if x.get("kind") == "user" and x.get("task_id") == t2.id
@@ -411,8 +395,6 @@ class CompactionAgentLoopTests(unittest.TestCase):
 
 
 class StrictSummaryFailureAndHttpApiTests(unittest.TestCase):
-    """规则 5 & 6：直调真实压缩模型、失败即停、弹窗配置接口与 /compact API。"""
-
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
@@ -465,7 +447,6 @@ class StrictSummaryFailureAndHttpApiTests(unittest.TestCase):
             return 404, {"error": {"message": "not found"}}
 
         server, _th, base_url = _build_local_openai_server(_handler)
-            # 使用真实 EndpointConfig 构建带独立压缩端点与标题端点的 OpenAICompatClient
         try:
             from app.model import EndpointConfig
 
@@ -481,11 +462,9 @@ class StrictSummaryFailureAndHttpApiTests(unittest.TestCase):
             )
 
             async def _run_cases():
-                # 1) 成功直调压缩模型，不带 tools，仅传序列化历史
                 res = await real_client.compact_history("[用户原话]：保留接口契约")
                 self.assertIn("保持主干不动", res)
 
-                # 2) Q3=B：当摘要模型报超出上限 400 时，绝不回退主模型，直接抛 ModelError
                 fail_summary["flag"] = True
                 with self.assertRaises(ModelError) as ctx:
                     await real_client.compact_history("[用户原话]：超长历史")
@@ -493,7 +472,6 @@ class StrictSummaryFailureAndHttpApiTests(unittest.TestCase):
                 await real_client.aclose()
 
             asyncio.run(_run_cases())
-            # 两次都只发往压缩端点，不读取标题端点，且请求符合交接约束
             self.assertEqual(
                 [r["model"] for r in recorded_requests],
                 ["small/compaction-32k", "small/compaction-32k"],
@@ -507,7 +485,6 @@ class StrictSummaryFailureAndHttpApiTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
-        # 3) 验证在 AgentRunner 中摘要模型抛错时直接任务失败并保住原 session.messages 完整
         class _FailSummaryRunnerModel:
             def __init__(self) -> None:
                 self.stream_calls = 0
@@ -584,7 +561,6 @@ class StrictSummaryFailureAndHttpApiTests(unittest.TestCase):
             model=fake_model,
         )
         with TestClient(app) as client:
-            # 1) 弹窗配置查询与保存（比例 & 固定 512K 持久化）
             state0 = client.get("/api/state").json()
             self.assertIn("compaction_config", state0)
             self.assertEqual(state0["compaction_config"]["ratio_percent"], 50)
@@ -615,12 +591,10 @@ class StrictSummaryFailureAndHttpApiTests(unittest.TestCase):
             self.assertEqual(saved.status_code, 200)
             self.assertEqual(saved.json()["compaction_config"]["max_tokens"], 512000)
 
-            # 2) 空会话点 /compact 返回 422
             empty_sid = client.get("/api/state").json()["session"]["id"]
             empty_compact = client.post(f"/api/sessions/{empty_sid}/compact", json={})
             self.assertEqual(empty_compact.status_code, 422)
 
-            # 3) 先运行一轮产生真实会话历史，然后执行手动 /compact API
             submitted = client.post(
                 "/api/tasks",
                 json={"prompt": "请帮我初始化配置", "workspace": str(self.workspace), "session_id": empty_sid},
@@ -648,14 +622,12 @@ class StrictSummaryFailureAndHttpApiTests(unittest.TestCase):
             self.assertEqual(len(summary_calls), 1)
             self.assertIn("重点记住测试开关", summary_calls[0])
 
-            # 3b) 手动 /compact 时若摘要模型失败则返回 422 且不改写会话上下文
             fake_model.fail_compact = True
             fail_comp = client.post(f"/api/sessions/{empty_sid}/compact", json={})
             self.assertEqual(fail_comp.status_code, 422)
             self.assertIn("超出上下文上限", fail_comp.json().get("detail", ""))
             fake_model.fail_compact = False
 
-            # 4) 检查静态 HTML/JS 集成：第 4 标签页 + /compact 快捷指令 + context.compacted
             index_html = client.get("/").text
             app_js_resp = client.get("/static/app.js")
             self.assertEqual(app_js_resp.status_code, 200)
@@ -674,7 +646,6 @@ class StrictSummaryFailureAndHttpApiTests(unittest.TestCase):
                 )
                 self.assertEqual(proc.returncode, 0, proc.stderr)
 
-        # 5) 验证服务重启后 config 与 session compaction 卡片持久化恢复
         self.assertTrue(user_config_file().is_file())
         app2 = create_app(
             settings=settings,
@@ -688,7 +659,6 @@ class StrictSummaryFailureAndHttpApiTests(unittest.TestCase):
             transcript = state2["session"]["transcript"]
             self.assertTrue(any(item.get("kind") == "compaction" for item in transcript))
 
-            # 6) 开关关闭（enabled=False）后即使调低阈值也不自动触发压缩
             disabled_resp = client2.put(
                 "/api/compaction/config",
                 json={"enabled": False, "mode": "tokens", "ratio_percent": 50, "max_tokens": 16000},
@@ -709,8 +679,6 @@ class StrictSummaryFailureAndHttpApiTests(unittest.TestCase):
 
 
 class CompactionModelRoutingTests(unittest.TestCase):
-    """真实双网关路由：压缩与标题各自独立，自动/手动压缩均不读取标题端点。"""
-
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)

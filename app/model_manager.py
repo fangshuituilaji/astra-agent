@@ -1,5 +1,3 @@
-"""多模型目录管理、Magpie 网关发现与主模型/双辅助模型选择持久化。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -85,8 +83,6 @@ class ModelSelection:
 
 
 class ModelManager:
-    """统一管理 Magpie 模型目录、.env 直连回退及主模型/双辅助模型热切换。"""
-
     def __init__(
         self,
         settings: Settings,
@@ -206,7 +202,6 @@ class ModelManager:
         info: ModelInfo,
         explicit: str | None = None,
     ) -> str | None:
-        """返回指定模型当前生效的 effort：显式值 > 该模型持久化记忆 > 默认值。"""
         if not info.reasoning:
             return None
         levels = info.reasoning_levels
@@ -294,10 +289,8 @@ class ModelManager:
         return self.settings.magpie_enabled and not self._refreshed
 
     async def refresh(self) -> MagpieCatalog:
-        """重新探测 Magpie 网关并刷新可用模型列表。"""
         self.catalog = await fetch_magpie_catalog(self.settings)
         self._refreshed = True
-        # 若用户已有持久化/手动选择则优先恢复，否则在首次探测 Magpie 后优先选择 Magpie 模型。
         base = self._saved_selection if self._saved_selection.main_model else ModelSelection()
         self.selection = self._resolve_selection(base)
         return self.catalog
@@ -305,7 +298,6 @@ class ModelManager:
     def resolve_session_selection(
         self, raw: dict[str, Any] | ModelSelection | None
     ) -> ModelSelection:
-        """按会话持久化配置解析有效模型选择；未指定时回退全局默认选择。"""
         if raw is None:
             return self.selection
         parsed = raw if isinstance(raw, ModelSelection) else ModelSelection.from_dict(raw)
@@ -328,7 +320,6 @@ class ModelManager:
         title_source: str | None = None,
         persist_default: bool = True,
     ) -> ModelSelection:
-        """基于给定配置校验并计算新的模型选择，可选同步更新全局默认偏好。"""
         next_main_info: ModelInfo | None
         if main_model is not None:
             next_main_info = self._find_model(main_model, main_source)
@@ -442,7 +433,6 @@ class ModelManager:
         title_model: str | None = None,
         title_source: str | None = None,
     ) -> ModelSelection:
-        """校验并更新主对话模型、思考强度、压缩模型与标题模型。"""
         return self.compute_updated_selection(
             self.selection,
             main_model=main_model,
@@ -520,7 +510,6 @@ class ModelManager:
         model: str | None = None,
         source: str | None = None,
     ) -> ModelInfo | None:
-        """为主模型或子 Agent 解析可用模型信息（支持 source::id、精确 ID、展示名与唯一后缀匹配）。"""
         cleaned = (model or "").strip()
         resolved_source = (source or "").strip().lower() or None
         if not cleaned:
@@ -560,7 +549,6 @@ class ModelManager:
         return None
 
     def describe_available_models(self) -> list[dict[str, Any]]:
-        """返回供主模型系统提示词参考的可用模型目录（确定排序以稳定前缀缓存）。"""
         ordered = sorted(
             self.available_models(),
             key=lambda item: (0 if item.source == "magpie" else 1, item.id),
@@ -585,7 +573,6 @@ class ModelManager:
         model: str | None = None,
         reasoning_effort: str | None = None,
     ) -> tuple[OpenAICompatClient, dict[str, Any]]:
-        """按主模型指定的模型与思考强度构造子 Agent 客户端。"""
         requested = (model or "").strip() or None
         info = self.resolve_model_info(requested)
         if info is None:
@@ -641,7 +628,6 @@ class ModelManager:
         return client, meta
 
     def build_client(self, selection: ModelSelection | None = None) -> OpenAICompatClient:
-        """按指定（或当前激活）的主模型与双辅助模型构造并复用客户端连接池。"""
         sel = selection or self.selection
         main_endpoint = self._endpoint_for(sel.main_source, sel.main_model)
         if main_endpoint is None:
@@ -689,7 +675,6 @@ class ModelManager:
         return client
 
     async def aclose(self) -> None:
-        """关闭所有已缓存的模型客户端连接池。"""
         clients = list(self._client_cache.values())
         self._client_cache.clear()
         for client in clients:
@@ -747,7 +732,6 @@ class ModelManager:
     def active_context_window(
         self, selection: ModelSelection | None = None
     ) -> tuple[int, str]:
-        """返回指定（或当前激活）主模型的上下文窗口上限及解析来源。"""
         sel = selection or self.selection
         info = self._find_model(sel.main_model, sel.main_source)
         if info is not None:

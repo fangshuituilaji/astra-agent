@@ -1,5 +1,3 @@
-"""跨平台原生构建入口与零密钥、静态资源交付契约测试。"""
-
 from __future__ import annotations
 
 import hashlib

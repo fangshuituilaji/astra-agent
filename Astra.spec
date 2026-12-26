@@ -1,12 +1,9 @@
-# -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller 打包配置：生成 dist/Astra/Astra.exe。"""
-
 import os
 
 from PyInstaller.utils.hooks import collect_all, get_package_paths
 
 
-project_root = SPECPATH  # noqa: F821 - PyInstaller 注入
+project_root = SPECPATH
 
 datas = [(os.path.join(project_root, "static"), "static")]
 binaries = []

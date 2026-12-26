@@ -1,5 +1,3 @@
-"""桌面在线更新的版本、资产、下载校验与安装回退防回归测试。"""
-
 from __future__ import annotations
 
 import hashlib
@@ -175,7 +173,7 @@ class UpdateReleaseTests(unittest.TestCase):
         requests: list[str] = []
 
         class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):  # noqa: N802 - stdlib callback
+            def do_GET(self):
                 requests.append(self.path)
                 body = json.dumps(payloads).encode("utf-8")
                 self.send_response(200)
@@ -278,7 +276,7 @@ class UpdateDownloadTests(unittest.TestCase):
         payload = self.payload * 40000
 
         class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):  # noqa: N802 - stdlib callback
+            def do_GET(self):
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
@@ -556,7 +554,7 @@ class UpdateServiceTests(unittest.TestCase):
         def run_install():
             try:
                 service.install_update()
-            except Exception as exc:  # noqa: BLE001 - test captures install failure
+            except Exception as exc:
                 errors.append(exc)
 
         thread = threading.Thread(target=run_install)
@@ -709,7 +707,7 @@ class UpdateServiceTests(unittest.TestCase):
         def install():
             try:
                 service.install_update()
-            except Exception as exc:  # noqa: BLE001 - test captures concurrent rejection
+            except Exception as exc:
                 errors.append(exc)
 
         threads = [threading.Thread(target=install) for _ in range(2)]
@@ -1704,7 +1702,6 @@ class UpdateBuildConsistencyTests(unittest.TestCase):
             self._release_dict("v0.12.0", mac_payload=mac_payload, win_payload=win_payload)
         )
 
-        # 1) 显式 local_build_info commit 不一致
         install_calls: list[str] = []
         manifest_with_commit = self._manifest_dict(mac_payload=mac_payload, win_payload=win_payload, commit=self.NEW_COMMIT)
         service = updates.UpdateService(
@@ -1733,7 +1730,6 @@ class UpdateBuildConsistencyTests(unittest.TestCase):
         self.assertEqual(installed["status"], "restart_required")
         self.assertEqual(install_calls, ["Astra-macOS-arm64.dmg"])
 
-        # 2) Windows 磁盘 _internal/build_info.json + 清单无 commit 时通过 tag_commit_provider 核对
         win_root = self._make_win_install("WinDisk", version="0.12.0")
         (win_root / "_internal" / "build_info.json").write_text(
             json.dumps({"version": "0.12.0", "commit": self.OLD_COMMIT}),
@@ -1862,7 +1858,6 @@ class UpdateBuildConsistencyTests(unittest.TestCase):
         self.assertTrue(second["available"])
         self.assertFalse(second["reminder_visible"])
 
-        # 重启后同一构建仍不再重复弹提醒
         service_a_restart = updates.UpdateService(
             self.state_file,
             "0.12.0",
@@ -1879,7 +1874,6 @@ class UpdateBuildConsistencyTests(unittest.TestCase):
         )
         self.assertFalse(service_a_restart.check_for_updates(startup=True)["reminder_visible"])
 
-        # 同版本号发布新构建（不同 commit/sha256）首次启动仍应提醒一次
         release_b = updates.ReleaseInfo.from_dict(self._release_dict("v0.12.0", mac_payload=payload_b))
         manifest_b = self._manifest_dict(mac_payload=payload_b, commit=self.AHEAD_COMMIT)
         service_b = updates.UpdateService(
@@ -1908,7 +1902,6 @@ class UpdateBuildConsistencyTests(unittest.TestCase):
         release = updates.ReleaseInfo.from_dict(self._release_dict("v0.12.0", mac_payload=mac_payload))
         manifest = self._manifest_dict(mac_payload=mac_payload, commit=self.NEW_COMMIT)
 
-        # 1) install_update 路径写入 installed_commit / installed_asset_sha256
         mac_app = self._make_mac_bundle("AlignMac.app", version="0.12.0", commit=self.OLD_COMMIT)
 
         def sync_install(_asset, _dst):
@@ -1959,7 +1952,6 @@ class UpdateBuildConsistencyTests(unittest.TestCase):
         self.assertTrue(after["build_verified"])
         self.assertFalse(after["reminder_visible"])
 
-        # 2) worker 路径：旧冻结包无 build_info.json 时通过 installed_commit + installed_asset_sha256 对齐
         worker_state_file = self.root / "worker-main-state.json"
         legacy_app = self._make_mac_bundle("LegacyWorker.app", version="0.12.0", commit=None)
         mount = self.root / "mounted_new"
@@ -2095,7 +2087,6 @@ class UpdateBuildConsistencyTests(unittest.TestCase):
         release = updates.ReleaseInfo.from_dict(self._release_dict("v0.12.0", mac_payload=mac_payload))
         manifest = self._manifest_dict(mac_payload=mac_payload, commit=self.NEW_COMMIT)
 
-        # 1) Release 已匹配但 master 核验失败/限流 -> status="unverified"，绝不返回 "current"
         self.state_file.write_text(
             json.dumps(
                 {
@@ -2134,7 +2125,6 @@ class UpdateBuildConsistencyTests(unittest.TestCase):
         self.assertTrue(bool(res["master_verification_error"]))
         self.assertEqual(res["latest_version"], "0.12.0")
 
-        # 2) 本地本身存在构建差异时，master 请求异常不得掩盖 Release 可更新结论
         outdated_app = self._make_mac_bundle("MasterErrorMismatch.app", version="0.12.0", commit=self.OLD_COMMIT)
         calls: list[str] = []
         mismatch_service = updates.UpdateService(
@@ -2160,7 +2150,6 @@ class UpdateBuildConsistencyTests(unittest.TestCase):
         self.assertEqual(calls, ["Astra-macOS-arm64.dmg"])
 
     def test_real_http_end_to_end_verification_and_official_url_guard(self):
-        # 1) 非官方域名与非法路径必须被 _validate_official_url 拦截
         for bad_url in (
             "https://evil.example.com/repos/fangshuituilaji/astra-agent/commits/master",
             "https://evil.example.com/Astra-update.json",
@@ -2177,7 +2166,6 @@ class UpdateBuildConsistencyTests(unittest.TestCase):
             "https://api.github.com/repos/fangshuituilaji/astra-agent/commits/master"
         )
 
-        # 2) 使用 ThreadingHTTPServer 进行端到端只读官方路径与多维核验测试
         mac_payload = b"real-http-dmg-payload"
         release_data = [self._release_dict("v0.12.0", mac_payload=mac_payload)]
         manifest_data = self._manifest_dict(mac_payload=mac_payload, commit=self.NEW_COMMIT)
@@ -2185,7 +2173,7 @@ class UpdateBuildConsistencyTests(unittest.TestCase):
         requested_paths: list[str] = []
 
         class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):  # noqa: N802 - stdlib callback
+            def do_GET(self):
                 path = urlparse(self.path).path
                 requested_paths.append(path)
                 if path == "/repos/fangshuituilaji/astra-agent/releases":
@@ -2266,7 +2254,6 @@ class UpdateBuildConsistencyTests(unittest.TestCase):
                 installed = service.install_update()
                 self.assertEqual(installed["status"], "restart_required")
 
-                # master 领先时不得报 current
                 server_state["master_sha"] = self.AHEAD_COMMIT
                 restarted = updates.UpdateService(
                     self.state_file,
@@ -2281,7 +2268,6 @@ class UpdateBuildConsistencyTests(unittest.TestCase):
                 self.assertTrue(ahead_res["master_ahead"])
                 self.assertFalse(ahead_res["build_verified"])
 
-                # master 与 Release 一致时才报 current
                 server_state["master_sha"] = self.NEW_COMMIT
                 synced_res = restarted.check_for_updates(startup=False)
                 self.assertEqual(synced_res["status"], "current")
@@ -2301,7 +2287,6 @@ class UpdateBuildConsistencyTests(unittest.TestCase):
             observed_urls,
         )
 
-        # 3) 恶意第三方 manifest URL 必须在检查阶段就被拒绝
         evil_release_dict = self._release_dict("v0.12.0")
         evil_release_dict["assets"][-1]["browser_download_url"] = "https://evil.example.com/Astra-update.json"
         evil_release = updates.ReleaseInfo.from_dict(evil_release_dict)
@@ -2337,7 +2322,6 @@ class UpdateBuildConsistencyTests(unittest.TestCase):
             "restart_required": False,
         }
 
-        # 1) master_ahead: 不得报最新，显示主分支领先并禁用更新按钮与徽标
         run_app_js_scenario(
             """
             h.clickElement(h.doc.getElementById("openToolsBtn"));
@@ -2364,7 +2348,6 @@ class UpdateBuildConsistencyTests(unittest.TestCase):
             },
         )
 
-        # 2) unverified: 主分支核验失败/限流时绝不假装最新，禁用更新按钮
         run_app_js_scenario(
             """
             h.clickElement(h.doc.getElementById("openToolsBtn"));
@@ -2389,7 +2372,6 @@ class UpdateBuildConsistencyTests(unittest.TestCase):
             },
         )
 
-        # 3) build_mismatch 与 unverified_local_build: 允许同版本最新构建安装并展示徽标与首次提醒
         for reason in ("build_mismatch", "unverified_local_build"):
             with self.subTest(reason=reason):
                 run_app_js_scenario(
@@ -2425,7 +2407,6 @@ class UpdateBuildConsistencyTests(unittest.TestCase):
                     },
                 )
 
-        # 4) current: 仅核验一致时显示当前已是最新版本并禁用更新按钮
         run_app_js_scenario(
             """
             h.clickElement(h.doc.getElementById("openToolsBtn"));

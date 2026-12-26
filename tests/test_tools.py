@@ -1,5 +1,3 @@
-"""内置工具的行为与安全边界测试。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -132,7 +130,6 @@ class FileToolTests(ToolTestCase):
         (outside_dir / "secret.txt").write_text("secret", encoding="utf-8")
         link = self.workspace / "link"
         if os.name == "nt":
-            # Windows 创建目录符号链接需要特权，改用无需管理员权限的目录联接。
             result = subprocess.run(
                 ["cmd.exe", "/c", "mklink", "/J", str(link), str(outside_dir)],
                 capture_output=True,
@@ -235,7 +232,6 @@ class FileLineIOTests(ToolTestCase):
         self.assertEqual(only_limit.data["start_line"], 1)
         self.assertEqual(only_limit.data["end_line"], 5)
         self.assertEqual(only_limit.data["total_lines"], 10_000)
-        # 显式 limit 已完整返回请求行数，未触发默认上限或 256 KB 字节截断（与 offset=9000, limit=21 语义一致）
         self.assertFalse(only_limit.data["truncated"])
         self.assertTrue(only_limit.data["has_more"])
         self.assertEqual(only_limit.data["content"], "".join(raw_lines[:5]))
@@ -289,7 +285,6 @@ class FileLineIOTests(ToolTestCase):
         self.assertEqual(returned_lines, cn_lines[: len(returned_lines)])
         self.assertEqual(result.data["end_line"], len(returned_lines))
 
-        # 超大单行中文多字节 UTF-8 不应劈断字符
         single_raw = ("汉" * (MAX_READ_BYTES // 2)).encode("utf-8")
         self.assertGreater(len(single_raw), MAX_READ_BYTES)
         (self.workspace / "single_cn_big.txt").write_bytes(single_raw)
@@ -426,7 +421,6 @@ class FileLineIOTests(ToolTestCase):
         self.assertEqual(multi.data["line_ending"], "lf")
         self._assert_no_temp_files(self.workspace)
 
-        # 省略 end_line 替换单行；新内容无尾换行时不得把下一行粘连
         single = self.execute(
             "write_file",
             {
@@ -442,7 +436,6 @@ class FileLineIOTests(ToolTestCase):
         self.assertEqual(single.data["lines_written"], 1)
         self.assertEqual(single.data["total_lines"], 5)
 
-        # 原文件有尾换行时，替换末行不丢失尾换行
         keep_eol = self.execute(
             "write_file",
             {
@@ -455,7 +448,6 @@ class FileLineIOTests(ToolTestCase):
         self.assertTrue(keep_eol.ok)
         self.assertEqual(target.read_bytes(), b"l1\nONLY2\nn3\nn3b\nEND5\n")
 
-        # 原文件无尾换行时，替换末行不强加尾换行
         no_eol = self.workspace / "no_eol.txt"
         no_eol.write_bytes(b"a\nb\nc")
         replaced_no_eol = self.execute(
@@ -520,7 +512,6 @@ class FileLineIOTests(ToolTestCase):
         self.assertEqual(gbk_target.read_bytes(), expected_gbk)
         self.assertEqual(gbk_res.data["encoding"], "gbk")
 
-        # 向 GBK 文件写入无法编码字符应报错且保持原字节不变
         bad_gbk = self.execute(
             "write_file",
             {
@@ -570,7 +561,6 @@ class FileLineIOTests(ToolTestCase):
         self.assertEqual(bad_end.error.code, "invalid_arguments")
         self.assertEqual(target.read_bytes(), b"top\nm1\nm2\na\nb\n")
 
-        # 原末行无换行符时在 total_lines + 1 追加应先补换行，不能粘连
         no_eol = self.workspace / "append_no_eol.txt"
         no_eol.write_bytes(b"a\nb")
         appended = self.execute(
@@ -588,7 +578,6 @@ class FileLineIOTests(ToolTestCase):
         self.assertNotIn(b"bc", appended_bytes)
         self.assertIn(appended_bytes, (b"a\nb\nc", b"a\nb\nc\n"))
 
-        # 空文件允许在 start_line=1 插入
         empty = self.workspace / "empty_ins.txt"
         empty.write_bytes(b"")
         ins_empty = self.execute(
@@ -945,7 +934,6 @@ class CommandToolTests(ToolTestCase):
                 subprocess.CREATE_NO_WINDOW,
             )
 
-        # 同时验证 terminate_process 调用 taskkill 时同样传递 CREATE_NO_WINDOW
         kill_kwargs: list[dict] = []
 
         class DummyKiller:

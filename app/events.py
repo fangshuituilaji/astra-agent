@@ -1,5 +1,3 @@
-"""SSE 事件定义与序列化。"""
-
 from __future__ import annotations
 
 import json

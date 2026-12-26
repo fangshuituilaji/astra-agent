@@ -1,5 +1,3 @@
-"""思考原文累积与展示事件。"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -24,8 +22,6 @@ class ThinkingConfig:
 
 
 class ThinkingTracker:
-    """管理一轮模型思考的原文累积、展示和取消。"""
-
     def __init__(
         self,
         task: TaskRecord,
@@ -69,7 +65,7 @@ class ThinkingTracker:
         )
 
     def flush_tail(self) -> None:
-        """原文已实时累积，正文开始时无需额外结算。"""
+        pass
 
     async def finish(self) -> None:
         if not self.started or self.finished:

@@ -1,5 +1,3 @@
-"""命令执行、超时和终止。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -22,7 +20,6 @@ MAX_TIMEOUT_SECONDS = 600.0
 
 
 def _windows_no_window_kwargs() -> dict[str, Any]:
-    """Windows 下隐藏控制台窗口，避免无控制台桌面版执行命令时弹出黑框。"""
     if os.name == "nt":
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         if flags:
@@ -105,7 +102,6 @@ async def _read_stream(
     stream: asyncio.StreamReader,
     limit: int,
 ) -> tuple[bytes, bool]:
-    """持续读取以排空管道，只保留前 limit 字节。"""
     kept = bytearray()
     truncated = False
     while True:
@@ -130,7 +126,6 @@ def _decode_output(data: bytes) -> tuple[str, str]:
 
 
 async def terminate_process(process: asyncio.subprocess.Process) -> None:
-    """终止完整进程树；Windows 使用 taskkill，POSIX 向独立进程组发信号。"""
     if os.name == "nt":
         if process.returncode is not None:
             return

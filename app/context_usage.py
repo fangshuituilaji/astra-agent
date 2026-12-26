@@ -1,5 +1,3 @@
-"""上下文窗口上限解析、本地轻量 Token 估算与基于真实 usage 的占用校准。"""
-
 from __future__ import annotations
 
 import json
@@ -50,7 +48,6 @@ def _coerce_window_int(value: Any) -> int | None:
 
 
 def extract_context_window(item: dict[str, Any] | None) -> int | None:
-    """从模型目录元数据字典中按优先级提取上下文窗口上限。"""
     if not isinstance(item, dict):
         return None
 
@@ -78,7 +75,6 @@ def resolve_context_window(
     owned_by: str = "",
     metadata_limit: int | None = None,
 ) -> tuple[int, str]:
-    """解析模型上下文窗口上限及来源（metadata / inferred / default）。"""
     parsed_meta = _coerce_window_int(metadata_limit)
     if parsed_meta is not None:
         return parsed_meta, "metadata"
@@ -123,7 +119,6 @@ def resolve_context_window(
 
 
 def estimate_text_tokens(text: str | None) -> int:
-    """对中英文混排文本进行轻量近似 Token 估算。"""
     if not text:
         return 0
     cjk_count = len(_CJK_RE.findall(text))
@@ -132,7 +127,6 @@ def estimate_text_tokens(text: str | None) -> int:
 
 
 def estimate_message_tokens(message: dict[str, Any] | None) -> int:
-    """估算单条 OpenAI 消息字典的上下文 Token 占用（含图片与工具调用参数）。"""
     if not isinstance(message, dict):
         return 0
 
@@ -175,7 +169,6 @@ def _scale_breakdown(
     est_tool: int,
     target_total: int,
 ) -> dict[str, int]:
-    """按估算比例缩放三段结构，确保三者之和严格等于 target_total。"""
     if target_total <= 0:
         return {"system": 0, "history": 0, "tools": 0}
     raw_sum = est_sys + est_hist + est_tool
@@ -186,7 +179,6 @@ def _scale_breakdown(
     tool_val = round(target_total * (est_tool / raw_sum))
     hist_val = target_total - sys_val - tool_val
     if hist_val < 0:
-        # 防止舍入导致负值，按需从较大分段收回差额
         overflow = -hist_val
         hist_val = 0
         if tool_val >= overflow:
@@ -220,7 +212,6 @@ def estimate_system_baseline_tokens(
     system_prompt: str | None = None,
     tool_definitions: list[dict[str, Any]] | None = None,
 ) -> int:
-    """估算系统提示词与工具定义占用的基础 Token 基准。"""
     est_sys = estimate_text_tokens(system_prompt or "")
     if tool_definitions:
         try:
@@ -244,7 +235,6 @@ def build_context_usage_snapshot(
     streaming: bool = False,
     extra_delta_tokens: int = 0,
 ) -> dict[str, Any]:
-    """构建前后端通用的实时上下文窗口使用快照。"""
     limit = _coerce_window_int(context_window) or DEFAULT_CONTEXT_WINDOW
     msgs = list(messages or [])
     delta = max(0, int(extra_delta_tokens or 0))

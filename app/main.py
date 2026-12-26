@@ -1,5 +1,3 @@
-"""FastAPI 入口、路由、SSE、附件上传预览、后台任务管理与静态页面。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -114,8 +112,6 @@ SSE_HEARTBEAT_SECONDS = 15.0
 
 
 class NoCacheStaticFiles(StaticFiles):
-    """本地静态资源禁用磁盘缓存，避免桌面端 WebView2 升级后命中旧脚本。"""
-
     async def get_response(self, path: str, scope: Any) -> Any:
         response = await super().get_response(path, scope)
         response.headers["Cache-Control"] = "no-store"
@@ -850,7 +846,6 @@ def create_app(
             "jobs": job_manager.list_jobs(),
         }
 
-    # 子 Agent 仅提供只读观测接口：禁止用户修改模型、提示词、配置或发送消息。
     @app.get("/api/subagents")
     async def list_subagents(session_id: str | None = Query(default=None)) -> Any:
         if session_id:
@@ -1306,7 +1301,6 @@ def create_app(
 
                 subagent_model_factory = _injected_subagent_factory
         else:
-            # 锁定该会话启动时的主模型与思考强度快照，避免并发切换其他会话模型时污染子 Agent 默认继承。
             snapshot_main_key = (
                 f"{task_selection.main_source}::{task_selection.main_model}"
                 if task_selection.main_source and task_selection.main_model
@@ -1335,7 +1329,6 @@ def create_app(
         context_window, context_window_source = resolved_model_manager.active_context_window(
             selection=task_selection
         )
-        # 在任务启动时刻冻结主/子 Agent 工具快照（含确定性排序的 MCP 工具），保障整轮会话前缀缓存稳定。
         mcp_specs = resolved_mcp_manager.active_tool_specs()
         task_registry = clone_with_specs(tool_registry, mcp_specs)
         subagent_snapshot_registry = subagent_manager.build_registry(task_registry)

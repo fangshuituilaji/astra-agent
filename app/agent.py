@@ -1,5 +1,3 @@
-"""Agent 主循环：串联模型响应、工具调用和观察结果。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -44,12 +42,10 @@ TitleUpdateHandler = Callable[[str, str, str], dict[str, Any] | None]
 
 
 class TaskStopped(Exception):
-    """任务已被用户停止。"""
+    pass
 
 
 class TaskSteered(Exception):
-    """任务运行中被用户新消息中途打断，需在保留上下文缓存的前提下追加新消息继续。"""
-
     def __init__(self, extra_images: list[dict[str, Any]] | None = None) -> None:
         super().__init__("task steered")
         self.extra_images = list(extra_images or [])
@@ -213,7 +209,6 @@ class AgentRunner:
         pending_user_message: dict[str, Any] | None = None,
         continue_mode: bool = False,
     ) -> bool:
-        """若当前上下文已达到阈值，则用独立压缩模型全量压缩并在同会话无缝接力。"""
         prior_messages = list(self.session.messages)
         if not prior_messages or is_handover_prefix_only(prior_messages):
             return False
@@ -327,7 +322,6 @@ class AgentRunner:
                 compacted_pre_turn = True
             if not compacted_pre_turn:
                 if self.session.messages and self.session.messages[-1].get("role") == "user":
-                    # 上一轮在模型回复前被停止/失败时可能留下悬空 user，先补助手占位保持协议合法。
                     self.session.messages.append(
                         {
                             "role": "assistant",
@@ -540,7 +534,7 @@ class AgentRunner:
                 {"message": "任务已停止。"},
             )
             raise
-        except Exception as exc:  # noqa: BLE001 - 任务边界必须兜底，服务不能退出
+        except Exception as exc:
             logger.warning(
                 "任务异常 task=%s type=%s",
                 task.id,
@@ -574,7 +568,6 @@ class AgentRunner:
             )
 
     def _hydrate_message_for_api(self, raw: dict[str, Any]) -> dict[str, Any]:
-        """将持久化消息中的轻量图片附件元数据按需展开为 OpenAI 多模态 content。"""
         attachments = raw.get("attachments")
         if not attachments or not isinstance(attachments, list):
             return raw
@@ -602,7 +595,6 @@ class AgentRunner:
         return cleaned
 
     def _resolve_system_prompt(self) -> str:
-        """按会话（及当前权限模式）冻结系统提示词，避免列表波动破坏已有会话前缀缓存。"""
         current_ws_key = normalize_workspace_key(self.task.workspace)
         cached_perm = (
             getattr(self.session, "system_prompt_permission_mode", "")
@@ -632,7 +624,6 @@ class AgentRunner:
         return prompt
 
     async def _publish_context_usage(self, *, streaming: bool) -> None:
-        """构建当前会话的上下文窗口占用快照并推送 context.usage SSE 事件。"""
         try:
             snapshot = build_context_usage_snapshot(
                 messages=self.session.messages,
@@ -646,7 +637,7 @@ class AgentRunner:
                 streaming=streaming,
             )
             await self.task.publish("context.usage", snapshot)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("发布 context.usage 事件失败", exc_info=True)
 
     def _chat_messages(self) -> list[dict[str, Any]]:
@@ -662,7 +653,6 @@ class AgentRunner:
         ]
 
     def _snapshot_reply_images(self, content: str) -> dict[str, str]:
-        """为助手回复中引用的工作区（或 Bypass 模式外部）图片保存不可变快照，防止后续轮次覆盖破坏历史显示。"""
         if not content or self.attachment_store is None:
             return {}
         return snapshot_markdown_workspace_images(
@@ -673,7 +663,6 @@ class AgentRunner:
         )
 
     async def _finalize_partial_stream(self, *, append_to_messages: bool = True) -> str:
-        """若在正文流式输出中途被停止、打断或出错，保留已输出内容到记录并通知前端收尾。"""
         active = self._active_stream
         self._active_stream = None
         if active is None:
@@ -712,7 +701,7 @@ class AgentRunner:
             if image_snapshots:
                 payload["image_snapshots"] = image_snapshots
             await self.task.publish("model.message", payload)
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         return partial
 
@@ -721,7 +710,6 @@ class AgentRunner:
         partial_reasoning: str = "",
         fallback_content: str | None = None,
     ) -> None:
-        """模型流式生成阶段被用户新消息打断：保持前缀严格只增不改并追加新消息。"""
         partial_text = await self._finalize_partial_stream(append_to_messages=False)
         if not partial_text and fallback_content and fallback_content.strip():
             partial_text = fallback_content.strip()
@@ -741,7 +729,6 @@ class AgentRunner:
             await self.task.publish("model.message", payload)
         await self._safe_cancel_thinking()
 
-        # 严禁修改或删除此前任何 session.messages，保证 Prompt 前缀缓存 100% 命中。
         last_role = (
             self.session.messages[-1].get("role") if self.session.messages else None
         )
@@ -754,7 +741,6 @@ class AgentRunner:
                 }
             )
         elif last_role == "user":
-            # DeepSeek 等严格交替模型要求 user 之间必须存在 assistant 消息，追加占位保持前缀不动。
             self.session.messages.append(
                 {
                     "role": "assistant",
@@ -768,7 +754,6 @@ class AgentRunner:
         self,
         extra_images: list[dict[str, Any]] | None = None,
     ) -> None:
-        """将队列中的用户中途消息追加至上下文与展示记录，并广播 task.steered 事件。"""
         steers = self.task.pop_steers()
         if not steers and not extra_images:
             return
@@ -813,7 +798,6 @@ class AgentRunner:
         if merged_attachments:
             user_message["attachments"] = merged_attachments
         if self.session.messages and self.session.messages[-1].get("role") == "user":
-            # 自动压缩后的单条接力起点等场景下，补一条助手占位以维持 user/assistant 交替。
             self.session.messages.append(
                 {
                     "role": "assistant",
@@ -832,7 +816,6 @@ class AgentRunner:
         )
 
     async def _apply_pending_notifications(self) -> None:
-        """将后台子 Agent 完成结果作为内部上下文注入主 Agent，不产生用户气泡。"""
         if not self.task.has_pending_notifications:
             return
         if self.session.messages and self.session.messages[-1].get("role") == "user":
@@ -910,7 +893,6 @@ class AgentRunner:
                     if extracted_images:
                         read_images.extend(extracted_images)
             except TaskSteered:
-                # 补齐本轮所有尚未写入 role="tool" 的 tool_call_id，确保上下文协议完整且不改动已有前缀。
                 skipped_payload = json.dumps(
                     {
                         "ok": False,
@@ -982,7 +964,6 @@ class AgentRunner:
     async def _execute_parallel_subagent_tools(
         self, tool_calls: list[ToolCallRequest]
     ) -> None:
-        """同轮发起多个 run_subagent 时并行执行，并按原始调用顺序回填结果。"""
         task = self.task
         display_args_list: list[Any] = []
         for call in tool_calls:
@@ -1220,7 +1201,7 @@ class AgentRunner:
             title = await generator(prompt)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:  # noqa: BLE001 - 标题生成失败不影响主任务
+        except Exception as exc:
             logger.warning(
                 "自动生成会话标题失败 session=%s type=%s",
                 session_id,
@@ -1264,7 +1245,7 @@ class AgentRunner:
                 if not waiter.done():
                     waiter.cancel()
             raise
-        except Exception:  # noqa: BLE001 - 标题异常不影响主任务终态
+        except Exception:
             for waiter in waiters:
                 if not waiter.done():
                     waiter.cancel()
@@ -1275,7 +1256,6 @@ class AgentRunner:
         display_arguments: Any,
         error: dict[str, str],
     ) -> None:
-        """将中途被新消息打断的工具在展示记录中标为 stopped，并补齐闭合的 role="tool" 上下文消息。"""
         for index in range(len(self.session.transcript) - 1, -1, -1):
             item = self.session.transcript[index]
             if (
@@ -1311,13 +1291,12 @@ class AgentRunner:
 
         try:
             await terminate_process(process)
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         if self.task.current_process is process:
             self.task.current_process = None
 
     async def _await_or_stop(self, awaitable: Awaitable[T]) -> T:
-        """等待模型或工具完成，同时响应用户停止或中途新消息打断。"""
         if self.task.stop_requested:
             raise TaskStopped()
         if self.task.steer_requested:
@@ -1372,7 +1351,7 @@ class AgentRunner:
                 await manager.stop_for_session(self.session.id)
             else:
                 await manager.stop_for_task(self.task.id)
-        except (asyncio.CancelledError, Exception):  # noqa: BLE001
+        except (asyncio.CancelledError, Exception):
             pass
 
     async def _safe_cancel_title(self) -> None:
@@ -1382,7 +1361,7 @@ class AgentRunner:
         title_task.cancel()
         try:
             await title_task
-        except (asyncio.CancelledError, Exception):  # noqa: BLE001
+        except (asyncio.CancelledError, Exception):
             pass
         self._apply_title_update("", "fallback")
 

@@ -1,5 +1,3 @@
-"""会话持久化、工作目录分组、无思考自动标题与手动改名测试。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -34,8 +32,6 @@ TERMINAL = {"completed", "failed", "stopped"}
 
 
 class TitleScriptedModel:
-    """支持无思考自动标题生成和记忆检验的脚本模型。"""
-
     def __init__(
         self,
         replies: list[ModelReply] | None = None,
@@ -125,7 +121,6 @@ class SessionStoreUnitTests(unittest.TestCase):
             path = store.save_record(record)
             self.assertTrue(path.is_file())
 
-            # 写入一个损坏 JSON 文件，应被跳过而不是崩溃
             (Path(tmp) / "sessions" / "broken12345.json").write_text("{bad", encoding="utf-8")
 
             loaded = store.load_record("sess12345678")
@@ -138,7 +133,6 @@ class SessionStoreUnitTests(unittest.TestCase):
             )
             self.assertNotIn("summaries", loaded_thinking)
             self.assertNotIn("summary_status", loaded_thinking)
-            # 未闭合的 c_unclosed 与 c_tail 应分别补齐，且 c_done 保持原位置
             roles_and_ids = [
                 (m.get("role"), m.get("tool_call_id")) for m in loaded["messages"]
             ]
@@ -195,7 +189,6 @@ class SessionStoreUnitTests(unittest.TestCase):
             ]
         )
         self.assertEqual(len(groups), 2)
-        # 组间按项目建立时间倒序：teamB（02:00 建组）在上，teamA（01:00 建组，虽有 03:00 会话活动）在下
         self.assertEqual(groups[0]["label"], "teamB/app")
         self.assertEqual(groups[1]["label"], "teamA/app")
         self.assertEqual([item["id"] for item in groups[1]["sessions"]], ["bbbb2222", "aaaa1111"])
@@ -212,13 +205,10 @@ class SessionStoreUnitTests(unittest.TestCase):
             {"id": "a2", "title": "老项目后来新增会话", "workspace": "/ws/old-proj", "created_at": "2026-12-20T10:00:00Z", "updated_at": "2026-12-20T10:00:00Z"},
         ]
         groups = group_sessions_by_workspace(base)
-        # new-proj 是最晚建立的项目在最上；old-proj 最早建立且 12-20 刚加了新会话，仍在最下
         self.assertEqual([g["label"] for g in groups], ["new-proj", "mid-proj", "old-proj"])
         self.assertEqual(groups[2]["created_at"], "2026-12-01T08:00:00Z")
-        # 组内会话仍按最近更新时间倒序
         self.assertEqual([s["id"] for s in groups[2]["sessions"]], ["a2", "a1"])
 
-        # 模拟任务实时更新/结束导致老项目 updated_at 不断刷新，组间顺序保持不变
         for i, day in enumerate((21, 22, 23, 24)):
             base[0]["updated_at"] = f"2026-12-{day}T10:00:00Z"
             base.append({
@@ -416,7 +406,6 @@ class TitleRaceAndFallbackTests(unittest.IsolatedAsyncioTestCase):
 
             run_task = asyncio.create_task(runner.run())
             await asyncio.sleep(0.03)
-            # 用户在自动标题返回前手动修改标题
             renamed = manager.rename_session(session_id, "我手动指定的标题")
             self.assertEqual(renamed["title_source"], "user")
             await run_task
@@ -507,7 +496,6 @@ class SessionPersistenceApiTests(unittest.TestCase):
             )
             self.assertEqual(session_files, [], "新建空草稿不得写入 sessions/*.json")
 
-            # 草稿仍在内存中保持项目 A 绑定，再次读取状态不被其他目录污染
             state = client.get("/api/state").json()
             self.assertEqual(state["session"]["workspace"], expected)
             self.assertEqual(state["workspace"], expected)
@@ -632,7 +620,6 @@ class SessionPersistenceApiTests(unittest.TestCase):
             self.assertEqual(payload["workspace"], expected_a)
 
     def test_multi_workspace_persistence_restart_recovery_and_rename(self):
-        # 第一次服务生命周期：在两个不同工作目录各创建一个会话
         model_1 = TitleScriptedModel(
             replies=[ModelReply(content="已记住暗号 ALPHA-99。")],
             title_result="Alpha 暗号会话",
@@ -654,7 +641,6 @@ class SessionPersistenceApiTests(unittest.TestCase):
             self.assertEqual(state_a["session"]["title_source"], "auto")
             self.assertEqual(len(model_1.title_calls), 1)
 
-            # 新建会话并切到第二个工作目录
             self.assertEqual(client.post("/api/session/new").status_code, 200)
             model_1.replies.append(ModelReply(content="Beta 目录检查完毕。"))
             model_1.title_result = "Beta 目录检查"
@@ -666,7 +652,6 @@ class SessionPersistenceApiTests(unittest.TestCase):
             sess_b_id = resp_b.json()["session"]["id"]
             self.wait_terminal(client, resp_b.json()["task_id"])
 
-            # 手动修改会话 A 的标题
             rename_resp = client.patch(
                 f"/api/sessions/{sess_a_id}",
                 json={"title": "我的自定义 Alpha 标题"},
@@ -675,13 +660,11 @@ class SessionPersistenceApiTests(unittest.TestCase):
             self.assertEqual(rename_resp.json()["session"]["title"], "我的自定义 Alpha 标题")
             self.assertEqual(rename_resp.json()["session"]["title_source"], "user")
 
-            # 按工作目录应分为两组
             groups = rename_resp.json()["workspace_groups"]
             self.assertEqual(len(groups), 2)
             labels = {group["label"] for group in groups}
             self.assertEqual(labels, {"project_alpha", "project_beta"})
 
-        # 模拟重启软件：用同一个 sessions_dir 创建全新的 FastAPI 应用实例
         model_2 = TitleScriptedModel(
             replies=[ModelReply(content="上一轮暗号是 ALPHA-99。")],
             title_result="不应再触发的新标题",
@@ -693,11 +676,9 @@ class SessionPersistenceApiTests(unittest.TestCase):
         )
         with TestClient(app_2) as client:
             initial = client.get("/api/state").json()
-            # 启动后侧栏已有两个工作目录分类
             self.assertEqual(len(initial["workspace_groups"]), 2)
             self.assertEqual(len(initial["sessions"]), 2)
 
-            # 切回会话 A，验证标题、工作目录与历史记录均完整恢复
             selected = client.post(f"/api/sessions/{sess_a_id}/select")
             self.assertEqual(selected.status_code, 200)
             payload = selected.json()
@@ -706,7 +687,6 @@ class SessionPersistenceApiTests(unittest.TestCase):
             self.assertEqual(payload["session"]["workspace"], str(self.ws_a))
             self.assertEqual(len(payload["session"]["transcript"]), 2)
 
-            # 在恢复后的会话 A 中续聊，确认历史上下文完整传给模型，且不再重复生成标题
             follow = client.post(
                 "/api/tasks",
                 json={"prompt": "我之前让你记的暗号是什么？", "workspace": str(self.ws_a)},
@@ -723,13 +703,11 @@ class SessionPersistenceApiTests(unittest.TestCase):
             )
             self.assertEqual(model_2.title_calls, [])
 
-            # 删除会话 B，验证磁盘文件也被移除
             deleted = client.delete(f"/api/sessions/{sess_b_id}")
             self.assertEqual(deleted.status_code, 200)
             self.assertEqual(len(deleted.json()["sessions"]), 1)
             self.assertFalse((self.sessions_dir / f"{sess_b_id}.json").exists())
 
-            # 空白标题和不存在会话的错误码校验
             self.assertEqual(
                 client.patch(f"/api/sessions/{sess_a_id}", json={"title": "   "}).status_code,
                 422,

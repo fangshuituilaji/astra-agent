@@ -1,5 +1,3 @@
-"""文件读取、写入（含按行读写修改）和目录枚举工具。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -126,7 +124,6 @@ def resolve_path(
     *,
     allow_outside_workspace: bool = False,
 ) -> str:
-    """解析路径；Auto 模式强制限制在工作目录内，Bypass 模式允许访问工作目录外路径。"""
     root = resolve_workspace(workspace)
     if not raw_path or not raw_path.strip():
         raise ToolError("invalid_path", "路径不能为空。")
@@ -142,7 +139,7 @@ def resolve_path(
     target_key = os.path.normcase(resolved)
     try:
         common = os.path.commonpath([root_key, target_key])
-    except ValueError as exc:  # 不同盘符等情况
+    except ValueError as exc:
         raise ToolError(
             "path_outside_workspace",
             "目标路径超出当前工作目录，已拒绝访问。",
@@ -201,7 +198,6 @@ def _detect_encoding_from_sample(sample: bytes, *, is_eof: bool) -> str:
 
 
 def _detect_encoding_strict(data: bytes) -> tuple[str, str] | None:
-    """按无损方式探测编码并解码；无法无损解码时返回 None。"""
     if data.startswith(b"\xef\xbb\xbf"):
         try:
             return data.decode("utf-8-sig"), "utf-8-sig"
@@ -247,7 +243,6 @@ def _dominant_eol(lf_count: int, crlf_count: int, cr_count: int) -> tuple[str, s
 
 
 def _truncate_text_utf8_bytes(text: str, max_bytes: int) -> str:
-    """按 UTF-8 字节上限截断，并确保不在多字节字符中间截断。"""
     encoded = text.encode("utf-8")
     if len(encoded) <= max_bytes:
         return text
@@ -261,7 +256,6 @@ def _truncate_text_utf8_bytes(text: str, max_bytes: int) -> str:
 
 
 def _iter_bounded_segments(stream: io.TextIOBase, chunk_size: int = MAX_READ_BYTES + 4):
-    """流式读取文本片段并标记是否为行尾，避免超大单行撑爆内存。"""
     carry = ""
     while True:
         chunk = stream.readline(chunk_size)
@@ -345,7 +339,6 @@ def _stream_read_attempt(
 
             if line_started_here and effective_limit is not None and len(collected) >= effective_limit:
                 stop_collecting = True
-                # 仅在触发隐式默认行数上限或字节上限时标 truncated；显式 limit 满足请求时只标 has_more
                 if limit is None:
                     truncated = True
                 has_more = True
@@ -367,7 +360,6 @@ def _stream_read_attempt(
             used_bytes += seg_bytes
             end_line = lineno
             if not is_line_end and len(segment) >= MAX_READ_BYTES + 4:
-                # 当前单行自身超过流式块大小，但尚未超出输出字节上限；后续片段仍属同一行
                 continue
 
     if start > total_lines:
@@ -476,7 +468,6 @@ def _read_text_by_lines(
 
 
 def _atomic_write_bytes(target: str, payload: bytes, *, preserve_mode: bool) -> None:
-    """在目标同目录写入临时文件后原子替换，跨 Windows 与 POSIX（macOS/Linux）安全。"""
     parent = os.path.dirname(target) or "."
     orig_mode: int | None = None
     if preserve_mode and os.name != "nt":
@@ -544,7 +535,6 @@ def _apply_line_edit(
         updated = lines[: start_line - 1] + new_lines + lines[resolved_end:]
         return updated, lines_replaced, len(new_lines), resolved_end
 
-    # mode == "insert"
     if start_line > total_before + 1:
         raise ToolError(
             "line_range_out_of_bounds",
@@ -747,7 +737,6 @@ def _write_file_sync(params: WriteFileArgs, ctx: ToolContext) -> dict:
             "encoding": "utf-8",
         }
 
-    # 按行修改分支（replace / insert / delete）
     assert params.start_line is not None
     if params.content is not None:
         content_utf8_len = len(params.content.encode("utf-8"))
@@ -911,8 +900,6 @@ async def read_file(params: ReadFileArgs, ctx: ToolContext) -> dict:
 
 
 async def write_file(params: WriteFileArgs, ctx: ToolContext) -> dict:
-    # 写操作不使用线程卸载：取消线程中的 to_thread Future 不会中止底层写入，
-    # 会破坏“停止后不再改文件”的边界；单次写入上限 1 MB，直接同步完成更可控。
     return _write_file_sync(params, ctx)
 
 

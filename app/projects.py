@@ -1,5 +1,3 @@
-"""项目一级实体持久化：原子读写 ~/.astra/projects.json 并按归一化目录键去重。"""
-
 from __future__ import annotations
 
 import json
@@ -20,11 +18,10 @@ PROJECTS_SCHEMA_VERSION = 1
 
 
 class ProjectNotFoundError(Exception):
-    """目标项目不在持久化项目与历史会话项目的并集中。"""
+    pass
 
 
 def validate_project_workspace(raw: Any) -> str:
-    """校验项目目录并返回真实绝对路径，失败时抛出可读 ValueError。"""
     if not isinstance(raw, str):
         raise ValueError("工作目录必须是字符串。")
     cleaned = raw.strip()
@@ -41,8 +38,6 @@ def validate_project_workspace(raw: Any) -> str:
 
 
 class ProjectStore:
-    """管理 projects.json 中的项目记录，键为 normalize_workspace_key(workspace)。"""
-
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
         self._lock = threading.RLock()

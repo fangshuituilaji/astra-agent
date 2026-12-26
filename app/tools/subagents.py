@@ -1,5 +1,3 @@
-"""子 Agent 派发与状态查询工具：仅暴露给主模型，由主模型自主定义子 Agent 模型与任务。"""
-
 from __future__ import annotations
 
 from typing import Any

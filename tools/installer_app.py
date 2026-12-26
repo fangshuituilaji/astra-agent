@@ -1,14 +1,3 @@
-"""Astra Windows 图形化安装 / 更新 / 卸载向导（零外部依赖）。
-
-支持：
-- 双击运行进入原生 tkinter 图形安装向导，自动检测已有安装目录实现一键覆盖更新；
-- 安装完成后在目标目录写入 Uninstall.exe，并注册 Windows 当前用户卸载入口（无需管理员权限）；
-- 配置文件与历史会话统一存放在 %USERPROFILE%\\.astra，覆盖更新与默认卸载均完整保留用户数据；
-- 命令行静默模式：
-    Astra-Setup.exe --silent [--dir <路径>] [--no-shortcuts] [--no-launch]
-    Uninstall.exe --silent [--dir <路径>] [--remove-data]
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -26,8 +15,8 @@ from typing import Any, Callable
 
 try:
     import winreg
-except ImportError:  # pragma: no cover - 仅非 Windows 环境
-    winreg = None  # type: ignore[assignment]
+except ImportError:
+    winreg = None
 
 
 APP_NAME = "Astra"
@@ -58,10 +47,10 @@ LEGACY_USER_HOME_NAMES = (".astra", ".myagent")
 
 def _load_app_version() -> str:
     try:
-        from app import __version__  # noqa: PLC0415
+        from app import __version__
 
         return str(__version__)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return "0.2.0"
 
 
@@ -210,7 +199,6 @@ def _run_hidden(command: list[str], timeout: float = 15.0) -> subprocess.Complet
 
 
 def stop_running_myagent() -> None:
-    """尝试停止 Astra 与旧 MyAgent 进程，避免覆盖安装或卸载时文件被锁。"""
     if os.name != "nt":
         return
     try:
@@ -220,7 +208,7 @@ def stop_running_myagent() -> None:
         for exe_name in OWNED_EXE_NAMES:
             _run_hidden(["taskkill", "/F", "/IM", exe_name, "/T"], timeout=5.0)
         time.sleep(0.3)
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
 
 
@@ -233,7 +221,6 @@ def create_windows_shortcut(
     icon_path: Path | None = None,
     description: str = "",
 ) -> Path:
-    """使用 Windows 内置 WScript.Shell 创建 .lnk 快捷方式。"""
     shortcut_path.parent.mkdir(parents=True, exist_ok=True)
     if os.name != "nt":
         shortcut_path.write_text(str(target_path), encoding="utf-8")
@@ -273,7 +260,6 @@ def ensure_user_home_initialized(
     migrate_legacy: bool = True,
     legacy_dir: Path | None = None,
 ) -> Path:
-    """初始化 ~/.astra 目录；绝不覆盖已存在的用户配置或会话文件。"""
     home = user_home.resolve()
     home.mkdir(parents=True, exist_ok=True)
     (home / "sessions").mkdir(parents=True, exist_ok=True)
@@ -285,7 +271,6 @@ def ensure_user_home_initialized(
         if not env_target.is_file():
             shutil.copy2(env_example, env_target)
 
-    # 首次安装升级时，若旧版 %LOCALAPPDATA%\MyAgent\config.json 存在则平滑迁移。
     config_target = home / "config.json"
     if migrate_legacy and not config_target.is_file():
         if legacy_dir is None:
@@ -301,7 +286,6 @@ def ensure_user_home_initialized(
 
 
 def _safe_extract_zip(payload_zip: Path, destination: Path) -> None:
-    """安全解压 ZIP，拒绝任何目录穿越条目。"""
     dest_root = destination.resolve()
     with zipfile.ZipFile(payload_zip, "r") as archive:
         for member in archive.infolist():
@@ -453,7 +437,6 @@ def install_application(
     migrate_legacy: bool = True,
     progress_cb: Callable[[int, str], None] | None = None,
 ) -> dict[str, Any]:
-    """执行安装或覆盖更新，返回安装摘要。"""
     if not payload_zip.is_file():
         raise FileNotFoundError(f"未找到安装包载荷：{payload_zip}")
 
@@ -510,7 +493,6 @@ def install_application(
     ):
         shutil.copy2(source_installer, uninstaller_path)
     elif not uninstaller_path.exists():
-        # 源码单测环境：写入占位说明或空卸载器路径引用
         uninstaller_path = exe_path
 
     report(80, f"正在初始化用户目录 {resolved_home}（保留已有配置与会话）…")
@@ -611,7 +593,6 @@ def uninstall_application(
     defer_self_delete: bool = False,
     progress_cb: Callable[[int, str], None] | None = None,
 ) -> None:
-    """卸载已安装的程序、快捷方式和卸载注册表项；默认保留 ~/.astra 用户数据。"""
     def report(percent: int, message: str) -> None:
         if progress_cb is not None:
             progress_cb(percent, message)
@@ -657,7 +638,6 @@ def uninstall_application(
         for name in OWNED_INSTALL_DIRS:
             _remove_owned_path(resolved_target / name)
         if defer_self_delete and os.name == "nt":
-            # 延迟命令仅尝试移除空目录，任何无关文件都会使其失败。
             self_delete = (
                 f'del /f /q "{self_exe}" & '
                 if self_exe is not None
@@ -713,7 +693,7 @@ def run_install_gui(
     if icon_file and os.name == "nt":
         try:
             root.iconbitmap(str(icon_file))
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
     header = tk.Frame(root, bg="#ffffff", padx=24, pady=18)
@@ -851,7 +831,7 @@ def run_install_gui(
                     user_home=user_home,
                     progress_cb=set_progress,
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 err_msg = str(exc)
 
                 def on_fail() -> None:
@@ -879,7 +859,6 @@ def run_install_gui(
 
     install_btn.configure(command=on_install)
 
-    # 根据所有控件在高 DPI 下实际所需高度自适应尺寸并居中，防止底部按钮被裁切。
     root.update_idletasks()
     win_w = max(560, root.winfo_reqwidth() + 16)
     win_h = max(430, root.winfo_reqheight() + 16)
@@ -908,7 +887,7 @@ def run_uninstall_gui(
     if icon_file and os.name == "nt":
         try:
             root.iconbitmap(str(icon_file))
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
     body = tk.Frame(root, bg="#f5f6f8", padx=24, pady=20)
@@ -974,7 +953,7 @@ def run_uninstall_gui(
                     defer_self_delete=getattr(sys, "frozen", False),
                     progress_cb=set_progress,
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 err_msg = str(exc)
                 root.after(
                     0,

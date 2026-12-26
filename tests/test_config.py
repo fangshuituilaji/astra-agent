@@ -1,5 +1,3 @@
-"""环境变量配置测试。"""
-
 from __future__ import annotations
 
 import os
@@ -154,7 +152,6 @@ class SettingsTests(unittest.TestCase):
 
             self.assertEqual(target["DEEPSEEK_API_KEY"], "from-file")
             self.assertEqual(target["DEEPSEEK_BASE_URL"], "https://example.com/v1")
-            # 已存在的非空环境变量优先于 .env
             self.assertEqual(target["DEEPSEEK_MODEL"], "from-environment")
 
     def test_missing_dotenv_file_is_ignored(self):

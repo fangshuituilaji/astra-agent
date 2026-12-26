@@ -1,5 +1,3 @@
-"""会话持久化存储：按独立 JSON 文件保存在用户 ~/.astra/sessions/ 目录。"""
-
 from __future__ import annotations
 
 import copy
@@ -27,7 +25,6 @@ _ATOMIC_REPLACE_MAX_ATTEMPTS = 10
 
 
 def _is_retryable_os_error(exc: OSError) -> bool:
-    """判断是否为 Windows 上常见的瞬时文件占用错误（Defender / 索引器 / 并发读）。"""
     if isinstance(exc, PermissionError):
         return True
     if getattr(exc, "winerror", None) in _RETRYABLE_WINERRORS:
@@ -46,7 +43,6 @@ def replace_with_retry(
     *,
     max_attempts: int = _ATOMIC_REPLACE_MAX_ATTEMPTS,
 ) -> None:
-    """带瞬时权限占用重试的原子替换，缓解 Windows 下 PermissionError。"""
     attempts = max(1, int(max_attempts))
     for attempt in range(attempts):
         try:
@@ -84,7 +80,6 @@ def atomic_write_text(
     encoding: str = "utf-8",
     max_attempts: int = _ATOMIC_REPLACE_MAX_ATTEMPTS,
 ) -> None:
-    """先写入唯一临时文件，再带重试原子替换目标文本文件。"""
     _atomic_write(
         target,
         lambda tmp: tmp.write_text(content, encoding=encoding),
@@ -98,7 +93,6 @@ def atomic_write_bytes(
     *,
     max_attempts: int = _ATOMIC_REPLACE_MAX_ATTEMPTS,
 ) -> None:
-    """先写入唯一临时文件，再带重试原子替换目标二进制文件。"""
     _atomic_write(
         target,
         lambda tmp: tmp.write_bytes(content),
@@ -111,7 +105,6 @@ def is_valid_session_id(session_id: str) -> bool:
 
 
 def normalize_workspace_key(workspace: str) -> str:
-    """按路径自身语义归一化分组键，Windows 忽略大小写，POSIX 保留大小写。"""
     cleaned = (workspace or "").strip()
     if not cleaned:
         return ""
@@ -128,7 +121,6 @@ def _is_windows_workspace(workspace: str) -> bool:
 
 
 def _workspace_path_parts(workspace: str) -> tuple[str, str]:
-    """返回末级与父目录名，避免用宿主 Path 误解异系统路径。"""
     cleaned = (workspace or "").strip()
     if _is_windows_workspace(cleaned):
         path = ntpath.normpath(cleaned)
@@ -138,7 +130,6 @@ def _workspace_path_parts(workspace: str) -> tuple[str, str]:
 
 
 def workspace_display_name(workspace: str) -> str:
-    """返回工作目录的友好分组名（末级目录名，盘符根目录回退原路径）。"""
     cleaned = (workspace or "").strip()
     if not cleaned:
         return "未指定工作目录"
@@ -146,7 +137,6 @@ def workspace_display_name(workspace: str) -> str:
 
 
 def fallback_session_title(prompt: str, max_chars: int = 18) -> str:
-    """用首条用户输入生成保底简短标题。"""
     compact = re.sub(r"\s+", " ", (prompt or "").strip())
     if not compact:
         return "新会话"
@@ -156,7 +146,6 @@ def fallback_session_title(prompt: str, max_chars: int = 18) -> str:
 
 
 def sanitize_loaded_transcript(transcript: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """加载历史会话时清理上次异常退出遗留的 running/streaming 状态。"""
     cleaned: list[dict[str, Any]] = []
     for raw in transcript:
         if not isinstance(raw, dict):
@@ -180,7 +169,6 @@ def repair_unclosed_tool_calls(
     code: str = "stopped",
     message: str = "上次运行已中断，工具调用未完成。",
 ) -> tuple[list[dict[str, Any]], bool]:
-    """为尚未产生 role="tool" 回应的 assistant.tool_calls 按原序补齐结构化错误消息。"""
     if not isinstance(messages, list):
         return [], False
 
@@ -257,7 +245,6 @@ def repair_unclosed_tool_calls(
 
 
 def sanitize_loaded_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """加载历史会话时修复异常中断遗留的未闭合 tool_call_id。"""
     repaired, _ = repair_unclosed_tool_calls(
         messages,
         code="stopped",
@@ -267,8 +254,6 @@ def sanitize_loaded_messages(messages: list[dict[str, Any]]) -> list[dict[str, A
 
 
 class SessionStore:
-    """管理 ~/.astra/sessions/ 下的持久化会话文件。"""
-
     def __init__(self, sessions_dir: Path) -> None:
         self.sessions_dir = Path(sessions_dir).resolve()
 
@@ -284,7 +269,6 @@ class SessionStore:
             "version": SESSION_SCHEMA_VERSION,
             **payload,
         }
-        # 使用紧凑 JSON 减少大历史会话体积与序列化/落盘耗时。
         serialized = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
         atomic_write_text(target, serialized)
         return target
@@ -330,7 +314,6 @@ class SessionStore:
         return records
 
     def list_summaries(self) -> list[dict[str, Any]]:
-        """启动时仅提取侧栏摘要，跳过整段消息修复与深拷贝以降低启动峰值耗时。"""
         if not self.sessions_dir.is_dir():
             return []
         summaries: list[dict[str, Any]] = []
@@ -422,7 +405,6 @@ class SessionStore:
 def group_sessions_by_workspace(
     summaries: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """按工作目录归类会话：组内按最近更新时间倒序；组间按项目建立时间倒序（不随会话活动换位）。"""
     groups_map: dict[str, dict[str, Any]] = {}
     for summary in summaries:
         workspace = str(summary.get("workspace") or "")
@@ -464,7 +446,6 @@ def group_sessions_by_workspace(
 
 
 def _apply_workspace_labels(groups: list[dict[str, Any]]) -> None:
-    """当不同路径拥有相同的末级目录名时，附带父目录名便于区分。"""
     label_counts: dict[str, int] = {}
     for group in groups:
         label = group["label"]
@@ -480,7 +461,6 @@ def merge_projects_with_groups(
     persisted_projects: list[dict[str, Any]],
     summaries: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """合并持久化项目与历史会话分组：持久化项目可 0 会话，组间按项目建立时间倒序。"""
     merged_by_key: dict[str, dict[str, Any]] = {}
     for group in group_sessions_by_workspace(summaries):
         entry = dict(group)

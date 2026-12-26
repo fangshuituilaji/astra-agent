@@ -1,5 +1,3 @@
-"""前端 Markdown 渲染器语法、边界条件与 XSS 安全测试。"""
-
 from __future__ import annotations
 
 import hashlib
@@ -22,7 +20,6 @@ NODE_BIN = shutil.which("node")
 
 
 def run_markdown_js(cases: list[str], options: dict | None = None) -> list[str]:
-    """通过 Node.js 直接执行 static/markdown.js 并返回渲染结果。"""
     script = (
         "const fs = require('fs');\n"
         f"const mod = require({json.dumps(str(MARKDOWN_JS))});\n"
@@ -127,7 +124,6 @@ class MarkdownStaticIntegrationTests(unittest.TestCase):
             app_js = app_js_resp.text
             self.assertIn("renderAssistantMarkdown", app_js)
             self.assertIn("window.AstraMarkdown", app_js)
-            # 用户消息仍使用 textContent 纯文本展示
             self.assertRegex(
                 app_js,
                 r'function addUserMessage\(text, timestamp(?:,\s*attachments\s*=\s*null)?\)\s*\{[\s\S]*?'
@@ -175,7 +171,6 @@ class MarkdownRendererTests(unittest.TestCase):
         self.assertIn("<del>删除线</del>", html)
         self.assertIn("<strong>嵌套 <em>斜体</em></strong>", html)
         self.assertIn("<em>词边界斜体</em>", html)
-        # 标识符内部下划线、反引号内双下划线与单个 ~ 不应误解析
         self.assertIn("draw_framework.py", html)
         self.assertNotIn("<em>framework</em>", html)
         self.assertIn("foo__bar__baz", html)
@@ -200,7 +195,6 @@ class MarkdownRendererTests(unittest.TestCase):
         self.assertIn('<span class="md-code-lang">python</span>', html)
         self.assertIn('<code class="language-python">', html)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
-        # 非法语言名应被忽略，不得注入属性
         self.assertNotIn("onclick=", html)
 
     def test_table_with_alignment_and_pipe_inside_code(self):
@@ -217,7 +211,6 @@ class MarkdownRendererTests(unittest.TestCase):
         self.assertIn('<th style="text-align:center">说明</th>', html)
         self.assertIn("<code>a | b</code>", html)
         self.assertIn("与 | 竖线", html)
-        # 缺列行补齐空 td
         self.assertIn(
             '<tr><td style="text-align:left"><code>~$锁文件.docx</code></td>'
             '<td style="text-align:right">162 B</td>'
@@ -282,7 +275,6 @@ class MarkdownRendererTests(unittest.TestCase):
         )
         self.assertIn('href="mailto:user@example.com"', results[2])
 
-        # 所有危险用例都只能是纯 <p> 转义文本，不得出现任何可执行标签或链接
         for dangerous_html in results[3:]:
             self.assertTrue(
                 dangerous_html.startswith("<p>") and dangerous_html.endswith("</p>"),
@@ -344,7 +336,6 @@ class MarkdownRendererTests(unittest.TestCase):
             '<annotation encoding="application/x-tex">\\hat{T}(t_0+h),\\quad 0&lt;h\\le 10s</annotation>',
             html,
         )
-        # 不得退化为丢失反斜杠的纯文本括号/方括号
         self.assertNotIn("(\\tau_1)", html)
         self.assertNotIn("<p>[<br>", html)
         self.assertNotIn("<em>", html)
@@ -384,7 +375,6 @@ class MarkdownRendererTests(unittest.TestCase):
         self.assertIn('<annotation encoding="application/x-tex">\\sum_{i=1}^{n} x_i = \\mu n</annotation>', html)
         self.assertIn("\\begin{cases}", html)
         self.assertIn("\\begin{aligned}", html)
-        # 表格包含 | 与 \| 的公式必须完整保留在同一单元格内，列数仍为 3 列
         self.assertEqual(html.count("<tr>"), 4)
         self.assertIn('<annotation encoding="application/x-tex">|x|</annotation>', html)
         self.assertIn('<annotation encoding="application/x-tex">\\|x\\|_2</annotation>', html)
@@ -404,31 +394,25 @@ class MarkdownRendererTests(unittest.TestCase):
         ]
         results = run_markdown_js(cases)
 
-        # 1. 货币文本不受误伤，仅真实公式 $t=0$ 被渲染
         self.assertIn("单价 $100，区间 $5-$10，从 $10 到 $20，转义 $50", results[0])
         self.assertEqual(results[0].count('class="md-math-inline"'), 1)
         self.assertIn('<annotation encoding="application/x-tex">t=0</annotation>', results[0])
 
-        # 2. 货币文本与后续行内代码内 $ 不得交叉误配
         self.assertNotIn("md-math-", results[1])
         self.assertNotIn('class="katex"', results[1])
         self.assertIn("单价 $100、区间 $5-$10、代码 <code>\\(\\tau_1\\)</code> 与 <code>$E=mc^2$</code> 保持原样。", results[1])
 
-        # 3. 行内代码与围栏代码块内不触发 KaTeX
         self.assertNotIn("class=\"katex\"", results[2])
         self.assertIn("<code>\\(t=0\\)</code>", results[2])
         self.assertIn("<code>$\\tau_1$</code>", results[2])
         self.assertIn("\\[ \\hat{T}(t_0+h) \\]", results[2])
 
-        # 4. 流式未闭合块不会吞掉后续代码块
         self.assertIn('<code class="language-python">', results[3])
         self.assertIn("print(&#39;ok&#39;)", results[3])
 
-        # 5. 非法语法安全降级，不抛异常
         self.assertIn("md-math-fallback", results[4])
         self.assertIn("\\frac{1}{", results[4])
 
-        # 6. 公式内 XSS 防护：trust=false 禁止生成可执行链接与脚本
         self.assertNotIn("<script", results[5].lower())
         self.assertNotIn("<a ", results[5].lower())
         self.assertNotIn('href="javascript:', results[5].lower())

@@ -1,5 +1,3 @@
-"""实时上下文窗口上限解析、本地估算与校准、会话持久化及 SSE 推送测试。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -32,8 +30,6 @@ from app.tools.registry import build_default_registry
 
 
 class _DummyToolAndReplyModel:
-    """第一轮请求工具，第二轮返回带 usage 的最终文本。"""
-
     def __init__(self) -> None:
         self.calls = 0
 
@@ -137,7 +133,6 @@ class ContextSnapshotCalculationTests(unittest.TestCase):
             {"role": "user", "content": "查看目录"},
             {"role": "assistant", "content": "好的", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "list_files", "arguments": "{}"}}]},
         ]
-        # exact：message_count 与 len(messages) 一致
         exact = build_context_usage_snapshot(
             messages=messages,
             system_prompt="系统提示词",
@@ -161,7 +156,6 @@ class ContextSnapshotCalculationTests(unittest.TestCase):
         self.assertTrue(exact["has_cache_metrics"])
         self.assertEqual(exact["cached_tokens"], 60000)
 
-        # calibrated：追加新 tool 结果后在 80000 基础上叠加估算，进入 danger 区间
         messages.append(
             {"role": "tool", "tool_call_id": "c1", "content": "结果内容 " * 12000}
         )

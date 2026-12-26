@@ -1,5 +1,3 @@
-"""MCP 客户端集成（v0.8.0）防退化测试：配置隔离、密钥脱敏、多传输协议、探查自愈、缓存稳定、主/子 Agent 调用、中断清理与前端结构。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -67,12 +65,10 @@ HTML_VOID_TAGS = frozenset(
 
 
 def is_pid_alive(pid: int) -> bool:
-    """跨平台检查指定 OS PID 是否仍在运行。"""
     if pid <= 0:
         return False
     if os.name == "nt":
         kernel32 = ctypes.windll.kernel32
-        # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
         handle = kernel32.OpenProcess(0x00101000, False, pid)
         if not handle:
             return False
@@ -91,12 +87,10 @@ def is_pid_alive(pid: int) -> bool:
 
 
 def kill_pid(pid: int) -> None:
-    """强制终止指定测试子进程。"""
     if pid <= 0:
         return
     if os.name == "nt":
         kernel32 = ctypes.windll.kernel32
-        # PROCESS_TERMINATE | SYNCHRONIZE
         handle = kernel32.OpenProcess(0x00100001, False, pid)
         if handle:
             try:
@@ -112,7 +106,6 @@ def kill_pid(pid: int) -> None:
 
 
 def posix_process_exists(pid: int) -> bool:
-    """macOS 上不把僵尸进程误判为仍在运行。"""
     status = subprocess.run(
         ["ps", "-o", "stat=", "-p", str(pid)],
         capture_output=True,
@@ -148,7 +141,6 @@ def read_jsonl(path: Path) -> list[dict]:
 
 
 def pick_mcp_tool(tools: list[dict], tool_substr: str, server_substr: str = "") -> str:
-    """从传入模型的 OpenAI tools 定义中查找匹配的 mcp__* 工具全名，兼容不同大小写或分隔符规范。"""
     t_needle = tool_substr.lower()
     s_needle = server_substr.lower()
     for item in tools:
@@ -166,7 +158,6 @@ def pick_mcp_tool(tools: list[dict], tool_substr: str, server_substr: str = "") 
 
 
 def assert_canonical_schema(testcase: unittest.TestCase, obj: object) -> None:
-    """断言 dict 键序在所有嵌套层级均按字典序排列。"""
     if isinstance(obj, dict):
         keys = list(obj.keys())
         testcase.assertEqual(keys, sorted(keys), f"Schema 键序未规范化：{keys}")
@@ -263,8 +254,6 @@ def _has_ancestor(root: dict, target: dict, predicate) -> bool:
 
 
 class ScriptedMcpModel:
-    """记录每次 stream 调用的 messages/tools/cache_key 的可脚本化测试模型。"""
-
     def __init__(self, replies_or_handlers=None, subagent_client=None) -> None:
         self._items = list(replies_or_handlers or [])
         self.calls: list[dict] = []
@@ -339,7 +328,7 @@ class _FakeHttpMcpServer(ThreadingHTTPServer):
 class _FakeHttpMcpHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
-    def log_message(self, format: str, *args) -> None:  # noqa: A002
+    def log_message(self, format: str, *args) -> None:
         return
 
     def _send_empty(self, status: int, extra_headers: dict[str, str] | None = None) -> None:
@@ -494,7 +483,6 @@ class _FakeHttpMcpHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         if parsed.path == "/mcp":
-            # Streamable HTTP 的 /mcp 不作为 Legacy SSE 使用
             self._send_empty(405, {"Allow": "POST, DELETE"})
             return
 
@@ -547,7 +535,6 @@ class _FakeHttpMcpHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         if parsed.path == "/sse":
-            # 自动探测时，客户端先尝试 Streamable HTTP POST /sse，收到 405 后回退 Legacy SSE GET /sse
             self._send_empty(405, {"Allow": "GET"})
             return
 
@@ -589,7 +576,6 @@ class _FakeHttpMcpHandler(BaseHTTPRequestHandler):
                 {k.lower(): v for k, v in self.headers.items()}
             )
         if not self._check_auth():
-            # 故意回显失败头测试脱敏防线：即使服务端错误文本包含请求头信息也不得泄露给前端
             bad_auth = self.headers.get("Authorization") or ""
             self._send_json(401, {"error": f"unauthorized token: {bad_auth}"})
             return
@@ -634,7 +620,7 @@ def start_fake_http_mcp_server(expected_auth: str | None = None) -> tuple[_FakeH
     server = _FakeHttpMcpServer(expected_auth=expected_auth)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    server._bg_thread = thread  # type: ignore[attr-defined]
+    server._bg_thread = thread
     port = server.server_address[1]
     return server, f"http://127.0.0.1:{port}/mcp", f"http://127.0.0.1:{port}/sse"
 
@@ -790,8 +776,6 @@ class McpTestBase(unittest.TestCase):
 
 
 class McpConfigAndSecretSecurityTests(McpTestBase):
-    """规则 1：仅全局配置、工作区 .mcp.json 反例、标准字段与环境变量展开、密钥脱敏。"""
-
     def test_user_mcp_config_file_isolated_by_astra_home(self) -> None:
         self.assertEqual(user_mcp_config_file(), (self.home_dir / "mcp.json").resolve())
         explicit = self.root / "explicit_home"
@@ -805,7 +789,6 @@ class McpConfigAndSecretSecurityTests(McpTestBase):
             )
 
     def test_workspace_dot_mcp_json_is_strictly_ignored(self) -> None:
-        # 明确反例：在工作目录放置 .mcp.json，即使指向真实可运行 MCP Server 也绝不可被加载
         rogue_log = self.root / "rogue.log"
         (self.workspace / ".mcp.json").write_text(
             json.dumps(
@@ -828,7 +811,6 @@ class McpConfigAndSecretSecurityTests(McpTestBase):
             ),
             encoding="utf-8",
         )
-        # 全局配置放一个不同名字的 Server（或保持空）
         self.write_mcp_config(
             {
                 "global_safe_mcp": make_stdio_server_entry(server_name="global_safe_mcp"),
@@ -957,7 +939,6 @@ class McpConfigAndSecretSecurityTests(McpTestBase):
                     ):
                         self.assertNotIn(forbidden, raw_text)
 
-                # 运行时确实拿到了展开后的环境变量和明文请求头
                 task_resp = client.post(
                     "/api/tasks",
                     json={"prompt": "调用 Secret Stdio", "workspace": str(self.workspace)},
@@ -980,7 +961,6 @@ class McpConfigAndSecretSecurityTests(McpTestBase):
                     )
                 )
 
-                # 前端编辑保存时传回 GET /api/mcp 的掩码占位符，不得破坏原密钥与 ${ENV_VAR} 占位符
                 servers_map = {s["server_id"]: s for s in mcp_resp.json()["servers"]}
                 masked_stdio = servers_map["Secret Stdio"]
                 masked_http = servers_map["Secret HTTP"]
@@ -1036,7 +1016,6 @@ class McpConfigAndSecretSecurityTests(McpTestBase):
                     "${TEST_MCP_URL_TOKEN}",
                 )
 
-                # 更新配置并重连后，真实请求依然携带原密钥与展开后的环境变量
                 http_server.received_headers.clear()
                 reconn_http = client.post("/api/mcp/servers/Secret HTTP/reconnect")
                 self.assertEqual(reconn_http.status_code, 200)
@@ -1065,7 +1044,6 @@ class McpConfigAndSecretSecurityTests(McpTestBase):
         self.write_mcp_config({})
         app = self.make_app()
         with TestClient(app) as client:
-            # 1) POST 添加
             added = client.post(
                 "/api/mcp/servers",
                 json={
@@ -1086,7 +1064,6 @@ class McpConfigAndSecretSecurityTests(McpTestBase):
             self.assertTrue(any("echo_text" in n for n in active_names))
             self.assertFalse(any("long_output" in n for n in active_names))
 
-            # 2) POST import（支持 standard mcpServers JSON 及 disabled=true）
             imp = client.post(
                 "/api/mcp/import",
                 json={
@@ -1105,7 +1082,6 @@ class McpConfigAndSecretSecurityTests(McpTestBase):
             dis_info = self.wait_server_status(client, "Imported Disabled", ("disabled",))
             self.assertFalse(dis_info["enabled"])
 
-            # 3) DELETE 删除
             deleted = client.delete("/api/mcp/servers/CRUD Server")
             self.assertEqual(deleted.status_code, 200)
             ids = [s["server_id"] for s in client.get("/api/mcp").json()["servers"]]
@@ -1115,7 +1091,6 @@ class McpConfigAndSecretSecurityTests(McpTestBase):
         self.write_mcp_config({})
         app = self.make_app()
         with TestClient(app) as client:
-            # 1) Windows 复制路径自带双引号：command 与 cwd 首尾成对引号自动剥离并成功连接
             quoted_ok = client.post(
                 "/api/mcp/servers",
                 json={
@@ -1130,7 +1105,6 @@ class McpConfigAndSecretSecurityTests(McpTestBase):
             self.assertEqual(ok_info["command"], sys.executable)
             self.assertEqual(ok_info["cwd"], str(self.workspace))
 
-            # 2) cwd 误填文件路径时：剥离引号并给出明确的“工作目录必须是文件夹而非文件”中文提示
             file_cwd = client.post(
                 "/api/mcp/servers",
                 json={
@@ -1144,7 +1118,6 @@ class McpConfigAndSecretSecurityTests(McpTestBase):
             bad_info = self.wait_server_status(client, "File Cwd MCP", ("reconnecting", "error"))
             self.assertIn("工作目录必须是文件夹而非文件", bad_info.get("error") or "")
 
-            # 3) 导入 server.json 清单或缺少外层服务名的 JSON 时返回可读中文引导而非英文 Pydantic 报错
             manifest_resp = client.post(
                 "/api/mcp/import",
                 json={
@@ -1169,8 +1142,6 @@ class McpConfigAndSecretSecurityTests(McpTestBase):
 
 
 class McpMultiTransportAndPrimitivesTests(McpTestBase):
-    """规则 2：stdio（含 Windows 无黑框）、Streamable HTTP、Legacy SSE 自动探测、三大原语与故障隔离。"""
-
     def test_stdio_windows_no_window_handshake_and_all_primitives(self) -> None:
         log_file = self.root / "stdio_primitives.log"
         self.write_mcp_config(
@@ -1219,7 +1190,6 @@ class McpMultiTransportAndPrimitivesTests(McpTestBase):
                 info = self.wait_server_status(client, "Alpha MCP", ("connected",))
                 self.assertEqual(info["transport"], "stdio")
 
-                # Windows 下验证无控制台黑框参数 CREATE_NO_WINDOW
                 if os.name == "nt":
                     create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
                     self.assertTrue(create_no_window)
@@ -1237,7 +1207,6 @@ class McpMultiTransportAndPrimitivesTests(McpTestBase):
                         "Windows 下 stdio MCP 子进程必须传入 CREATE_NO_WINDOW 避免弹出黑框",
                     )
 
-                # 验证握手顺序：initialize -> notifications/initialized -> tools/list
                 events = read_jsonl(log_file)
                 methods = [e.get("method") for e in events if e.get("method")]
                 self.assertIn("initialize", methods)
@@ -1246,7 +1215,6 @@ class McpMultiTransportAndPrimitivesTests(McpTestBase):
                 self.assertLess(methods.index("initialize"), methods.index("notifications/initialized"))
                 self.assertLess(methods.index("notifications/initialized"), methods.index("tools/list"))
 
-                # Prompts 原语：prompts/list 已拉取 & POST /prompts/{prompt_name} 调用 prompts/get
                 prompt_names = [p.get("name") for p in info.get("prompts", [])]
                 self.assertIn("summarize_topic", prompt_names)
                 prompt_resp = client.post(
@@ -1256,7 +1224,6 @@ class McpMultiTransportAndPrimitivesTests(McpTestBase):
                 self.assertEqual(prompt_resp.status_code, 200)
                 self.assertIn("请围绕 MyAgent 生成结构化总结。", prompt_resp.text)
 
-                # Tools & Resources & 图片转存 AttachmentStore 并以多模态 user 消息发往模型
                 task_resp = client.post(
                     "/api/tasks",
                     json={"prompt": "验证三大原语", "workspace": str(self.workspace)},
@@ -1285,7 +1252,6 @@ class McpMultiTransportAndPrimitivesTests(McpTestBase):
                 )
 
                 self.assertTrue(tool_msgs["c_img"]["ok"])
-                # 严禁将原始图片 Base64 直接塞入 role="tool"；应转存 AttachmentStore 并以多模态 user 消息递交模型
                 att_files = list((self.home_dir / "attachments").glob("*.png"))
                 self.assertEqual(len(att_files), 1)
                 self.assertIsNotNone(detect_image_info(att_files[0].read_bytes()))
@@ -1302,7 +1268,6 @@ class McpMultiTransportAndPrimitivesTests(McpTestBase):
         http_server, stream_url, sse_url = start_fake_http_mcp_server()
         self.addCleanup(stop_fake_http_mcp_server, http_server)
 
-        # 仅配置 url，不显式指定 transport/type，验证自动探测 Streamable HTTP 与回退 Legacy SSE
         self.write_mcp_config(
             {
                 "Auto Streamable": {"url": stream_url, "enabled": True},
@@ -1351,11 +1316,9 @@ class McpMultiTransportAndPrimitivesTests(McpTestBase):
             self.assertIn("via-streamable", json.dumps(tool_msgs["call_sh"]["data"], ensure_ascii=False))
             self.assertIn("via-sse", json.dumps(tool_msgs["call_sse"]["data"], ensure_ascii=False))
 
-            # 验证 Streamable HTTP 维护了 Mcp-Session-Id
             stream_reqs = [r for r in http_server.recorded_requests if r["transport"] == "streamable_http"]
             self.assertTrue(any(r["method"] == "tools/call" and r["session_id"].startswith("stream-sess-") for r in stream_reqs))
 
-        # 退出 lifespan 时，Streamable HTTP 应发送 DELETE 清理会话
         self.assertTrue(
             any(sid and sid.startswith("stream-sess-") for sid in http_server.deleted_stream_sessions),
             "退出服务时 Streamable HTTP 应发送 DELETE 关闭会话",
@@ -1420,8 +1383,6 @@ class McpMultiTransportAndPrimitivesTests(McpTestBase):
 
 
 class McpHealthProbeAndAutoRestartTests(McpTestBase):
-    """规则 3：开启态持续探查与崩溃自动重启保活；关闭开关立即停探查并终止子进程。"""
-
     def test_stdio_crash_detected_and_auto_restarted_and_toggle_off_stops_probe(self) -> None:
         pid_file = self.root / "probe_stdio.pid"
         log_file = self.root / "probe_stdio.log"
@@ -1455,14 +1416,12 @@ class McpHealthProbeAndAutoRestartTests(McpTestBase):
             pid1 = int(pid_file.read_text(encoding="utf-8").strip())
             self.assertTrue(is_pid_alive(pid1))
 
-            # 主动杀掉运行中的 stdio 子进程
             kill_pid(pid1)
             deadline = time.time() + 3.0
             while is_pid_alive(pid1) and time.time() < deadline:
                 time.sleep(0.02)
             self.assertFalse(is_pid_alive(pid1))
 
-            # 等待健康探查发现异常并自动重启恢复
             deadline = time.time() + 8.0
             pid2 = pid1
             recovered_info: dict = {}
@@ -1485,7 +1444,6 @@ class McpHealthProbeAndAutoRestartTests(McpTestBase):
             self.assertTrue(is_pid_alive(pid2))
             self.assertGreaterEqual(recovered_info.get("restart_count", 0), 1)
 
-            # 恢复后工具调用正常成功
             task_resp = client.post(
                 "/api/tasks",
                 json={"prompt": "重启后调用", "workspace": str(self.workspace)},
@@ -1498,7 +1456,6 @@ class McpHealthProbeAndAutoRestartTests(McpTestBase):
             self.assertTrue(tool_data["ok"])
             self.assertIn(f'"pid": {pid2}', json.dumps(tool_data["data"]))
 
-            # 关闭开关：立即停止探查与自动重启，终止子进程且不再拉起
             toggle_off = client.patch(
                 "/api/mcp/servers/KeepAlive Stdio/toggle",
                 json={"enabled": False},
@@ -1527,7 +1484,6 @@ class McpHealthProbeAndAutoRestartTests(McpTestBase):
             self.assertEqual(after_wait["status"], "disabled")
             self.assertEqual(after_wait.get("restart_count", 0), restart_before)
 
-            # 重新打开开关后恢复连接
             toggle_on = client.patch(
                 "/api/mcp/servers/KeepAlive Stdio/toggle",
                 json={"enabled": True},
@@ -1570,7 +1526,6 @@ class McpHealthProbeAndAutoRestartTests(McpTestBase):
             info = self.wait_server_status(client, "KeepAlive HTTP", ("connected",))
             self.assertEqual(info.get("restart_count", 0), 0)
 
-            # 模拟 HTTP 服务短暂故障，等待探查捕获异常后再恢复服务
             http_server.fail_mode = True
             self.wait_server_status(client, "KeepAlive HTTP", ("error", "reconnecting"), timeout=5.0)
             http_server.fail_mode = False
@@ -1590,8 +1545,6 @@ class McpHealthProbeAndAutoRestartTests(McpTestBase):
 
 
 class McpNamingCacheAndContextUsageTests(McpTestBase):
-    """规则 4：命名规范与碰撞防重、排序与 Schema 规范化、上下文估算与会话运行中缓存冻结。"""
-
     def test_tool_naming_collision_length_sorting_and_schema_canonicalization(self) -> None:
         long_server = "long_server_" + ("s" * 40)
         long_tool = "very_long_tool_name_" + ("t" * 50)
@@ -1654,7 +1607,6 @@ class McpNamingCacheAndContextUsageTests(McpTestBase):
             }
         )
 
-        # 第 1 步先运行一次查询拿到工具定义，再根据描述精准调用两个同前缀碰撞工具
         def choose_colliding_tools(messages, tools, _r, _c):
             if len(model.calls) == 1:
                 by_desc = {
@@ -1694,14 +1646,12 @@ class McpNamingCacheAndContextUsageTests(McpTestBase):
             mcp_defs = [t for t in tool_defs if t["function"]["name"].startswith("mcp__")]
             mcp_names = [t["function"]["name"] for t in mcp_defs]
 
-            # 无重复、长度 <= 64、仅合法字符
             self.assertEqual(len(mcp_names), 9)
             self.assertEqual(len(set(mcp_names)), 9)
             for name in mcp_names:
                 self.assertLessEqual(len(name), 64)
                 self.assertRegex(name, r"^mcp__[A-Za-z0-9_-]+$")
 
-            # 按 (server_id, tool_name) 升序排序（alpha < long_server < srv dup < srv-dup < zeta）
             desc_markers = [t["function"]["description"] for t in mcp_defs]
             alpha_m_idx = next(i for i, d in enumerate(desc_markers) if "ALPHA_M" in d)
             alpha_z_idx = next(i for i, d in enumerate(desc_markers) if "ALPHA_Z" in d)
@@ -1717,11 +1667,9 @@ class McpNamingCacheAndContextUsageTests(McpTestBase):
             self.assertLess(srv_dash_idx, zeta_a_idx)
             self.assertLess(zeta_a_idx, zeta_b_idx)
 
-            # 嵌套 inputSchema 键序规范化
             for t in mcp_defs:
                 assert_canonical_schema(self, t["function"]["parameters"])
 
-            # 碰撞工具调用均路由到正确的 server 与原 tool_name
             tool_msgs = {
                 m["tool_call_id"]: json.loads(m["content"])
                 for m in model.calls[1]["messages"]
@@ -1760,7 +1708,6 @@ class McpNamingCacheAndContextUsageTests(McpTestBase):
         )
         app = self.make_app(model=ScriptedMcpModel([ModelReply(content="done"), ModelReply(content="done")]))
         with TestClient(app) as client:
-            # 1) 无活跃 MCP 时跑一轮任务（messages 非空才会触发系统与工具明细计算）
             r1 = client.post(
                 "/api/tasks",
                 json={"prompt": "基线上下文测量", "workspace": str(self.workspace)},
@@ -1770,7 +1717,6 @@ class McpNamingCacheAndContextUsageTests(McpTestBase):
             sys_without = state_without_mcp["context_usage"]["breakdown"]["system"]
             used_without = state_without_mcp["context_usage"]["used_tokens"]
 
-            # 2) 开启含较长工具定义的 MCP Server，在相同文本长度的新会话运行任务
             toggle = client.patch(
                 "/api/mcp/servers/Verbose MCP/toggle",
                 json={"enabled": True},
@@ -1840,7 +1786,6 @@ class McpNamingCacheAndContextUsageTests(McpTestBase):
             task_a_id = r1.json()["task_id"]
             self.assertTrue(turn1_paused.wait(timeout=4.0))
 
-            # 任务 A 运行中途：停用 Server One，并新增 Server Two
             self.assertEqual(
                 client.patch("/api/mcp/servers/Server One/toggle", json={"enabled": False}).status_code,
                 200,
@@ -1862,7 +1807,6 @@ class McpNamingCacheAndContextUsageTests(McpTestBase):
             )
             self.wait_server_status(client, "Server Two", ("connected",))
 
-            # 放行任务 A，检查第 2 轮发给模型的 tools 仍严格与第 1 轮字节一致（保 Prompt 缓存）
             release_turn1.set()
             self.wait_for_terminal(client, task_a_id)
             self.assertEqual(len(model.calls), 2)
@@ -1874,7 +1818,6 @@ class McpNamingCacheAndContextUsageTests(McpTestBase):
             self.assertTrue(any("one_ping" in n.lower() for n in names_a))
             self.assertFalse(any("two_ping" in n.lower() for n in names_a))
 
-            # 新开会话 B 应拿到最新 MCP 工具快照
             r2 = client.post(
                 "/api/tasks",
                 json={
@@ -1891,8 +1834,6 @@ class McpNamingCacheAndContextUsageTests(McpTestBase):
 
 
 class McpAgentSubagentInterruptAndShutdownTests(McpTestBase):
-    """规则 5：主/子 Agent 共用 MCP（子 Agent 仍禁递归）、阻塞停止/插话/超时与退服清理。"""
-
     def test_subagent_uses_mcp_tools_and_resources_without_recursion_tools(self) -> None:
         self.write_mcp_config(
             {
@@ -1957,7 +1898,6 @@ class McpAgentSubagentInterruptAndShutdownTests(McpTestBase):
             state = self.wait_for_terminal(client, resp.json()["task_id"])
             self.assertEqual(state["task"]["status"], "completed")
 
-            # 子 Agent 挂载了 MCP 工具与资源工具，且绝对禁递归
             self.assertGreaterEqual(len(sub_model.calls), 2)
             sub_tool_names = [t["function"]["name"] for t in sub_model.calls[0]["tools"]]
             self.assertIn(sub_chosen_echo[0], sub_tool_names)
@@ -2099,7 +2039,6 @@ class McpAgentSubagentInterruptAndShutdownTests(McpTestBase):
             self.assertEqual(r1.status_code, 202)
             task_id = r1.json()["task_id"]
 
-            # 等待 slow_sleep 真正开始执行
             deadline = time.time() + 4.0
             while time.time() < deadline:
                 if any(
@@ -2118,7 +2057,6 @@ class McpAgentSubagentInterruptAndShutdownTests(McpTestBase):
             self.assertLess(time.monotonic() - t0, 4.0)
             self.assertEqual(state["task"]["status"], "stopped")
 
-            # 发送 notifications/cancelled 且落盘消息闭合了 tool_call_id
             deadline = time.time() + 2.0
             while time.time() < deadline:
                 if any(e.get("method") == "notifications/cancelled" for e in read_jsonl(log_file)):
@@ -2144,7 +2082,6 @@ class McpAgentSubagentInterruptAndShutdownTests(McpTestBase):
             assert closed_tool is not None
             self.assertEqual(json.loads(closed_tool["content"])["error"]["code"], "stopped")
 
-            # 同会话续聊不得报未闭合 tool_call_id 错误
             r2 = client.post(
                 "/api/tasks",
                 json={"prompt": "停止后的后续提问", "workspace": str(self.workspace)},
@@ -2301,7 +2238,6 @@ class McpAgentSubagentInterruptAndShutdownTests(McpTestBase):
                 "MCP 工具超时时应发送 notifications/cancelled",
             )
 
-        # 退出 TestClient lifespan 后，全部 stdio 子进程必须已退出无残留
         deadline = time.time() + 3.0
         while any(is_pid_alive(pid) for pid in recorded_pids) and time.time() < deadline:
             time.sleep(0.05)
@@ -2310,8 +2246,6 @@ class McpAgentSubagentInterruptAndShutdownTests(McpTestBase):
 
 
 class McpStdioProcessTreeTests(unittest.IsolatedAsyncioTestCase):
-    """C3：真实派生子进程、独立进程组、重连/关闭及管道请求有界收口。"""
-
     TREE_LAUNCHER = """\
 import os
 import subprocess
@@ -2590,8 +2524,6 @@ time.sleep(120)
 
 
 class McpFrontendStaticStructureTests(McpTestBase):
-    """规则 6：前端静态结构检查（#toolsModal MCP 标签与控制、#slashMenu Server 级展示且不平铺单工具）。"""
-
     def test_tools_modal_and_slash_menu_static_structure(self) -> None:
         self.write_mcp_config(
             {
@@ -2613,7 +2545,6 @@ class McpFrontendStaticStructureTests(McpTestBase):
         parser.close()
         tree = parser.root
 
-        # 1) #toolsModal 内包含 MCP 标签页/列表展示与管理控制
         tools_modal = _find_by_id(tree, "toolsModal")
         self.assertIsNotNone(tools_modal, "index.html 缺少 #toolsModal")
         assert tools_modal is not None
@@ -2621,7 +2552,6 @@ class McpFrontendStaticStructureTests(McpTestBase):
         self.assertIn("MCP", modal_text)
         self.assertIn("内置工具", modal_text)
 
-        # 2) #slashMenu 位于输入区（.composer / .composer-wrap）内且初始隐藏
         slash_menu = _find_by_id(tree, "slashMenu")
         self.assertIsNotNone(slash_menu, "index.html 缺少 #slashMenu 向上弹出菜单")
         assert slash_menu is not None
@@ -2635,7 +2565,6 @@ class McpFrontendStaticStructureTests(McpTestBase):
             "#slashMenu 必须位于 .composer 或 .composer-wrap 内",
         )
 
-        # 3) styles.css 为 #slashMenu 提供向上弹出定位
         css_text = css_resp.text
         self.assertTrue(
             "#slashMenu" in css_text or ".slash-menu" in css_text,
@@ -2647,7 +2576,6 @@ class McpFrontendStaticStructureTests(McpTestBase):
             "#slashMenu 必须通过 bottom 向上弹出定位",
         )
 
-        # 4) app.js 语法校验 + MCP 管理接口与 Server 级 / 菜单联动校验
         js_text = app_js_resp.text
         if NODE_BIN:
             proc = subprocess.run(
@@ -2672,16 +2600,13 @@ class McpFrontendStaticStructureTests(McpTestBase):
         ):
             self.assertIn(api_fragment, js_text)
 
-        # 检查 slashMenu 数据源不平铺展开单个 mcp__* 工具名（如不应把 state.tools 里的 mcp__ 拆入 slashMenu）
         slash_section_match = re.search(
             r"slashMenu[\s\S]{0,3000}",
             js_text,
         )
         self.assertIsNotNone(slash_section_match)
         assert slash_section_match is not None
-        # 确保 app.js 存在 server_id 级渲染而不是把 mcp__ 工具名直接作为 / 候选项
         self.assertIn("server_id", js_text)
-        # 确保 #toolsModal 内存在 MCP 开关/增删改/导入的交互文字或按钮标记（在 HTML 或 JS 中）
         combined_ui = index_resp.text + "\n" + js_text
         self.assertTrue(
             "导入" in combined_ui and "重连" in combined_ui and "删除" in combined_ui,

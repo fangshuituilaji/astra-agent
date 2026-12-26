@@ -1,5 +1,3 @@
-"""HTTP API、SSE 与安全边界测试。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -344,7 +342,6 @@ class ApiTestCase(unittest.TestCase):
             self.assertEqual(conflict.status_code, 409)
             self.assertIn("正在运行", conflict.json()["detail"])
 
-            # 允许在有任务运行时新建空白草稿，原会话继续在后台运行
             reset_while_running = client.post("/api/session/new")
             self.assertEqual(reset_while_running.status_code, 200)
             reset_state = reset_while_running.json()
@@ -356,7 +353,6 @@ class ApiTestCase(unittest.TestCase):
             self.assertEqual(stopped.status_code, 200)
             self.assertTrue(stopped.json()["stop_requested"])
 
-            # 切回原会话等待进入终态
             client.post(f"/api/sessions/{first_session_id}/select")
             state = self.wait_for_terminal(client, task_id)
             self.assertEqual(state["task"]["status"], "stopped")
@@ -542,7 +538,6 @@ class ApiTestCase(unittest.TestCase):
             self.assertNotIn("last-modified", ok.headers)
             self.assertEqual(ok.content, png_bytes)
 
-            # 原地覆盖同名图片后立即可读到新字节
             new_png_bytes = base64.b64decode(
                 "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mNk+M9QzwAEjAwMAC6GAwH4x4nXAAAAAElFTkSuQmCC"
             )
@@ -605,7 +600,6 @@ class ApiTestCase(unittest.TestCase):
             self.assertEqual(r1.status_code, 202)
             state1 = self.wait_for_terminal(client, r1.json()["task_id"])
 
-            # 覆盖为蓝图后再发起第二轮
             plot_path.write_bytes(blue_png)
             r2 = client.post(
                 "/api/tasks",
@@ -633,7 +627,6 @@ class ApiTestCase(unittest.TestCase):
             self.assertEqual(resp1.content, red_png)
             self.assertEqual(resp2.content, blue_png)
 
-            # 第二轮传给模型的历史消息保持原始 Markdown 不被改写
             self.assertEqual(len(model.calls), 2)
             second_call_assistants = [
                 m for m in model.calls[1] if m.get("role") == "assistant"

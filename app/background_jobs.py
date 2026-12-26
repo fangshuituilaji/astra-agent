@@ -1,5 +1,3 @@
-"""后台长时间命令进程管理：支持模型训练等长耗时任务的启动、日志追踪与终止。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -72,8 +70,6 @@ class BackgroundJob:
 
 
 class BackgroundJobManager:
-    """管理所有通过 run_command(background=True) 启动的后台进程及其落盘日志。"""
-
     def __init__(self, jobs_dir: Path) -> None:
         self.jobs_dir = Path(jobs_dir).resolve()
         self._jobs: dict[str, BackgroundJob] = {}
@@ -152,10 +148,8 @@ class BackgroundJobManager:
             code = process.returncode
             job._stop_requested = True
             raise
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning("后台任务日志读取异常 job=%s", job.job_id, exc_info=True)
-            # 日志写入失败（如磁盘已满）或管道异常时，子进程仍可能存活并占满输出管道；
-            # 必须先终止整棵进程树，避免任务已标记终态却无法再被停止。
             with contextlib.suppress(Exception):
                 await terminate_process(process)
             with contextlib.suppress(Exception):
@@ -240,7 +234,6 @@ class BackgroundJobManager:
                 "encoding": encoding,
             }
 
-        # 读取尾部内容（最多读取末尾 max_bytes，再按 tail_lines 截取）
         read_start = max(0, total_bytes - limit)
         with open(job.log_path, "rb") as handle:
             handle.seek(read_start)

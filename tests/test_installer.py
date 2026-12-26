@@ -1,5 +1,3 @@
-"""Windows 安装包载荷、安装、覆盖升级、数据保留与卸载测试。"""
-
 from __future__ import annotations
 
 import json
@@ -281,7 +279,6 @@ class InstallerTests(unittest.TestCase):
         fake_setup_exe = self.root / "FakeSetup.exe"
         fake_setup_exe.write_bytes(b"setup-binary")
 
-        # 1. 首次安装
         meta1 = install_application(
             zip_v1,
             install_dir,
@@ -311,13 +308,11 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(reg["DisplayVersion"], "0.2.0")
             self.assertEqual(reg["InstallLocation"], str(install_dir.resolve()))
 
-        # 模拟用户在 ~/.astra 下配置了真实密钥、工作目录和历史会话
         (user_home / ".env").write_text("DEEPSEEK_API_KEY=my-real-key\n", encoding="utf-8")
         (user_home / "config.json").write_text('{"workspace": "C:/Work"}', encoding="utf-8")
         saved_session = user_home / "sessions" / "sess00001111.json"
         saved_session.write_text('{"id": "sess00001111", "title": "保留我"}', encoding="utf-8")
 
-        # 2. 覆盖更新至 v0.3.0：程序文件应更新，~/.astra 数据必须 100% 完整保留
         install_application(
             zip_v2,
             install_dir,
@@ -342,7 +337,6 @@ class InstallerTests(unittest.TestCase):
             assert reg is not None
             self.assertEqual(reg["DisplayVersion"], "0.3.0")
 
-        # 3. 卸载（默认保留用户数据）
         uninstall_application(
             install_dir,
             remove_user_data=False,
@@ -357,7 +351,6 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse(start_menu.exists())
         if os.name == "nt":
             self.assertIsNone(read_install_registry(TEST_REG_SUBKEY))
-        # ~/.astra 用户数据仍被保留
         self.assertTrue(saved_session.is_file())
         self.assertIn("my-real-key", (user_home / ".env").read_text(encoding="utf-8"))
 
@@ -373,7 +366,6 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(migrated["workspace"], "C:/LegacyDir")
 
     def test_install_and_uninstall_gui_render_without_tcl_errors(self):
-        # 真实实例化 tkinter 安装与卸载向导并自动关闭，拦截字号/属性等 TclError。
         install_rc = run_install_gui(initial_dir=self.root / "gui_target", auto_close_ms=80)
         self.assertEqual(install_rc, 0)
         uninstall_rc = run_uninstall_gui(target_dir=self.root / "gui_target", auto_close_ms=80)
@@ -920,7 +912,6 @@ class BuildInfoAndManifestMetadataTests(unittest.TestCase):
                 return SimpleNamespace(returncode=0, stdout="", stderr="")
             return real_run(command, **kwargs)
 
-        # Windows 打包写入 _internal/build_info.json 并保留在 payload zip 中
         win_dist = self.root / "dist_win" / "Astra"
         win_exe = win_dist / "Astra.exe"
         win_static = win_dist / "_internal" / "static"
@@ -956,7 +947,6 @@ class BuildInfoAndManifestMetadataTests(unittest.TestCase):
             packed_meta = json.loads(archive.read("_internal/build_info.json").decode("utf-8"))
         self.assertEqual(packed_meta["commit"], head_sha)
 
-        # macOS 打包写入 Astra.app/Contents/Resources/build_info.json 且不触发敏感文件拦截
         mac_app = self.root / "dist_mac" / "Astra.app"
         mac_static = mac_app / "Contents" / "Resources" / "static"
         mac_static.mkdir(parents=True)
@@ -1056,7 +1046,6 @@ class BuildInfoAndManifestMetadataTests(unittest.TestCase):
         self.assertEqual(disk_meta1["commit"], explicit_commit)
         self.assertEqual(disk_meta1["asset_sha256"], explicit_sha)
 
-        # 写入用户数据以验证覆盖更新保留数据且自动读取载荷内 _internal/build_info.json
         (user_home / "config.json").write_text('{"workspace": "C:/Keep"}', encoding="utf-8")
         dist_with_info = self.root / "dist_with_info"
         (dist_with_info / "_internal" / "static").mkdir(parents=True)
@@ -1098,7 +1087,6 @@ class BuildInfoAndManifestMetadataTests(unittest.TestCase):
         self.assertEqual(disk_meta2["asset_sha256"], upgrade_sha)
         self.assertEqual((user_home / "config.json").read_text(encoding="utf-8"), '{"workspace": "C:/Keep"}')
 
-        # 显式传入 commit 时优先级高于载荷内 build_info.json
         override_commit = "e" * 40
         meta3 = install_application(
             zip_with_info,

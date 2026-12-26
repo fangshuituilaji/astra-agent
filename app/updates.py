@@ -1,5 +1,3 @@
-"""官方 GitHub 稳定版检查、校验下载与桌面安装回退。"""
-
 from __future__ import annotations
 
 from datetime import datetime

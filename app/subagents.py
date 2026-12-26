@@ -1,5 +1,3 @@
-"""子 Agent 运行引擎与进展管理：由主模型自主定义模型与任务，只读观测、不调用思考摘要模型。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -44,7 +42,7 @@ SubAgentModelFactory = Callable[
 
 
 class SubAgentStopped(Exception):
-    """子 Agent 已被停止（随主任务停止或服务关闭）。"""
+    pass
 
 
 def build_subagent_system_prompt(
@@ -132,7 +130,6 @@ def _is_subagent_expired(
 
 
 def sanitize_loaded_subagents(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """加载历史会话时清理上次异常退出遗留的子 Agent 运行态。"""
     cleaned: list[dict[str, Any]] = []
     for raw in records:
         if not isinstance(raw, dict):
@@ -175,8 +172,6 @@ def sanitize_loaded_subagents(records: list[dict[str, Any]]) -> list[dict[str, A
 
 @dataclass
 class _SubAgentToolTask:
-    """为子 Agent 工具调用提供独立的前台子进程、后台任务登记与停止信号。"""
-
     id: str
     workspace: str
     stop_event: asyncio.Event
@@ -191,8 +186,6 @@ class _SubAgentToolTask:
 
 @dataclass
 class SubAgentRecord:
-    """单个子 Agent 的不可变配置、运行状态与只读进展时间线。"""
-
     subagent_id: str
     parent_task_id: str
     session_id: str
@@ -297,8 +290,6 @@ class SubAgentRecord:
 
 
 class SubAgentManager:
-    """管理所有由主模型派发的子 Agent：复用主循环工具能力、零摘要模型调用、对用户完全只读。"""
-
     def __init__(
         self,
         *,
@@ -317,7 +308,6 @@ class SubAgentManager:
         ) = None
 
     def build_registry(self, registry_override: ToolRegistry | None = None) -> ToolRegistry:
-        """构建子 Agent 本次运行使用的工具快照（禁止递归、停用控制及 Skills 读取工具）。"""
         forbidden = (
             "run_subagent",
             "subagent_status",
@@ -340,7 +330,6 @@ class SubAgentManager:
         *,
         force: bool = False,
     ) -> None:
-        """写入内存会话快照，并按节流间隔或关键状态切换落盘，减少大历史会话卡顿。"""
         now = time.monotonic()
         should_persist = force or (
             (now - record._last_persisted_monotonic) >= SUBAGENT_PERSIST_INTERVAL_SECONDS
@@ -369,7 +358,6 @@ class SubAgentManager:
         )
 
     def _hydrate_message_for_api(self, raw: dict[str, Any]) -> dict[str, Any]:
-        """与主 Agent 保持一致：将 read_file 读取的图片附件展开为多模态 image_url。"""
         attachments = raw.get("attachments")
         if not attachments or not isinstance(attachments, list):
             return raw
@@ -457,7 +445,6 @@ class SubAgentManager:
         try:
             self._persist_subagent(session, record, force=True)
         except Exception as exc:
-            # 初始化落盘失败时撤销占位，避免留下永不结束的 pending 记录耗尽并发槽位。
             self._records.pop(subagent_id, None)
             session.subagents = [
                 item
@@ -478,7 +465,6 @@ class SubAgentManager:
         def _finalize_unstarted_runner(finished: asyncio.Task[None]) -> None:
             if record._done_event.is_set():
                 return
-            # 协程在首次调度前就被取消或启动失败时，补写终态以释放并发槽位。
             if finished.cancelled():
                 record.status = "stopped"
                 record.error = "子 Agent 在启动前已停止。"
@@ -647,7 +633,6 @@ class SubAgentManager:
         max_finished_age_seconds: float | None = SUBAGENT_FINISHED_TTL_SECONDS,
         now_ts: float | None = None,
     ) -> list[dict[str, Any]]:
-        """返回指定会话下的子 Agent 只读摘要（默认过滤已结束超 5 分钟的任务）。"""
         merged: dict[str, dict[str, Any]] = {}
         if session is not None:
             for raw in session.subagents:
@@ -740,7 +725,7 @@ class SubAgentManager:
             await handler(record, parent_task, session)
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001 - 回调失败不影响子 Agent 终态落盘
+        except Exception:
             logger.warning(
                 "后台子 Agent 完成回调失败 id=%s",
                 record.subagent_id,
@@ -813,7 +798,7 @@ class SubAgentManager:
             record._finished_monotonic = time.monotonic()
             record._done_event.set()
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             message = f"子 Agent 初始化异常：{type(exc).__name__}"
             record.status = "failed"
             record.current_step = "初始化失败"
@@ -860,7 +845,6 @@ class SubAgentManager:
                             "timestamp": utc_now_iso(),
                         }
                         record.transcript.append(thinking_entry)
-                    # 子 Agent 不调用思考摘要模型，直接记录思考原文。
                     thinking_entry["content"] += delta
                     record.current_step = f"第 {turn_index} 轮思考中…"
                     now = time.monotonic()
@@ -1061,7 +1045,7 @@ class SubAgentManager:
             self._persist_subagent(session, record, force=True)
             await self._notify_background_finished(record, parent_task, session)
             await self._publish_update(parent_task, record, "subagent.finished")
-        except Exception as exc:  # noqa: BLE001 - 子 Agent 边界兜底，绝不拖垮主进程
+        except Exception as exc:
             logger.warning(
                 "子 Agent 异常 id=%s type=%s", record.subagent_id, type(exc).__name__
             )
@@ -1141,7 +1125,7 @@ class SubAgentManager:
                 call.arguments,
                 ToolContext(
                     workspace=record.workspace,
-                    task=record._tool_task,  # type: ignore[arg-type]
+                    task=record._tool_task,
                     permission_mode=record.permission_mode,
                     job_manager=self.job_manager,
                     attachment_store=self.attachment_store,

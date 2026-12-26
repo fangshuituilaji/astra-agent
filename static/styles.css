@@ -56,7 +56,6 @@ button { cursor: pointer; }
   background: var(--bg);
 }
 
-/* ---------- 极简纯白可折叠侧栏（Gemini 2026） ---------- */
 .sidebar {
   width: 266px;
   flex-shrink: 0;
@@ -351,7 +350,6 @@ button { cursor: pointer; }
 .session-action.delete:hover { background: var(--red-soft); color: var(--red); }
 .session-action svg { width: 17px; height: 17px; }
 
-/* 侧栏底部操作区 */
 .sidebar-foot {
   margin-top: auto;
   border-top: 1px solid var(--line);
@@ -398,7 +396,6 @@ button { cursor: pointer; }
   flex: none;
 }
 
-/* ---------- 主画布（晨雾极简双栏） ---------- */
 .main {
   flex: 1;
   min-width: 0;
@@ -585,7 +582,6 @@ button { cursor: pointer; }
   flex-direction: column;
 }
 
-/* ---------- 对话视图（空状态居中 + 对话态宽屏流式阅读） ---------- */
 .conversation {
   display: flex;
   flex-direction: column;
@@ -642,7 +638,6 @@ button { cursor: pointer; }
   pointer-events: none;
 }
 
-/* ---------- Gemini 2026 空状态欢迎区 ---------- */
 .intro {
   text-align: center;
   padding: 8px 0 4px;
@@ -700,7 +695,6 @@ button { cursor: pointer; }
   box-shadow: 0 6px 18px rgba(26, 115, 232, 0.14);
 }
 
-/* ---------- 消息流 ---------- */
 .message {
   display: flex;
   gap: 14px;
@@ -785,7 +779,6 @@ button { cursor: pointer; }
 .text { color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; font-size: 16px; }
 .text p { margin: 0 0 10px; }
 
-/* ---------- 模型输出 Markdown 与离线 KaTeX 排版 ---------- */
 .text.markdown {
   white-space: normal;
   line-height: 1.72;
@@ -950,7 +943,6 @@ button { cursor: pointer; }
 }
 .text.markdown .md-math-block.md-math-fallback code { background: transparent; border: 0; padding: 0; white-space: pre-wrap; }
 
-/* ---------- 回复内 Markdown 图片与模糊渐显 ---------- */
 .text.markdown .md-img-wrap {
   display: block;
   margin: 12px 0 8px;
@@ -1054,7 +1046,6 @@ button { cursor: pointer; }
 .notice-card.info { background: var(--tonal); color: var(--ink-2); }
 .notice-card.success { background: var(--green-soft); color: var(--green); }
 
-/* ---------- 无框轻徽章工具与 THINKING 流程行（无竖线 · 闭合纯色净环） ---------- */
 .tool,
 .thinking {
   background: transparent;
@@ -1349,7 +1340,6 @@ button { cursor: pointer; }
 .typing i:nth-child(2) { animation-delay: .15s; }
 .typing i:nth-child(3) { animation-delay: .3s; }
 
-/* ---------- Gemini 2026 悬浮全胶囊输入区 + 下方分段切换 ---------- */
 .composer-wrap {
   position: relative;
   padding: 8px 28px 18px;
@@ -1430,7 +1420,6 @@ button { cursor: pointer; }
   transition: box-shadow .2s ease, border-color .2s ease;
 }
 
-/* ---------- 输入框 `/` 向上弹出候选菜单（Skills & MCP） ---------- */
 .slash-menu {
   position: absolute;
   left: 0;
@@ -1625,7 +1614,6 @@ button { cursor: pointer; }
 .composer-icon-btn:disabled { opacity: .45; cursor: not-allowed; }
 .composer-icon-btn svg { width: 18px; height: 18px; }
 
-/* ---------- 输入区工作目录胶囊 + 模型/强度/摘要统一弹出选择器 ---------- */
 .workspace-picker,
 .model-picker {
   position: relative;
@@ -1944,7 +1932,6 @@ kbd {
 .btn.stop:hover { background: #fad2cf; }
 .btn:disabled { opacity: .45; cursor: not-allowed; }
 
-/* ---------- 会话栏实时上下文窗口环形微表（方案 A） ---------- */
 .tnum { font-variant-numeric: tabular-nums; }
 .ctx-slot {
   position: relative;
@@ -2208,7 +2195,6 @@ kbd {
 .ctx-warn-btn:hover:not(:disabled) { background: #fee2e2; }
 .ctx-warn-btn:disabled { opacity: .55; cursor: not-allowed; }
 
-/* ---------- Gemini 标志性居中「对话 | 任务」分段切换胶囊 ---------- */
 .view-switch {
   position: relative;
   display: inline-flex;
@@ -2266,7 +2252,6 @@ kbd {
 }
 .view-switch-badge.bump { animation: bump .42s var(--spring); }
 
-/* ---------- 任务视图（运行状态与后台长耗时任务） ---------- */
 .tasks-view {
   flex: 1;
   min-height: 0;
@@ -2499,7 +2484,6 @@ kbd {
 .job-btn.stop { color: var(--red); background: var(--red-soft); box-shadow: none; }
 .job-btn.stop:hover { background: #fad2cf; }
 
-/* ---------- 子 Agent 任务卡片与只读进展详情 ---------- */
 .section-title-group {
   display: inline-flex;
   align-items: center;
@@ -2807,7 +2791,6 @@ kbd {
   padding: 20px;
 }
 
-/* ---------- 居中「内置工具与环境」弹窗（方案 A） ---------- */
 .tools-modal {
   position: fixed;
   inset: 0;
@@ -3436,7 +3419,6 @@ kbd {
 .note-icon { width: 13px; height: 13px; vertical-align: -2px; margin-right: 4px; }
 .note.warn { background: var(--amber-soft); color: var(--amber); }
 
-/* ---------- 图片大图灯箱与后台日志弹窗 ---------- */
 .lightbox,
 .modal {
   position: fixed;
@@ -3555,7 +3537,6 @@ kbd {
   user-select: text;
 }
 
-/* ---------- 上下文压缩配置面板与时间线折叠卡片 ---------- */
 .compaction-panel {
   display: flex;
   flex-direction: column;
@@ -3776,7 +3757,6 @@ kbd {
 @keyframes toastOut { to { opacity: 0; transform: translate(-50%, -6px); } }
 @keyframes bump { 0% { transform: scale(1); } 40% { transform: scale(1.28); } 100% { transform: scale(1); } }
 
-/* ---------- 响应式 ---------- */
 @media (max-width: 960px) {
   .hint { display: none; }
   .env-detail-grid { grid-template-columns: 1fr; }
@@ -3801,7 +3781,6 @@ kbd {
   .scroll-bottom-btn svg { width: 16px; height: 16px; }
 }
 
-/* ---------- v0.13.2 侧栏与输入栏晨雾极简审美升级（对齐确认设计稿 fusion-v3） ---------- */
 :root {
   --sidebar-bg: #e8edf4;
 }
@@ -4239,7 +4218,6 @@ kbd {
 
 .mp-group-label { font-size: 10.5px; line-height: 1; color: #9aa8bd; padding: 6px 10px 4px; font-weight: 500; }
 
-/* 滚动可滚区底部由容器 padding 承担，避免末子元素底外边距超出 WebKit 最大 scrollTop 计算 */
 .messages { padding-bottom: 30px; }
 .messages > :last-child { margin-bottom: 0; }
 .main.hero-mode .messages { padding-bottom: 18px; }

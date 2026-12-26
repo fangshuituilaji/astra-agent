@@ -1,5 +1,3 @@
-"""当前任务、停止状态与持久化多会话管理。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -30,25 +28,23 @@ MAX_RETAINED_TASKS = 200
 
 
 class TaskConflictError(Exception):
-    """当前会话已有任务运行、达到并发上限或尝试删除运行中会话。"""
+    pass
 
 
 class TaskAlreadyFinishedError(TaskConflictError):
-    """尝试向已进入终态的任务中途插话。"""
+    pass
 
 
 class TaskNotFoundError(Exception):
-    """任务 ID 不存在。"""
+    pass
 
 
 class SessionNotFoundError(Exception):
-    """会话 ID 不存在。"""
+    pass
 
 
 @dataclass
 class Session:
-    """单个会话的模型上下文、界面展示记录与标题/目录元数据。"""
-
     id: str = field(default_factory=lambda: uuid4().hex)
     title: str = "新会话"
     title_source: str = "draft"
@@ -78,7 +74,6 @@ class Session:
         return bool(self.messages or self.transcript)
 
     def save(self) -> None:
-        """更新时间戳并在已绑定持久化回调时落盘。"""
         self.updated_at = utc_now_iso()
         if self._on_change is not None and self.has_content:
             self._on_change(self)
@@ -235,7 +230,6 @@ class Session:
         model: str = "",
         persist: bool = True,
     ) -> None:
-        """持久化最近一轮模型返回的 Token 与缓存命中统计。"""
         if not isinstance(usage, dict):
             return
 
@@ -506,8 +500,6 @@ class Session:
 
 @dataclass
 class SteerMessage:
-    """运行过程中用户发送的中途插话消息。"""
-
     id: str
     prompt: str
     attachments: list[dict[str, Any]] = field(default_factory=list)
@@ -516,8 +508,6 @@ class SteerMessage:
 
 @dataclass
 class TaskRecord:
-    """单个任务的运行状态、事件历史和 SSE 通知条件。"""
-
     prompt: str
     workspace: str
     attachments: list[dict[str, Any]] = field(default_factory=list)
@@ -640,8 +630,6 @@ class TaskRecord:
 
 
 class TaskManager:
-    """管理多会话并发运行任务与持久化多会话（同一会话内互斥，跨会话可并行）。"""
-
     def __init__(
         self,
         store: SessionStore | None = None,
@@ -673,7 +661,7 @@ class TaskManager:
         if self._default_permission_provider is not None:
             try:
                 raw = self._default_permission_provider()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 return PERMISSION_MODE_AUTO
             if isinstance(raw, str) and raw in PERMISSION_MODES:
                 return raw
@@ -699,7 +687,6 @@ class TaskManager:
         if not target.has_content:
             return
         with self._persistence_lock:
-            # 落盘到 JSON 字符串时不修改对象，跳过千万级字段 deepcopy；纯内存快照仍保留深拷贝隔离。
             record = target.to_dict(deepcopy_fields=(self.store is None))
             self._summaries[target.id] = target.summary()
             if self.store is not None:
@@ -718,7 +705,6 @@ class TaskManager:
 
     @property
     def current_task(self) -> TaskRecord | None:
-        """返回当前激活视图会话的最近任务（无任务时为 None）。"""
         return self._session_tasks.get(self.session.id)
 
     def get_session_task(self, session_id: str) -> TaskRecord | None:
@@ -732,7 +718,6 @@ class TaskManager:
         return bool(session_id) and session_id in self._compacting_sessions
 
     def begin_session_compaction(self, session_id: str) -> bool:
-        """为手动压缩占用会话，防止压缩等待期间被新任务或删除操作改写历史。"""
         if not session_id or session_id in self._compacting_sessions:
             return False
         if self.is_session_running(session_id):
@@ -745,12 +730,10 @@ class TaskManager:
 
     @property
     def is_running(self) -> bool:
-        """当前激活视图会话是否处于运行中。"""
         return self.is_session_running(self.session.id)
 
     @property
     def running_tasks(self) -> list[TaskRecord]:
-        """返回所有处于待处理或运行中的并发任务（按创建时间倒序）。"""
         active = [
             task
             for task in self._session_tasks.values()
@@ -764,7 +747,6 @@ class TaskManager:
         return bool(self.running_tasks)
 
     def get_task_session(self, task: TaskRecord) -> Session:
-        """获取指定任务关联的实时内存 Session 实例。"""
         if task.session_id == self.session.id:
             return self.session
         live = self._live_sessions.get(task.session_id)
@@ -776,7 +758,6 @@ class TaskManager:
         return self.session
 
     def get_session_by_id(self, session_id: str) -> Session | None:
-        """按 ID 获取实时或持久化的 Session 对象；不存在时返回 None。"""
         cleaned = (session_id or "").strip()
         if not cleaned:
             return None
@@ -793,7 +774,6 @@ class TaskManager:
         return loaded
 
     def running_sessions_payload(self) -> list[dict[str, Any]]:
-        """返回所有运行中会话的概要列表，供侧栏与「任务」视图统一渲染。"""
         items: list[dict[str, Any]] = []
         for task in self.running_tasks:
             session_obj = self._live_sessions.get(task.session_id)
@@ -825,7 +805,6 @@ class TaskManager:
         return items
 
     def _prune_inactive_cache(self) -> None:
-        """清理已结束且非当前激活会话的内存缓存，控制长期运行内存占用。"""
         stale_sessions = [
             sid
             for sid in list(self._live_sessions)
@@ -851,7 +830,6 @@ class TaskManager:
         session_id: str | None = None,
         create_new_session: bool = False,
     ) -> Session | None:
-        """只读定位任务将关联的已有会话；若需新开草稿则返回 None。"""
         if session_id:
             found = self.get_session_by_id(session_id)
             if found is None:
@@ -868,7 +846,6 @@ class TaskManager:
         session_id: str | None,
         selection: dict[str, Any],
     ) -> Session:
-        """将模型配置绑定到指定会话（或当前激活草稿/会话），存在内容时立即持久化。"""
         target_session_id = session_id or self.session.id
         if self.is_session_compacting(target_session_id):
             raise TaskConflictError("该会话正在压缩上下文，请稍候再切换模型。")
@@ -899,7 +876,6 @@ class TaskManager:
         session_id: str | None,
         mode: str,
     ) -> Session:
-        """为单个会话设置并持久化权限模式（不影响其他会话与全局默认值）。"""
         if not isinstance(mode, str) or mode not in PERMISSION_MODES:
             raise ValueError("不支持的权限模式，仅允许 auto 或 bypass。")
         target_session_id = session_id or self.session.id
@@ -926,7 +902,6 @@ class TaskManager:
         return target
 
     def sync_untouched_draft_permission(self, default_mode: str) -> None:
-        """更新全局默认权限模式时，若当前是尚未手动改写且为空的草稿，则同步刷新之。"""
         if (
             not self.session.has_content
             and not self.session._permission_overridden
@@ -1049,7 +1024,6 @@ class TaskManager:
         return task
 
     async def stop_all_tasks(self, timeout: float = 3.0) -> None:
-        """应用关闭时统一终止全部运行中的并发任务。"""
         active = self.running_tasks
         if not active:
             return
@@ -1077,7 +1051,6 @@ class TaskManager:
         prompt: str,
         attachments: list[dict[str, Any]] | None = None,
     ) -> tuple[TaskRecord, SteerMessage]:
-        """在任务运行过程中插入用户新消息：立即中断当前请求/前台进程，供主循环追加上下文继续。"""
         task = self.get_task(task_id)
         if task.state.is_terminal or task.stop_requested:
             raise TaskAlreadyFinishedError("当前任务已结束，请直接发起新一轮对话。")
@@ -1096,7 +1069,6 @@ class TaskManager:
             task.current_process = None
 
     def reset_session(self, workspace: str | None = None) -> None:
-        """开启新的空白草稿会话；已有运行中会话继续在后台执行。"""
         if self.session.has_content:
             self.persist_session(self.session)
             if self.is_session_running(self.session.id):
@@ -1113,7 +1085,6 @@ class TaskManager:
         workspace_key: str | None = None,
         workspace: str | None = None,
     ) -> dict[str, Any]:
-        """选择已有项目（持久化 ∪ 历史推导）并创建绑定该目录的空草稿。"""
         key = normalize_workspace_key(workspace_key or "") or normalize_workspace_key(
             workspace or ""
         )
@@ -1128,7 +1099,6 @@ class TaskManager:
         raise ProjectNotFoundError(f"项目不存在：{workspace_key or workspace}")
 
     def select_session(self, session_id: str) -> Session:
-        """切换到指定历史或运行中会话，不影响其他并发运行会话。"""
         if self.is_session_compacting(session_id):
             raise TaskConflictError("该会话正在压缩上下文，请稍候再切换。")
         if self.session.id == session_id and (
@@ -1190,7 +1160,6 @@ class TaskManager:
         title: str,
         source: str = "auto",
     ) -> dict[str, Any] | None:
-        """写入自动生成的标题；若用户已手动改名则不覆盖。"""
         if self.is_session_compacting(session_id):
             return None
         target: Session | None = None

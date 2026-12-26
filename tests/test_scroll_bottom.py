@@ -1,5 +1,3 @@
-"""一键回到底部、工作目录路径语义与前端状态机防退化测试。"""
-
 from __future__ import annotations
 
 import hashlib
@@ -46,8 +44,6 @@ HTML_VOID_TAGS = frozenset(
 
 
 class _HtmlNodeBuilder(HTMLParser):
-    """将 HTML 文档解析为可检索、可序列化为 Node DOM 树的轻量节点树。"""
-
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.root: dict = {"tag": "#document", "attrs": {}, "children": []}
@@ -125,7 +121,6 @@ def _find_first_by_class(root: dict, class_name: str) -> dict | None:
 
 
 def _parse_css_z_indices(css_text: str) -> dict[str, list[int]]:
-    """剥离注释后按选择器块提取 z-index 数值，避免依赖排版或配色正则。"""
     cleaned = re.sub(r"/\*[\s\S]*?\*/", "", css_text)
     results: dict[str, list[int]] = {}
     for match in re.finditer(r"([^{}]+)\{([^{}]+)\}", cleaned):
@@ -1629,7 +1624,6 @@ def run_app_js_scenario(
     desktop_install_result: dict | None = None,
     update_activity_source: str | None = None,
 ) -> None:
-    """在 Node.js (vm) 轻量 DOM 沙箱中执行真实 static/app.js 并校验场景断言。"""
     dom_tree = _parse_html_tree(INDEX_HTML.read_text(encoding="utf-8"))
     payload = {
         "domTree": dom_tree,
@@ -1713,7 +1707,6 @@ class ScrollBottomStaticIntegrationTests(unittest.TestCase):
                 self.assertEqual(resp.headers.get("cache-control"), "no-store")
                 tree = _parse_html_tree(resp.text)
 
-        # 1. SVG sprite 中必须定义 #arrowDown symbol
         arrow_symbol = _find_by_id(tree, "arrowDown")
         self.assertIsNotNone(arrow_symbol, "index.html 缺少 <symbol id='arrowDown'>")
         self.assertEqual(arrow_symbol["tag"], "symbol")
@@ -1723,7 +1716,6 @@ class ScrollBottomStaticIntegrationTests(unittest.TestCase):
             "#arrowDown symbol 内应包含箭头矢量路径",
         )
 
-        # 2. #scrollBottomBtn 必须位于 #conversationView -> .composer-wrap 内且排在 #composer 之前
         conv_view = _find_by_id(tree, "conversationView")
         self.assertIsNotNone(conv_view)
         composer_wrap = _find_first_by_class(conv_view, "composer-wrap")
@@ -1785,7 +1777,6 @@ class ScrollBottomStaticIntegrationTests(unittest.TestCase):
                     self.assertEqual(asset_resp.status_code, 200)
                     self.assertEqual(asset_resp.headers.get("cache-control"), "no-store")
 
-        # 校验按钮层级不高于弹出浮层（仅检查 z-index 数值大小关系，不绑死具体像素或配色）
         z_map = _parse_css_z_indices(STYLES_CSS.read_text(encoding="utf-8"))
         composer_pop_z = z_map.get(".composer-popover", [])
         ctx_pop_z = z_map.get(".ctx-popover", [])
@@ -2396,7 +2387,6 @@ class ScrollBottomStateMachineTests(unittest.TestCase):
         )
 
     def test_threshold_180_boundary_and_short_conversation_auto_stick(self):
-        # 先验证不足一屏的短对话
         short_state = {
             "session": {
                 "id": "sess_short",
@@ -2440,7 +2430,6 @@ class ScrollBottomStateMachineTests(unittest.TestCase):
             },
         )
 
-        # 再验证 179px / 180px 精准边界、流式跟底与手动滑回隐藏
         run_app_js_scenario(
             """
             const runningState = h.makeBaseState({
@@ -3162,9 +3151,6 @@ class ScrollBottomStateMachineTests(unittest.TestCase):
 
 
 class BrowserScrollAnchorFollowTests(unittest.TestCase):
-    """防退化：WebKit 不支持 overflow-anchor 时，原生锚定/合成器回拉 scrollTop 不得误判为用户上翻。"""
-
-
     def test_browser_native_scroll_top_pullback_does_not_detach_autofollow(self):
         run_app_js_scenario(
             """

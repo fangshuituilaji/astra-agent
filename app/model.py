@@ -1,5 +1,3 @@
-"""OpenAI 兼容模型流式调用、多模型路由、思考解析与压缩/标题调用。"""
-
 from __future__ import annotations
 
 import logging
@@ -44,7 +42,6 @@ _EFFORT_PRIORITY_LOW = ("low", "medium", "high", "xhigh", "max")
 
 
 def clean_session_title(raw: str, max_chars: int = TITLE_MAX_CHARS) -> str:
-    """清洗模型返回的会话标题，移除前缀、包裹引号和末尾句号。"""
     first_line = ""
     for line in (raw or "").splitlines():
         stripped = line.strip()
@@ -69,8 +66,6 @@ ContentCallback = Callable[[str], Awaitable[None]]
 
 @dataclass(frozen=True)
 class EndpointConfig:
-    """单个模型调用端点配置（支持 Magpie 网关与直连配置）。"""
-
     base_url: str
     api_key: str
     model: str
@@ -89,7 +84,6 @@ class ModelReply:
 
 
 def build_session_cache_headers(cache_key: str | None) -> dict[str, str]:
-    """构造 Magpie 及 OpenAI 兼容网关识别的会话粘性请求头。"""
     cleaned = (cache_key or "").strip()
     if not cleaned:
         return {}
@@ -103,7 +97,6 @@ def build_session_cache_headers(cache_key: str | None) -> dict[str, str]:
 
 
 def _extract_usage_metrics(usage_obj: Any) -> dict[str, Any] | None:
-    """从流式 usage 对象提取输入/输出/缓存命中统计（兼容 OpenAI、StepFun 与 DeepSeek 字段）。"""
     if usage_obj is None:
         return None
 
@@ -141,8 +134,6 @@ def _extract_usage_metrics(usage_obj: Any) -> dict[str, Any] | None:
 
 
 class ModelError(Exception):
-    """可读的模型调用错误，不包含密钥或原始响应体。"""
-
     def __init__(self, message: str) -> None:
         super().__init__(message)
         self.message = message
@@ -208,7 +199,6 @@ def _build_auxiliary_kwargs(
     compact_max_tokens: int,
     timeout: float | None = None,
 ) -> dict[str, Any]:
-    """构造压缩/标题请求参数：能关闭思考则关闭，否则使用低强度并预留充足输出上限。"""
     kwargs: dict[str, Any] = {
         "model": endpoint.model,
         "messages": messages,
@@ -231,7 +221,6 @@ def _build_auxiliary_kwargs(
     elif not endpoint.reasoning:
         kwargs["max_tokens"] = compact_max_tokens
     else:
-        # 始终开启思考的模型（如部分推理模型）需要预留推理 token 空间，避免正文被截空。
         kwargs["max_tokens"] = max(1024, compact_max_tokens)
         low_effort = _pick_low_effort(endpoint)
         if low_effort:
@@ -240,8 +229,6 @@ def _build_auxiliary_kwargs(
 
 
 class OpenAICompatClient:
-    """支持独立主对话端点与压缩/标题端点的 OpenAI 兼容客户端。"""
-
     def __init__(
         self,
         main_endpoint: EndpointConfig,
@@ -288,12 +275,11 @@ class OpenAICompatClient:
         return self._auxiliary_clients[(endpoint.base_url, endpoint.api_key, str(timeout))]
 
     async def aclose(self) -> None:
-        """关闭底层 AsyncOpenAI HTTP 连接池。"""
         clients = [self._client, *self._auxiliary_clients.values()]
         for client in clients:
             try:
                 await client.close()
-            except Exception:  # noqa: BLE001 - 清理阶段忽略关闭异常
+            except Exception:
                 logger.debug("关闭 OpenAI 客户端连接池失败", exc_info=True)
 
     async def stream(
@@ -337,7 +323,7 @@ class OpenAICompatClient:
 
         try:
             stream = await self._open_stream_with_fallback(kwargs)
-        except Exception as exc:  # noqa: BLE001 - 模型边界必须兜底
+        except Exception as exc:
             raise self._translate_error(exc, endpoint.source) from exc
 
         reasoning_parts: list[str] = []
@@ -376,12 +362,12 @@ class OpenAICompatClient:
                             item["name"] = function.name
                         if function.arguments:
                             item["arguments"] += function.arguments
-        except Exception as exc:  # noqa: BLE001 - 流式迭代同样需要兜底
+        except Exception as exc:
             raise self._translate_error(exc, endpoint.source) from exc
         finally:
             try:
                 await stream.close()
-            except Exception:  # noqa: BLE001 - 关闭失败不覆盖原始结果
+            except Exception:
                 logger.debug("关闭模型流失败", exc_info=True)
 
         if usage_metrics is not None:
@@ -404,8 +390,6 @@ class OpenAICompatClient:
             for index, item in sorted(tool_calls.items())
             if item["name"]
         ]
-        # 思考模式下即使本轮没有推理内容，也需要回传空字符串字段，
-        # 否则后续携带 tools 的请求会被 DeepSeek 等模型拒绝。
         reasoning = "".join(reasoning_parts)
         content = "".join(content_parts) or None
         return ModelReply(
@@ -416,7 +400,6 @@ class OpenAICompatClient:
         )
 
     async def _open_stream_with_fallback(self, kwargs: dict[str, Any]) -> Any:
-        """发起流式请求；若严格上游拒收可选粘性/统计字段则按兼容顺序自动剥离重试。"""
         attempt = dict(kwargs)
         model_name = attempt.get("model")
 
@@ -484,7 +467,6 @@ class OpenAICompatClient:
         first_prompt: str,
         max_chars: int = TITLE_MAX_CHARS,
     ) -> str:
-        """使用独立标题模型根据首条输入生成简短标题。"""
         snippet = (first_prompt or "").strip()[:1000]
         if not snippet:
             raise ModelError("无法为空输入生成标题。")
@@ -500,7 +482,7 @@ class OpenAICompatClient:
                 compact_max_tokens=48,
                 timeout=TITLE_TIMEOUT_SECONDS,
             )
-        except Exception as exc:  # noqa: BLE001 - 标题生成失败由调用方降级
+        except Exception as exc:
             raise self._translate_error(exc, self._title_endpoint.source) from exc
 
         if not response.choices:
@@ -514,7 +496,6 @@ class OpenAICompatClient:
         *,
         extra_instructions: str | None = None,
     ) -> str:
-        """直调独立压缩模型生成全量上下文接力提示词；失败或超上限直接报错。"""
         user_content = (text or "").strip()
         if not user_content:
             raise ModelError("上下文压缩失败：没有可压缩的对话内容。")
@@ -535,7 +516,7 @@ class OpenAICompatClient:
                 compact_max_tokens=COMPACTION_MAX_OUTPUT_TOKENS,
                 timeout=COMPACTION_TIMEOUT_SECONDS,
             )
-        except Exception as exc:  # noqa: BLE001 - 严格遵循 Q3=B，失败直接报错终止，不做截断回退
+        except Exception as exc:
             raw_msg = str(exc or "").lower()
             if any(
                 kw in raw_msg
@@ -588,8 +569,6 @@ class OpenAICompatClient:
 
 
 class DeepSeekClient(OpenAICompatClient):
-    """兼容原有 .env 单模型配置的 DeepSeek 客户端。"""
-
     def __init__(self, settings: Settings) -> None:
         if not settings.model_ready:
             raise ModelError(settings.config_error or "模型配置不完整。")

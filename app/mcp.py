@@ -1,5 +1,3 @@
-"""MCP 客户端协议栈、全局配置存储、密钥脱敏与后台保活自愈监管。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -57,8 +55,6 @@ _TRIVIAL_NON_SECRETS = frozenset(
 
 
 class McpError(Exception):
-    """MCP 客户端基础异常（可读且已脱敏）。"""
-
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
@@ -66,24 +62,20 @@ class McpError(Exception):
 
 
 class McpTimeoutError(McpError):
-    """MCP 请求超时。"""
+    pass
 
 
 class McpTransportError(McpError):
-    """MCP 传输层断开或通信失败。"""
+    pass
 
 
 class McpRpcError(McpError):
-    """MCP JSON-RPC 服务端错误响应。"""
-
     def __init__(self, rpc_code: int, message: str) -> None:
         super().__init__("mcp_rpc_error", message)
         self.rpc_code = rpc_code
 
 
 class McpHttpStatusError(McpTransportError):
-    """HTTP/SSE 传输收到非 2xx 状态码。"""
-
     def __init__(self, status_code: int, message: str) -> None:
         super().__init__("mcp_http_error", message)
         self.status_code = status_code
@@ -93,7 +85,6 @@ def expand_env_placeholders(
     value: str,
     env_map: Mapping[str, str] | None = None,
 ) -> str:
-    """在运行时展开 ${ENV_VAR} 占位符，绝不回写磁盘配置。"""
     source = os.environ if env_map is None else env_map
 
     def _replace(match: re.Match[str]) -> str:
@@ -103,7 +94,6 @@ def expand_env_placeholders(
 
 
 def is_masked_secret(value: str | None) -> bool:
-    """判断前端传回的值是否为脱敏掩码占位符。"""
     if not value or not isinstance(value, str):
         return False
     cleaned = value.strip()
@@ -117,7 +107,6 @@ def is_masked_secret(value: str | None) -> bool:
 
 
 def mask_secret_dict(values: Mapping[str, str] | None) -> dict[str, str]:
-    """对 env 或 headers 字典中的敏感值做统一掩码脱敏。"""
     if not isinstance(values, Mapping):
         return {}
     masked: dict[str, str] = {}
@@ -133,7 +122,6 @@ def unmask_secret_dict(
     incoming: Mapping[str, str] | None,
     existing: Mapping[str, str] | None,
 ) -> dict[str, str]:
-    """编辑保存配置时，遇到未改动的掩码值则保留磁盘中的原值（含 ${ENV_VAR}）。"""
     if not isinstance(incoming, Mapping):
         return {}
     old = existing if isinstance(existing, Mapping) else {}
@@ -151,7 +139,6 @@ def unmask_secret_dict(
 
 
 def collect_entry_secrets(raw: Mapping[str, Any] | None) -> set[str]:
-    """提取单条 MCP Server 配置的明文与运行时展开后的敏感值，用于报错与日志脱敏。"""
     secrets: set[str] = set()
     if not isinstance(raw, Mapping):
         return secrets
@@ -193,7 +180,6 @@ def collect_entry_secrets(raw: Mapping[str, Any] | None) -> set[str]:
 
 
 def sanitize_mcp_text(text: str, secrets: Iterable[str] = ()) -> str:
-    """将报错文本或日志中的敏感密钥、Token、请求头与 URL 凭据替换为 [REDACTED]。"""
     result = str(text or "")
     if not result:
         return ""
@@ -259,8 +245,6 @@ def normalize_transport(
 
 @dataclass(frozen=True)
 class McpServerConfig:
-    """规范化后的单条 MCP Server 配置。"""
-
     server_id: str
     transport: str
     command: str | None = None
@@ -275,7 +259,6 @@ class McpServerConfig:
 
 
 def _strip_outer_quotes(value: str | None) -> str | None:
-    """去除首尾空白与成对引号（兼容 Windows 复制文件地址自带的双引号）。"""
     if value is None:
         return None
     cleaned = str(value).strip()
@@ -387,7 +370,6 @@ def parse_server_entry(server_id: str, raw: Mapping[str, Any]) -> McpServerConfi
 
 
 def serialize_server_entry(config: McpServerConfig) -> dict[str, Any]:
-    """将配置序列化为磁盘 mcp.json 条目（保留原明文密钥或 ${ENV_VAR} 占位符）。"""
     entry: dict[str, Any] = {}
     if config.transport != "auto":
         entry["transport"] = config.transport
@@ -414,8 +396,6 @@ def serialize_server_entry(config: McpServerConfig) -> dict[str, Any]:
 
 
 class McpConfigStore:
-    """仅读写全局 ~/.astra/mcp.json（支持 ASTRA_HOME 隔离），绝不扫描项目目录。"""
-
     def __init__(self, config_file: Path | None = None) -> None:
         self._explicit_config_file = (
             Path(config_file).resolve() if config_file is not None else None
@@ -458,8 +438,6 @@ class McpConfigStore:
 
 
 class _SseEventParser:
-    """增量解析 SSE 帧。"""
-
     def __init__(self) -> None:
         self._event_name = "message"
         self._data_lines: list[str] = []
@@ -542,8 +520,6 @@ class _BaseMcpTransport:
 
 
 class StdioMcpTransport(_BaseMcpTransport):
-    """基于 asyncio 子进程的 stdio JSON-RPC 2.0 传输（Windows 强制 CREATE_NO_WINDOW）。"""
-
     transport_name = "stdio"
 
     def __init__(
@@ -673,7 +649,7 @@ class StdioMcpTransport(_BaseMcpTransport):
             raise
         except McpTransportError as exc:
             self._fail_all_pending(exc)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self._fail_all_pending(
                 McpTransportError(
                     "mcp_stdio_read_error",
@@ -727,7 +703,7 @@ class StdioMcpTransport(_BaseMcpTransport):
                         self._stderr_tail.append(cleaned)
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
     def _fail_all_pending(self, exc: Exception) -> None:
@@ -773,7 +749,6 @@ class StdioMcpTransport(_BaseMcpTransport):
             payload["params"] = params
 
         try:
-            # 写入（含背压 drain）与等待响应共用同一个总超时，避免服务端不读 stdin 时永久挂起。
             async with asyncio.timeout(timeout):
                 await self._write_json(payload)
                 return await fut
@@ -829,8 +804,6 @@ class StdioMcpTransport(_BaseMcpTransport):
 
 
 class StreamableHttpTransport(_BaseMcpTransport):
-    """MCP Streamable HTTP 传输（支持 JSON 与 SSE 响应、Mcp-Session-Id、关闭 DELETE）。"""
-
     transport_name = "streamable_http"
 
     def __init__(
@@ -1034,8 +1007,6 @@ class StreamableHttpTransport(_BaseMcpTransport):
 
 
 class LegacySseTransport(_BaseMcpTransport):
-    """Legacy MCP HTTP+SSE 传输（GET 接收 endpoint 与响应流，POST 发送 JSON-RPC）。"""
-
     transport_name = "sse"
 
     def __init__(
@@ -1358,8 +1329,6 @@ async def _handshake_and_discover(
 
 
 class McpServerSupervisor:
-    """单个 MCP Server 的独立连接监管与开启态周期探查/指数退避自愈协程。"""
-
     def __init__(
         self,
         *,
@@ -1512,7 +1481,6 @@ class McpServerSupervisor:
         self._probe_trigger.set()
 
     def update_runtime_policies(self, raw_entry: dict[str, Any]) -> bool:
-        """若仅更改 disabled_tools 或 timeout_seconds 等轻量配置，原地更新无需重启进程。"""
         old_cfg = self.config
         self._reload_parsed_config(raw_entry)
         new_cfg = self.config
@@ -1585,7 +1553,6 @@ class McpServerSupervisor:
                 await transport.close()
                 raise
 
-        # transport == "auto"：先尝试 Streamable HTTP，特定协议拒绝状态码回退 Legacy SSE
         sh_transport = StreamableHttpTransport(
             url=cfg.url or "", headers=cfg.headers, secrets=self._secrets
         )
@@ -1670,7 +1637,7 @@ class McpServerSupervisor:
                 except asyncio.CancelledError:
                     await self._close_transport()
                     raise
-                except Exception as exc:  # noqa: BLE001 - 单 Server 故障绝不拖垮主进程
+                except Exception as exc:
                     await self._close_transport()
                     self._connected_event.clear()
                     if not self.enabled or self._stopping:
@@ -1727,7 +1694,7 @@ class McpServerSupervisor:
         except McpTransportError as exc:
             self.trigger_probe()
             raise ToolError("mcp_transport_error", self._sanitize(exc.message)) from exc
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self.trigger_probe()
             raise ToolError(
                 "mcp_error",
@@ -1801,8 +1768,6 @@ class McpServerSupervisor:
 
 
 class McpManager:
-    """管理全局 ~/.astra/mcp.json 中所有 MCP Server 的生命周期、工具映射与调用路由。"""
-
     def __init__(
         self,
         *,
@@ -1843,7 +1808,6 @@ class McpManager:
             for sup in self._supervisors.values():
                 if sup.enabled:
                     sup.start()
-            # 让事件循环调度一轮，使无延迟的本地 Server 尽快完成初始建立
             await asyncio.sleep(0)
 
     async def shutdown(self) -> None:
@@ -2176,7 +2140,6 @@ class McpManager:
     async def _list_server_resources(
         self, supervisor: McpServerSupervisor
     ) -> tuple[list[dict[str, Any]], bool]:
-        """按 nextCursor 完整拉取单个 Server 的资源；检测重复游标与页数上限。"""
         collected: list[dict[str, Any]] = []
         cursor: str | None = None
         seen_cursors: set[str] = set()

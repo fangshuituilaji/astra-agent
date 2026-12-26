@@ -1,5 +1,3 @@
-"""Skills 渐进式披露工具：按需读取 SKILL.md 源文件与技能根目录内附带资源。"""
-
 from __future__ import annotations
 
 import os

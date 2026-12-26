@@ -1,5 +1,3 @@
-"""工具基础设施：执行上下文与结构化错误。"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -18,8 +16,6 @@ if TYPE_CHECKING:
 
 @dataclass
 class ToolContext:
-    """一次工具调用可访问的运行时信息。"""
-
     workspace: str
     task: "TaskRecord | None" = None
     session: "Session | None" = None
@@ -34,7 +30,6 @@ class ToolContext:
 
 
 def is_bypass_permissions(ctx: ToolContext | None) -> bool:
-    """判断当前工具调用是否运行在 Bypass Permission 无限制模式。"""
     return (
         ctx is not None
         and getattr(ctx, "permission_mode", PERMISSION_MODE_AUTO) == PERMISSION_MODE_BYPASS
@@ -42,8 +37,6 @@ def is_bypass_permissions(ctx: ToolContext | None) -> bool:
 
 
 class ToolError(Exception):
-    """可安全回传模型和界面的工具错误。"""
-
     def __init__(self, code: str, message: str, data: dict[str, Any] | None = None) -> None:
         super().__init__(message)
         self.code = code
@@ -54,7 +47,6 @@ class ToolError(Exception):
 def extract_tool_images(
     tool_name: str, data: dict[str, Any] | None
 ) -> list[dict[str, Any]]:
-    """从 read_file 或 MCP 工具返回数据中提取已落盘的图片附件元数据（不含 Base64）。"""
     if not isinstance(data, dict):
         return []
     images: list[dict[str, Any]] = []

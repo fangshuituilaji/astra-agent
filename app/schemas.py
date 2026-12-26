@@ -1,5 +1,3 @@
-"""API 与工具共用的数据结构。"""
-
 from __future__ import annotations
 
 from enum import Enum
@@ -76,8 +74,6 @@ class TaskCreateRequest(BaseModel):
 
 
 class TaskSteerRequest(BaseModel):
-    """任务运行中用户追加新消息（中断当前请求并保留上下文缓存继续执行）。"""
-
     prompt: str = Field(default="", max_length=PROMPT_MAX_LENGTH)
     attachments: list[str] = Field(default_factory=list, max_length=MAX_TASK_ATTACHMENTS)
 
@@ -151,14 +147,10 @@ class ModelSelectionRequest(BaseModel):
 
 
 class SkillToggleRequest(BaseModel):
-    """启用或禁用指定技能的请求体。"""
-
     enabled: bool
 
 
 class ToolCallRequest(BaseModel):
-    """模型请求调用某个工具。"""
-
     id: str
     name: str
     arguments: str = "{}"
@@ -177,8 +169,6 @@ class ToolResult(BaseModel):
 
 
 class McpServerPayload(BaseModel):
-    """新增/更新 MCP Server 请求体（兼容标准 mcpServers 字段）。"""
-
     model_config = ConfigDict(extra="ignore")
 
     server_id: str | None = Field(default=None, max_length=128)
@@ -259,8 +249,6 @@ class McpPromptGetRequest(BaseModel):
 
 
 class CompactionConfigPayload(BaseModel):
-    """上下文自动压缩配置请求体。"""
-
     model_config = ConfigDict(extra="ignore")
 
     enabled: bool = True
@@ -270,16 +258,12 @@ class CompactionConfigPayload(BaseModel):
 
 
 class SessionCompactRequest(BaseModel):
-    """手动触发上下文压缩（/compact）请求体。"""
-
     model_config = ConfigDict(extra="ignore")
 
     instructions: str | None = Field(default=None, max_length=2000)
 
 
 class PermissionModeRequest(BaseModel):
-    """切换指定会话的权限模式请求体。"""
-
     model_config = ConfigDict(extra="ignore")
 
     permission_mode: Literal["auto", "bypass"]
@@ -287,8 +271,6 @@ class PermissionModeRequest(BaseModel):
 
 
 class DefaultPermissionConfigRequest(BaseModel):
-    """更新新会话默认权限模式请求体。"""
-
     model_config = ConfigDict(extra="ignore")
 
     default_permission_mode: Literal["auto", "bypass"]

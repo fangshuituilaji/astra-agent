@@ -1,5 +1,3 @@
-"""仅用于单元测试的本地标准 MCP stdio 服务器（纯标准库实现 JSON-RPC 2.0）。"""
-
 from __future__ import annotations
 
 import argparse
@@ -20,7 +18,6 @@ def make_test_png(
     height: int = 6,
     rgb: tuple[int, int, int] = (32, 140, 220),
 ) -> bytes:
-    """用纯标准库构造合法 PNG 图片字节。"""
     sig = b"\x89PNG\r\n\x1a\n"
 
     def chunk(kind: bytes, data: bytes) -> bytes:
@@ -38,7 +35,6 @@ DEFAULT_TOOLS: list[dict[str, Any]] = [
     {
         "name": "echo_text",
         "description": "回显传入文本并返回当前 stdio MCP 进程信息。",
-        # 故意使用乱序键，用于验证客户端会对 inputSchema 做规范化排序
         "inputSchema": {
             "required": ["text"],
             "properties": {
@@ -381,7 +377,6 @@ class FakeStdioMcpServer:
                 )
                 return
 
-            # 支持自定义冲突/长名称测试工具的通用回显
             known_names = {str(t.get("name") or "") for t in self.tools}
             if tool_name in known_names:
                 payload = {

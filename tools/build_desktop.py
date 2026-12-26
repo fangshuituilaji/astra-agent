@@ -1,5 +1,3 @@
-"""按当前操作系统构建桌面版：Windows 绿色目录或 macOS App Bundle。"""
-
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -72,7 +70,6 @@ def validate_macos_artifact_content(app_path: Path) -> None:
 
 
 def validate_windows_artifact_content(dist_dir: Path | None = None) -> None:
-    """确认冻结后的 pywebview 能按兜底路径找到 WebView2 运行时程序集。"""
     target_dir = DIST_DIR if dist_dir is None else dist_dir
     internal_dir = target_dir / "_internal"
     required = [
@@ -110,7 +107,6 @@ def ensure_macos_icon() -> Path:
 
 
 def sync_dist_env_files(root: Path | None = None, dist_dir: Path | None = None) -> None:
-    """仅向绿色版目录同步 .env.example 模板，并清除任何残留真实 .env 防止密钥泄露。"""
     source_root = ROOT if root is None else root
     target_dir = DIST_DIR if dist_dir is None else dist_dir
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -141,7 +137,6 @@ def collect_build_info(
     version: str | None = None,
     root: Path | None = None,
 ) -> dict[str, Any]:
-    """收集当前构建版本、Git 提交与构建时间，供运行期与更新核验使用。"""
     source_root = ROOT if root is None else Path(root)
     resolved_version = _resolve_build_version(source_root, version)
     commit = ""

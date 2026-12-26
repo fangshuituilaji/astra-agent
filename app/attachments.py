@@ -1,5 +1,3 @@
-"""本地图片附件存储、魔数校验、尺寸解析与多模态 Data URI 构造。"""
-
 from __future__ import annotations
 
 import base64
@@ -32,8 +30,6 @@ _MIME_TO_EXT = {
 
 
 class AttachmentError(Exception):
-    """可读的附件校验或存储错误。"""
-
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
@@ -102,7 +98,6 @@ def _parse_webp_size(data: bytes) -> tuple[int | None, int | None]:
 
 
 def detect_image_info(data: bytes) -> tuple[str, str, int | None, int | None] | None:
-    """基于文件魔数识别图片类型与宽高；不支持的格式返回 None。"""
     if not data:
         return None
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -167,8 +162,6 @@ class AttachmentInfo:
 
 
 class AttachmentStore:
-    """将用户上传或 read_file 读取的图片持久化在 ~/.astra/attachments/。"""
-
     def __init__(self, attachments_dir: Path) -> None:
         self.attachments_dir = Path(attachments_dir).resolve()
 
@@ -323,11 +316,10 @@ def snapshot_markdown_workspace_images(
     *,
     allow_outside_workspace: bool = False,
 ) -> dict[str, str]:
-    """将助手回复 Markdown 引用的图片按当前内容落盘为不可变附件快照。"""
     if not content or not workspace or attachment_store is None:
         return {}
-    from app.tools.base import ToolError  # noqa: PLC0415 - 避免与 tools.files 循环导入
-    from app.tools.files import resolve_path  # noqa: PLC0415
+    from app.tools.base import ToolError
+    from app.tools.files import resolve_path
 
     stripped = _FENCED_CODE_RE.sub("", content)
     snapshots: dict[str, str] = {}

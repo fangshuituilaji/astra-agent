@@ -1,5 +1,3 @@
-"""无限制权限模式（Auto / Bypass Permission）聚焦防退化测试。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -55,7 +53,6 @@ TERMINAL_STATES = {"completed", "failed", "stopped"}
 
 
 def _make_png(width: int = 4, height: int = 3, rgb: tuple[int, int, int] = (32, 140, 220)) -> bytes:
-    """用标准库生成真实有效 PNG 字节。"""
     sig = b"\x89PNG\r\n\x1a\n"
 
     def chunk(kind: bytes, data: bytes) -> bytes:
@@ -69,7 +66,6 @@ def _make_png(width: int = 4, height: int = 3, rgb: tuple[int, int, int] = (32, 
 
 
 def _create_dir_link(link_path: Path, target_dir: Path, test_case: unittest.TestCase) -> None:
-    """创建指向外部目录的符号链接或 Windows 目录联接。"""
     link_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         os.symlink(target_dir, link_path, target_is_directory=True)
@@ -127,8 +123,6 @@ def _assert_canonical_external_display(
 
 
 class ScriptedPermissionModel:
-    """记录每次发给模型的消息、系统提示词与工具，并支持子 Agent 工厂。"""
-
     def __init__(
         self,
         replies: list[ModelReply] | None = None,
@@ -180,8 +174,6 @@ class ScriptedPermissionModel:
 
 
 class BlockingStreamModel:
-    """阻塞 stream 调用用于验证运行中锁定。"""
-
     def __init__(self) -> None:
         self.started = threading.Event()
 
@@ -203,8 +195,6 @@ class BlockingStreamModel:
 
 
 class BlockingCompactModel(ScriptedPermissionModel):
-    """阻塞 compact_history 调用用于验证压缩中锁定。"""
-
     def __init__(self, replies: list[ModelReply] | None = None) -> None:
         super().__init__(replies=replies)
         self.compact_started = threading.Event()
@@ -223,8 +213,6 @@ class BlockingCompactModel(ScriptedPermissionModel):
 
 
 class PermissionModeAndConfigTests(unittest.TestCase):
-    """契约 1：模式常量、config.json 默认偏好读写与 Session 持久化。"""
-
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
@@ -257,10 +245,8 @@ class PermissionModeAndConfigTests(unittest.TestCase):
         self.assertTrue(callable(load_fn), "app/config.py 必须提供 load_default_permission_mode")
         self.assertTrue(callable(save_fn), "app/config.py 必须提供 save_default_permission_mode")
 
-        # 缺失 config.json 时默认返回 "auto"
         self.assertEqual(load_fn(config_file=self.config_file), "auto")
 
-        # 预置其他配置字段，保存权限默认偏好不得擦除既有配置
         self.config_file.write_text(
             json.dumps(
                 {
@@ -279,18 +265,15 @@ class PermissionModeAndConfigTests(unittest.TestCase):
         self.assertEqual(saved_json["model_selection"]["main_model"], "deepseek-chat")
         self.assertEqual(saved_json["skills"]["disabled"], ["demo-skill"])
 
-        # 无效模式值必须抛 ValueError 且不覆盖原配置
         for invalid in ("ask", "", "BYPASS", "sudo", "restricted", None, 123):
             with self.subTest(invalid=invalid):
                 with self.assertRaises(ValueError):
                     save_fn(invalid, config_file=self.config_file)
         self.assertEqual(load_fn(config_file=self.config_file), "bypass")
 
-        # 切回 auto
         save_fn("auto", config_file=self.config_file)
         self.assertEqual(load_fn(config_file=self.config_file), "auto")
 
-        # 损坏或含非法值的 config.json 安全回退 "auto"
         self.config_file.write_text('{"default_permission_mode": "ask"}', encoding="utf-8")
         self.assertEqual(load_fn(config_file=self.config_file), "auto")
         self.config_file.write_text("{corrupt json", encoding="utf-8")
@@ -319,7 +302,6 @@ class PermissionModeAndConfigTests(unittest.TestCase):
         self.assertEqual(restored.permission_mode, "bypass")
         self.assertEqual(restored.system_prompt_permission_mode, "bypass")
 
-        # 真实 SessionStore 磁盘持久化往返
         store = SessionStore(self.sessions_dir)
         store.save_record(dumped)
         loaded_record = store.load_record(fresh.id)
@@ -329,7 +311,6 @@ class PermissionModeAndConfigTests(unittest.TestCase):
         self.assertEqual(disk_session.permission_mode, "bypass")
         self.assertEqual(disk_session.system_prompt_permission_mode, "bypass")
 
-        # 缺失字段的旧会话 JSON 必须加载为 "auto"
         legacy_payload = {
             "id": "legacy_session_001",
             "title": "旧会话",
@@ -342,19 +323,15 @@ class PermissionModeAndConfigTests(unittest.TestCase):
         legacy_session = Session.from_dict(legacy_payload)
         self.assertEqual(legacy_session.permission_mode, "auto")
 
-        # 非法 permission_mode 值也应安全降级为 "auto"
         corrupt_perm = dict(legacy_payload, permission_mode="ask")
         self.assertEqual(Session.from_dict(corrupt_perm).permission_mode, "auto")
 
-        # reset() 清理状态
         restored.reset()
         self.assertEqual(restored.permission_mode, "auto")
         self.assertFalse(restored.system_prompt_permission_mode)
 
 
 class ToolBoundaryAutoAndBypassTests(unittest.IsolatedAsyncioTestCase):
-    """契约 2：ToolContext.permission_mode 控制文件/命令/Skills/Markdown 图片边界。"""
-
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name).resolve()
@@ -431,7 +408,6 @@ class ToolBoundaryAutoAndBypassTests(unittest.IsolatedAsyncioTestCase):
         orig_outside = self.outside_file.read_text(encoding="utf-8")
         orig_secret = self.outside_secret.read_text(encoding="utf-8")
 
-        # 1) read_file / write_file / list_files 在 auto 下拒绝 ../、外部绝对路径、工作区外软链/联接
         for tool_name, args in (
             ("read_file", {"path": "../outside.txt"}),
             ("read_file", {"path": str(self.outside_file)}),
@@ -451,7 +427,6 @@ class ToolBoundaryAutoAndBypassTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.outside_file.read_text(encoding="utf-8"), orig_outside)
         self.assertEqual(self.outside_secret.read_text(encoding="utf-8"), orig_secret)
 
-        # 2) run_command(cwd=...) 在 auto 下拒绝外部 cwd，允许工作区内子目录 cwd
         for bad_cwd in ("../outside_dir", str(self.outside_dir), "ws_escape_link"):
             fg_res = await self.registry.execute(
                 "run_command", {"command": "echo nope", "cwd": bad_cwd}, ctx
@@ -486,7 +461,6 @@ class ToolBoundaryAutoAndBypassTests(unittest.IsolatedAsyncioTestCase):
             os.path.normcase(os.path.realpath(str(self.workspace / "inner_sub"))),
         )
 
-        # 3) read_skill_resource 在 auto 下继续拒绝 .env 与技能根目录外路径
         for blocked_res in (
             ".env",
             "references/.env",
@@ -505,7 +479,6 @@ class ToolBoundaryAutoAndBypassTests(unittest.IsolatedAsyncioTestCase):
     async def test_bypass_mode_allows_external_read_write_list_and_display_paths(self) -> None:
         ctx = self._ctx("bypass")
 
-        # relative_display 直接校验：工作区内相对路径，工作区外规范绝对路径
         self.assertEqual(
             relative_display(str(self.workspace), str((self.workspace / "inside.txt").resolve())),
             "inside.txt",
@@ -513,7 +486,6 @@ class ToolBoundaryAutoAndBypassTests(unittest.IsolatedAsyncioTestCase):
         ext_disp = relative_display(str(self.workspace), str(self.outside_file.resolve()))
         _assert_canonical_external_display(self, ext_disp, self.outside_file)
 
-        # read_file：../、外部绝对路径、软链/联接、按行读取、外部 PNG 图片
         for path_arg, expected_text, expected_target in (
             ("../outside.txt", "line2", self.outside_file),
             (str(self.outside_file), "line1", self.outside_file),
@@ -543,7 +515,6 @@ class ToolBoundaryAutoAndBypassTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(img_res.data["attachment_id"])
         _assert_canonical_external_display(self, img_res.data["path"], self.outside_png)
 
-        # write_file：write（自动创建外部父目录）/ replace / insert / delete
         created_ext = self.root / "ext_created" / "nested" / "note.txt"
         write_rel = await self.registry.execute(
             "write_file",
@@ -583,7 +554,6 @@ class ToolBoundaryAutoAndBypassTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(del_abs.ok, del_abs.error)
         self.assertEqual(created_ext.read_text(encoding="utf-8"), "a\nc\n")
 
-        # list_files：..、外部绝对路径、工作区外软链/联接
         for dir_arg, expected_entry, expected_dir in (
             ("..", "outside.txt", self.root),
             (str(self.outside_dir), "secret.txt", self.outside_dir),
@@ -598,7 +568,6 @@ class ToolBoundaryAutoAndBypassTests(unittest.IsolatedAsyncioTestCase):
     async def test_bypass_mode_retains_technical_guardrails(self) -> None:
         ctx = self._ctx("bypass")
 
-        # 空路径与 NUL 非法字符仍必须拒绝
         for bad_path in ("", "   ", "../bad\x00file.txt"):
             r1 = await self.registry.execute("read_file", {"path": bad_path}, ctx)
             self.assertFalse(r1.ok, bad_path)
@@ -614,7 +583,6 @@ class ToolBoundaryAutoAndBypassTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(r3.ok, bad_path)
             self.assertIn(r3.error.code, ("invalid_arguments", "invalid_path", "io_error"))
 
-        # MAX_WRITE_BYTES (1 MB) 护栏在外部路径仍然生效
         too_big_target = self.root / "too_big_write.txt"
         big_write = await self.registry.execute(
             "write_file",
@@ -625,7 +593,6 @@ class ToolBoundaryAutoAndBypassTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(big_write.error.code, "content_too_large")
         self.assertFalse(too_big_target.exists())
 
-        # MAX_READ_BYTES (256 KB) 分段截断在外部路径仍然生效
         huge_ext = self.root / "huge_external.txt"
         huge_ext.write_bytes(b"z" * (MAX_READ_BYTES + 2048))
         big_read = await self.registry.execute("read_file", {"path": str(huge_ext)}, ctx)
@@ -633,7 +600,6 @@ class ToolBoundaryAutoAndBypassTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(big_read.data["truncated"])
         self.assertEqual(len(big_read.data["content"]), MAX_READ_BYTES)
 
-        # 二进制文件与图片文件禁止按行修改
         bin_ext = self.root / "bin_external.dat"
         bin_raw = b"abc\x00def\n"
         bin_ext.write_bytes(bin_raw)
@@ -654,7 +620,6 @@ class ToolBoundaryAutoAndBypassTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(img_edit.ok)
         self.assertEqual(img_edit.error.code, "not_a_text_file")
 
-        # 目录/文件错用护栏保留
         self.assertEqual(
             (await self.registry.execute("read_file", {"path": str(self.outside_dir)}, ctx)).error.code,
             "not_a_file",
@@ -675,7 +640,6 @@ class ToolBoundaryAutoAndBypassTests(unittest.IsolatedAsyncioTestCase):
     async def test_bypass_mode_run_command_cwd_foreground_and_background_and_errors(self) -> None:
         ctx = self._ctx("bypass")
 
-        # 不传 cwd 仍默认会话工作目录
         default_fg = await self.registry.execute(
             "run_command",
             {"command": "cd" if os.name == "nt" else "pwd"},
@@ -691,7 +655,6 @@ class ToolBoundaryAutoAndBypassTests(unittest.IsolatedAsyncioTestCase):
             os.path.normcase(os.path.realpath(str(self.workspace))),
         )
 
-        # 传入外部绝对目录与相对越界目录均真实在该目录执行
         fg_probe_cmd = (
             "cd && type secret.txt" if os.name == "nt" else "pwd && cat secret.txt"
         )
@@ -716,7 +679,6 @@ class ToolBoundaryAutoAndBypassTests(unittest.IsolatedAsyncioTestCase):
                 os.path.normcase(os.path.realpath(str(self.outside_dir))),
             )
 
-        # 不存在目录与非目录错误码
         missing_cwd = await self.registry.execute(
             "run_command", {"command": "echo hi", "cwd": str(self.root / "no_such_dir")}, ctx
         )
@@ -729,7 +691,6 @@ class ToolBoundaryAutoAndBypassTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(file_cwd.ok)
         self.assertEqual(file_cwd.error.code, "not_a_directory")
 
-        # 后台命令同样支持外部 cwd
         bg_bad = await self.registry.execute(
             "run_command",
             {"command": "echo hi", "cwd": str(self.outside_file), "background": True},
@@ -803,11 +764,9 @@ class ToolBoundaryAutoAndBypassTests(unittest.IsolatedAsyncioTestCase):
     async def test_snapshot_markdown_workspace_images_respects_allow_outside_workspace(self) -> None:
         md = f"外部相对图：![ext](../outside_chart.png)\n外部绝对图：![abs]({self.outside_png})\n文本伪装：![txt](../outside.txt)"
 
-        # 默认 allow_outside_workspace=False 绝不快照工作区外图片
         blocked = snapshot_markdown_workspace_images(md, str(self.workspace), self.attachment_store)
         self.assertEqual(blocked, {})
 
-        # allow_outside_workspace=True 仅快照真实位图，绝不快照非图片文本
         allowed = snapshot_markdown_workspace_images(
             md,
             str(self.workspace),
@@ -827,8 +786,6 @@ class ToolBoundaryAutoAndBypassTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PermissionApiAndConfirmationTests(unittest.TestCase):
-    """契约 3：API 状态透传、二次确认校验、409/422、默认偏好、持久化与图片端点隔离。"""
-
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
@@ -957,7 +914,6 @@ class PermissionApiAndConfirmationTests(unittest.TestCase):
             self._wait_terminal(client, r2.json()["task_id"], session_id=s2)
             self.assertNotEqual(s1, s2)
 
-            # 未知会话 -> 404
             self.assertEqual(
                 client.patch(
                     "/api/sessions/nonexistent_sid/permission",
@@ -966,7 +922,6 @@ class PermissionApiAndConfirmationTests(unittest.TestCase):
                 404,
             )
 
-            # 非法权限模式 -> 422
             self.assertEqual(
                 client.patch(
                     f"/api/sessions/{s1}/permission",
@@ -975,7 +930,6 @@ class PermissionApiAndConfirmationTests(unittest.TestCase):
                 422,
             )
 
-            # 切入 bypass 但 confirmed=False（或缺失）-> 422，且保持 auto
             for unconfirmed in (
                 {"permission_mode": "bypass", "confirmed": False},
                 {"permission_mode": "bypass"},
@@ -987,7 +941,6 @@ class PermissionApiAndConfirmationTests(unittest.TestCase):
                     "auto",
                 )
 
-            # confirmed=True 成功切到 bypass，不改 default_permission_mode 或 s2
             ok_bypass = client.patch(
                 f"/api/sessions/{s1}/permission",
                 json={"permission_mode": "bypass", "confirmed": True},
@@ -1000,7 +953,6 @@ class PermissionApiAndConfirmationTests(unittest.TestCase):
                 "auto",
             )
 
-        # 模拟重启：s1 持久化恢复为 bypass，s2 保持 auto，默认偏好仍为 auto
         with TestClient(self._make_app(ScriptedPermissionModel())) as restarted:
             self.assertEqual(restarted.get("/api/permissions/default").json()["default_permission_mode"], "auto")
             sel1 = restarted.post(f"/api/sessions/{s1}/select").json()
@@ -1012,7 +964,6 @@ class PermissionApiAndConfirmationTests(unittest.TestCase):
             self.assertEqual(sel2["permission_mode"], "auto")
             self.assertEqual(sel2["session"]["permission_mode"], "auto")
 
-            # 切回 auto 无需二次确认
             back_auto = restarted.patch(
                 f"/api/sessions/{s1}/permission",
                 json={"permission_mode": "auto", "confirmed": False},
@@ -1051,7 +1002,6 @@ class PermissionApiAndConfirmationTests(unittest.TestCase):
             self.assertEqual(switched.status_code, 200)
             self.assertEqual(switched.json()["permission_mode"], "bypass")
 
-            # 模拟前端首轮提交（new_session=True, session_id=None）复用当前空草稿并保留 bypass
             submitted = client.post(
                 "/api/tasks",
                 json={
@@ -1072,7 +1022,6 @@ class PermissionApiAndConfirmationTests(unittest.TestCase):
             self.assertIn("OUTSIDE_SECRET_TEXT", payload["data"]["content"])
 
     def test_running_and_compacting_sessions_return_409_while_idle_session_unaffected(self) -> None:
-        # 1) 创建并完成一个空闲会话 s_idle
         idle_model = ScriptedPermissionModel([ModelReply(content="空闲会话完成")])
         with TestClient(self._make_app(idle_model)) as client:
             idle_resp = client.post(
@@ -1082,7 +1031,6 @@ class PermissionApiAndConfirmationTests(unittest.TestCase):
             s_idle = idle_resp.json()["session"]["id"]
             self._wait_terminal(client, idle_resp.json()["task_id"], session_id=s_idle)
 
-            # 2) 在另一个会话启动阻塞运行中的任务 s_run
             blocking = BlockingStreamModel()
             client.app.state.model = blocking
             run_resp = client.post(
@@ -1094,7 +1042,6 @@ class PermissionApiAndConfirmationTests(unittest.TestCase):
             s_run = run_resp.json()["session"]["id"]
             self.assertTrue(blocking.started.wait(timeout=3.0))
 
-            # 运行中会话切换权限返回 409 且模式不变
             conflict_run = client.patch(
                 f"/api/sessions/{s_run}/permission",
                 json={"permission_mode": "bypass", "confirmed": True},
@@ -1105,7 +1052,6 @@ class PermissionApiAndConfirmationTests(unittest.TestCase):
                 "auto",
             )
 
-            # 另一空闲会话 s_idle 切换不受影响
             idle_patch = client.patch(
                 f"/api/sessions/{s_idle}/permission",
                 json={"permission_mode": "bypass", "confirmed": True},
@@ -1117,11 +1063,9 @@ class PermissionApiAndConfirmationTests(unittest.TestCase):
                 "auto",
             )
 
-            # 停止运行中任务后，该会话恢复可切换
             self.assertEqual(client.post(f"/api/tasks/{run_task_id}/stop").status_code, 200)
             self._wait_terminal(client, run_task_id, session_id=s_run)
 
-            # 3) 压缩中会话同样返回 409
             compactor = BlockingCompactModel()
             client.app.state.model = compactor
             compact_result: dict[str, Any] = {}
@@ -1153,7 +1097,6 @@ class PermissionApiAndConfirmationTests(unittest.TestCase):
         with TestClient(self._make_app(model)) as client:
             self.assertEqual(client.get("/api/permissions/default").json(), {"default_permission_mode": "auto"})
 
-            # 设为 bypass 但未确认 -> 422
             for bad_body in (
                 {"default_permission_mode": "bypass", "confirmed": False},
                 {"default_permission_mode": "bypass"},
@@ -1166,7 +1109,6 @@ class PermissionApiAndConfirmationTests(unittest.TestCase):
                 "auto",
             )
 
-            # 创建历史 auto 会话 s_old
             r_old = client.post(
                 "/api/tasks",
                 json={"prompt": "历史 Auto 会话", "workspace": str(self.workspace)},
@@ -1174,7 +1116,6 @@ class PermissionApiAndConfirmationTests(unittest.TestCase):
             s_old = r_old.json()["session"]["id"]
             self._wait_terminal(client, r_old.json()["task_id"], session_id=s_old)
 
-            # confirmed=True 将新开默认偏好设为 bypass
             put_ok = client.put(
                 "/api/permissions/default",
                 json={"default_permission_mode": "bypass", "confirmed": True},
@@ -1182,13 +1123,11 @@ class PermissionApiAndConfirmationTests(unittest.TestCase):
             self.assertEqual(put_ok.status_code, 200, put_ok.text)
             self.assertEqual(put_ok.json()["default_permission_mode"], "bypass")
 
-            # POST /api/session/new 立即以 bypass 初始化
             new_sess = client.post("/api/session/new").json()
             self.assertEqual(new_sess["permission_mode"], "bypass")
             self.assertEqual(new_sess["session"]["permission_mode"], "bypass")
             self.assertEqual(new_sess["default_permission_mode"], "bypass")
 
-            # new_session=True 创建任务也以 bypass 初始化
             r_new = client.post(
                 "/api/tasks",
                 json={"prompt": "默认 Bypass 新会话", "workspace": str(self.workspace), "new_session": True},
@@ -1198,13 +1137,11 @@ class PermissionApiAndConfirmationTests(unittest.TestCase):
             new_task_state = self._wait_terminal(client, r_new.json()["task_id"], session_id=s_new)
             self.assertEqual(new_task_state["permission_mode"], "bypass")
 
-            # 切回历史 auto 会话 s_old：必须严格保持 auto
             sel_old = client.post(f"/api/sessions/{s_old}/select").json()
             self.assertEqual(sel_old["permission_mode"], "auto")
             self.assertEqual(sel_old["session"]["permission_mode"], "auto")
             self.assertEqual(sel_old["default_permission_mode"], "bypass")
 
-        # 模拟重启：默认偏好持久化为 bypass，新建草稿以 bypass 初始化，但 s_old 仍为 auto
         with TestClient(self._make_app(ScriptedPermissionModel())) as restarted:
             boot = restarted.get("/api/state").json()
             self.assertEqual(boot["default_permission_mode"], "bypass")
@@ -1215,7 +1152,6 @@ class PermissionApiAndConfirmationTests(unittest.TestCase):
             self.assertEqual(re_old["permission_mode"], "auto")
             self.assertEqual(re_old["session"]["permission_mode"], "auto")
 
-            # 设回 auto 无需确认
             back = restarted.put(
                 "/api/permissions/default",
                 json={"default_permission_mode": "auto", "confirmed": False},
@@ -1254,7 +1190,6 @@ class PermissionApiAndConfirmationTests(unittest.TestCase):
                 200,
             )
 
-            # 在 s_bypass 当前激活的情况下，传入 s_auto 仍必须被 403 拦截
             denied_auto = client.get(
                 "/api/workspace/file",
                 params={
@@ -1265,7 +1200,6 @@ class PermissionApiAndConfirmationTests(unittest.TestCase):
             )
             self.assertEqual(denied_auto.status_code, 403)
 
-            # 切回 s_auto 激活后，传入 session_id=s_bypass 仍可正常预览工作区外真实 PNG（相对 ../ 与外部绝对路径）
             client.post(f"/api/sessions/{s_auto}/select")
             for img_path in ("../outside_preview.png", str(self.outside_png)):
                 ok_img = client.get(
@@ -1280,7 +1214,6 @@ class PermissionApiAndConfirmationTests(unittest.TestCase):
                 self.assertEqual(ok_img.headers.get("content-type"), "image/png")
                 self.assertEqual(ok_img.content, self.outside_png.read_bytes())
 
-            # 即使在 bypass 模式下，非图片文本文件也绝不能通过 /api/workspace/file 泄密（必须 415）
             for non_img in (
                 "../outside_secret.txt",
                 str(self.outside_txt),
@@ -1299,7 +1232,6 @@ class PermissionApiAndConfirmationTests(unittest.TestCase):
                 self.assertEqual(blocked.status_code, 415, non_img)
                 self.assertNotIn("SECRET", blocked.text)
 
-            # Bypass 会话回复中的工作区外真实 PNG Markdown 引用会生成不可变快照
             model.replies.append(ModelReply(content=f"Bypass 回复图：\n\n![外图]({self.outside_png})"))
             r_snap = client.post(
                 "/api/tasks",
@@ -1318,8 +1250,6 @@ class PermissionApiAndConfirmationTests(unittest.TestCase):
 
 
 class AgentPromptCacheAndSubagentInheritanceTests(unittest.IsolatedAsyncioTestCase):
-    """契约 4：系统提示词字节级一致与切换刷新缓存、主/子 Agent 工具权限继承。"""
-
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name).resolve()
@@ -1411,21 +1341,18 @@ class AgentPromptCacheAndSubagentInheritanceTests(unittest.IsolatedAsyncioTestCa
             await runner.run()
             self.assertEqual(task.state, TaskState.COMPLETED)
 
-        # Turn 1 (auto)
         await run_turn("第一轮 Auto")
         p1 = model.calls[0]["messages"][0]["content"]
         self.assertIn("alpha-skill", p1)
         self.assertIn("所有操作都限制在当前工作目录内", p1)
         self.assertEqual(manager.session.system_prompt_permission_mode, "auto")
 
-        # 新增技能后同模式 Turn 2 (auto)：必须严格复用原 system_prompt
         _write_skill(self.global_skills_dir, "mid-skill", name="mid-skill", description="MID_DESC")
         await run_turn("第二轮 Auto 复用缓存")
         p2 = model.calls[1]["messages"][0]["content"]
         self.assertEqual(p2, p1)
         self.assertNotIn("mid-skill", p2)
 
-        # 切换到 bypass -> Turn 3 必须刷新提示词并冻结为 bypass
         manager.session.permission_mode = "bypass"
         await run_turn("第三轮切入 Bypass")
         p3 = model.calls[2]["messages"][0]["content"]
@@ -1434,14 +1361,12 @@ class AgentPromptCacheAndSubagentInheritanceTests(unittest.IsolatedAsyncioTestCa
         self.assertTrue("Bypass" in p3 or "无限制" in p3)
         self.assertEqual(manager.session.system_prompt_permission_mode, "bypass")
 
-        # 新增技能后同模式 Turn 4 (bypass)：必须严格复用 Turn 3 冻结的 system_prompt
         _write_skill(self.global_skills_dir, "late-skill", name="late-skill", description="LATE_DESC")
         await run_turn("第四轮 Bypass 复用缓存")
         p4 = model.calls[3]["messages"][0]["content"]
         self.assertEqual(p4, p3)
         self.assertNotIn("late-skill", p4)
 
-        # 切回 auto -> Turn 5 必须再次刷新回 auto
         manager.session.permission_mode = "auto"
         await run_turn("第五轮切回 Auto")
         p5 = model.calls[4]["messages"][0]["content"]
@@ -1453,7 +1378,6 @@ class AgentPromptCacheAndSubagentInheritanceTests(unittest.IsolatedAsyncioTestCa
         store = SessionStore(self.sessions_dir)
         manager = TaskManager(store=store)
 
-        # 1) Bypass 会话：同步 + 后台子 Agent 继承 bypass 权限
         manager.session.permission_mode = "bypass"
         sub_ext_written = self.outside_dir / "sub_written.txt"
         cmd_ext = (
@@ -1556,13 +1480,11 @@ class AgentPromptCacheAndSubagentInheritanceTests(unittest.IsolatedAsyncioTestCa
         await runner_bypass.run()
         self.assertEqual(task_bypass.state, TaskState.COMPLETED)
 
-        # 等待后台子 Agent 完成
         subs = self.subagent_manager.list_for_session(manager.session, max_finished_age_seconds=None)
         self.assertEqual(len(subs), 2)
         for item in subs:
             await self.subagent_manager.wait(item["subagent_id"], wait_seconds=5.0)
 
-        # 验证子 Agent 快照与详情含 permission_mode="bypass"
         for item in self.subagent_manager.list_for_session(manager.session, max_finished_age_seconds=None):
             self.assertEqual(item.get("permission_mode"), "bypass")
             detail = self.subagent_manager.get_detail(item["subagent_id"], session=manager.session)
@@ -1571,7 +1493,6 @@ class AgentPromptCacheAndSubagentInheritanceTests(unittest.IsolatedAsyncioTestCa
             self.assertEqual(detail.get("permission_mode"), "bypass")
             self.assertEqual(detail["status"], "completed")
 
-        # 验证同步与后台子 Agent 提示词均不再受工作目录限制且实际工具全部成功
         for sub_client in (sync_sub, bg_sub):
             sub_sys_prompt = sub_client.calls[0]["messages"][0]["content"]
             self.assertNotIn("所有操作都限制在当前工作目录内", sub_sys_prompt)
@@ -1587,7 +1508,6 @@ class AgentPromptCacheAndSubagentInheritanceTests(unittest.IsolatedAsyncioTestCa
 
         self.assertEqual(sub_ext_written.read_text(encoding="utf-8"), "SUB_EXT_WRITTEN")
 
-        # 2) Auto 会话：子 Agent 必须严格保持 auto 并拦截越界操作
         manager.reset_session()
         self.assertEqual(manager.session.permission_mode, "auto")
         auto_escape_target = self.outside_dir / "should_never_exist.txt"
@@ -1676,8 +1596,6 @@ class AgentPromptCacheAndSubagentInheritanceTests(unittest.IsolatedAsyncioTestCa
 
 
 class PermissionUiStaticAndStateMachineTests(unittest.TestCase):
-    """契约 5：前端 DOM 结构、二次确认弹窗、任务视图/设置同步与锁定状态机。"""
-
     def test_static_html_mounts_permission_picker_confirm_modal_task_row_and_settings(self) -> None:
         html = INDEX_HTML.read_text(encoding="utf-8")
         self.assertNotIn("内置工具与环境", html)

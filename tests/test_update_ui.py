@@ -1,5 +1,3 @@
-"""桌面在线更新设置页、首次提醒与更新操作的前端防回归测试。"""
-
 from __future__ import annotations
 
 import json

@@ -1,5 +1,3 @@
-"""Magpie 网关对接、多模型独立路由、配置持久化与 AI 文本流式输出测试。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -40,8 +38,6 @@ from app.tools.registry import build_default_registry
 
 
 class _RecordedGatewayServer:
-    """记录所有 /v1/models 与 /v1/chat/completions 请求的本地假 Magpie 网关。"""
-
     def __init__(self, models: list[dict[str, Any]] | None = None) -> None:
         self.models = models or [
             {
@@ -90,13 +86,13 @@ class _RecordedGatewayServer:
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
-            def do_GET(self) -> None:  # noqa: N802
+            def do_GET(self) -> None:
                 if self.path.rstrip("/").endswith("/models"):
                     self._send_json({"object": "list", "data": owner.models})
                     return
                 self.send_error(404)
 
-            def do_POST(self) -> None:  # noqa: N802
+            def do_POST(self) -> None:
                 if not self.path.rstrip("/").endswith("/chat/completions"):
                     self.send_error(404)
                     return
@@ -252,7 +248,7 @@ class _RecordedGatewayServer:
                 self.end_headers()
                 self.wfile.write(raw)
 
-            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            def log_message(self, format: str, *args: Any) -> None:
                 return
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -459,7 +455,6 @@ class MagpieRoutingAndStreamingApiTests(unittest.TestCase):
             self.assertEqual(payload["model"], "deepseek/deepseek-flash")
             self.assertTrue(payload["compaction_follows_main"])
 
-            # 独立切换主模型为 kimi/k3.1-pro，压缩模型为 auto/step-5
             patch_resp = client.patch(
                 "/api/models/selection",
                 json={
@@ -476,14 +471,12 @@ class MagpieRoutingAndStreamingApiTests(unittest.TestCase):
             self.assertEqual(updated["compaction_model"], "auto/step-5")
             self.assertFalse(updated["compaction_follows_main"])
 
-            # 桌面保存工作目录不会覆盖模型选择
             save_workspace(self.config_file, self.workspace)
             saved_cfg = load_user_config(self.config_file)
             self.assertEqual(saved_cfg["workspace"], str(self.workspace.resolve()))
             self.assertEqual(saved_cfg["model_selection"]["main_model"], "kimi/k3.1-pro")
             self.assertEqual(saved_cfg["model_selection"]["compaction_model"], "auto/step-5")
 
-            # 提交任务并订阅 SSE，校验流式文本事件与独立模型路由
             task_resp = client.post(
                 "/api/tasks",
                 json={"prompt": "请验证多模型与流式输出", "workspace": str(self.workspace)},
@@ -515,7 +508,6 @@ class MagpieRoutingAndStreamingApiTests(unittest.TestCase):
             self.assertEqual("".join(deltas), final_msg["data"]["content"])
             self.assertIn("kimi/k3.1-pro", final_msg["data"]["content"])
 
-            # 校验主对话请求模型正确，且没有额外思考摘要请求
             stream_reqs = [r for r in self.gateway.requests if r.get("stream")]
             summary_reqs = [
                 request
@@ -530,7 +522,6 @@ class MagpieRoutingAndStreamingApiTests(unittest.TestCase):
             self.assertEqual(stream_reqs[0]["model"], "kimi/k3.1-pro")
             self.assertFalse(summary_reqs)
 
-        # 模拟重启服务，确认持久化选择自动恢复
         app_restarted = create_app(
             settings=self.settings,
             sessions_dir=self.sessions_dir,
@@ -542,7 +533,6 @@ class MagpieRoutingAndStreamingApiTests(unittest.TestCase):
             self.assertEqual(state["compaction_model"], "auto/step-5")
             self.assertFalse(state["compaction_follows_main"])
 
-            # 切回“跟随主模型”
             follow_resp = client.patch(
                 "/api/models/selection",
                 json={"compaction_mode": "follow"},
@@ -551,7 +541,6 @@ class MagpieRoutingAndStreamingApiTests(unittest.TestCase):
             self.assertTrue(follow_resp.json()["compaction_follows_main"])
             self.assertEqual(follow_resp.json()["compaction_model"], "kimi/k3.1-pro")
 
-            # 不存在的模型返回 422
             bad_resp = client.patch(
                 "/api/models/selection",
                 json={"main_source": "magpie", "main_model": "unknown/model"},
@@ -1021,7 +1010,6 @@ class MagpieRoutingAndStreamingApiTests(unittest.TestCase):
             config_file=self.config_file,
         )
         with TestClient(app) as client:
-            # 1) 切到 auto/step-5 并设置为 xhigh
             r1 = client.patch(
                 "/api/models/selection",
                 json={
@@ -1038,7 +1026,6 @@ class MagpieRoutingAndStreamingApiTests(unittest.TestCase):
                 p1["reasoning_levels"], ["low", "medium", "high", "xhigh", "max"]
             )
 
-            # 提交任务验证实际发送的 reasoning_effort == xhigh
             task1 = client.post(
                 "/api/tasks",
                 json={"prompt": "验证 xhigh 档位", "workspace": str(self.workspace)},
@@ -1052,7 +1039,6 @@ class MagpieRoutingAndStreamingApiTests(unittest.TestCase):
             self.assertEqual(stream_reqs[-1]["model"], "auto/step-5")
             self.assertEqual(stream_reqs[-1]["reasoning_effort"], "xhigh")
 
-            # 2) 切到 deepseek/deepseek-flash 并设置为 none（关闭思考）
             r2 = client.patch(
                 "/api/models/selection",
                 json={
@@ -1078,7 +1064,6 @@ class MagpieRoutingAndStreamingApiTests(unittest.TestCase):
             self.assertEqual(stream_reqs[-1]["reasoning_effort"], "none")
             self.assertEqual(stream_reqs[-1]["thinking"], {"type": "disabled"})
 
-            # 3) 切回 auto/step-5（不传 effort），自动恢复该模型记忆的 xhigh
             r3 = client.patch(
                 "/api/models/selection",
                 json={"main_source": "magpie", "main_model": "auto/step-5"},
@@ -1086,7 +1071,6 @@ class MagpieRoutingAndStreamingApiTests(unittest.TestCase):
             self.assertEqual(r3.status_code, 200)
             self.assertEqual(r3.json()["reasoning_effort"], "xhigh")
 
-            # 4) 不支持的 effort（如 kimi/k3.1-pro 不支持 medium）返回 422
             bad = client.patch(
                 "/api/models/selection",
                 json={
@@ -1097,7 +1081,6 @@ class MagpieRoutingAndStreamingApiTests(unittest.TestCase):
             )
             self.assertEqual(bad.status_code, 422)
 
-        # 5) 模拟重启，验证当前 effort 与按模型记忆均持久化恢复
         app_restarted = create_app(
             settings=self.settings,
             sessions_dir=self.sessions_dir,
@@ -1337,7 +1320,6 @@ class PromptCacheAffinityTests(unittest.IsolatedAsyncioTestCase):
         first = registry.definitions()
         second = registry.definitions()
         self.assertEqual(json.dumps(first, ensure_ascii=False), json.dumps(second, ensure_ascii=False))
-        # 修改返回副本不得污染内部缓存
         first[0]["function"]["name"] = "mutated"
         third = registry.definitions()
         self.assertEqual(json.dumps(second, ensure_ascii=False), json.dumps(third, ensure_ascii=False))
@@ -1360,7 +1342,6 @@ class PromptCacheAffinityTests(unittest.IsolatedAsyncioTestCase):
             session_id_1 = manager.session.id
             expected_key_1 = f"myagent-{session_id_1}"
 
-            # 同一会话连续两轮任务
             for prompt in ("第一轮任务", "第二轮追问"):
                 task = manager.create_task(prompt, tmp)
                 runner = AgentRunner(
@@ -1372,7 +1353,6 @@ class PromptCacheAffinityTests(unittest.IsolatedAsyncioTestCase):
                 await runner.run()
                 self.assertEqual(task.state, TaskState.COMPLETED)
 
-            # 切换新建会话，缓存键应随之变更
             manager.reset_session()
             session_id_2 = manager.session.id
             expected_key_2 = f"myagent-{session_id_2}"
@@ -1401,7 +1381,6 @@ class PromptCacheAffinityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(main_pairs), 3)
         self.assertGreaterEqual(len(aux_pairs), 1)
 
-        # 前两轮同会话：prompt_cache_key、user、粘性头、tools 与前缀 messages 必须严格一致
         for body, hdrs in main_pairs[:2]:
             self.assertEqual(body.get("prompt_cache_key"), expected_key_1)
             self.assertEqual(body.get("user"), expected_key_1)
@@ -1421,13 +1400,11 @@ class PromptCacheAffinityTests(unittest.IsolatedAsyncioTestCase):
             json.dumps(main_pairs[1][0]["messages"][:prefix_len], ensure_ascii=False),
         )
 
-        # 第三轮新会话使用新的缓存键
         self.assertEqual(main_pairs[2][0].get("prompt_cache_key"), expected_key_2)
         self.assertEqual(main_pairs[2][0].get("user"), expected_key_2)
         self.assertEqual(main_pairs[2][1].get("x-session-affinity"), expected_key_2)
         self.assertEqual(main_pairs[2][1].get("x-prompt-cache-key"), expected_key_2)
 
-            # 标题辅助请求不携带主会话 prompt_cache_key、user 与粘性头
         for body, hdrs in aux_pairs:
             self.assertNotIn("prompt_cache_key", body)
             self.assertNotIn("user", body)
@@ -1456,14 +1433,12 @@ class PromptCacheAffinityTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(reply.usage)
         assert reply.usage is not None
         self.assertEqual(reply.usage["cached_tokens"], 1800)
-        # 经历 400(prompt_cache_key) -> 400(stream_options) -> 200 成功
         self.assertEqual(len(self.gateway.requests), 3)
         self.assertIn("prompt_cache_key", self.gateway.requests[0])
         self.assertNotIn("prompt_cache_key", self.gateway.requests[1])
         self.assertIn("stream_options", self.gateway.requests[1])
         self.assertNotIn("prompt_cache_key", self.gateway.requests[2])
         self.assertNotIn("stream_options", self.gateway.requests[2])
-        # 回退重试依然保留会话粘性请求头与 user 字段
         self.assertEqual(self.gateway.requests[2].get("user"), "myagent-fallback-1")
         self.assertEqual(
             self.gateway.request_headers[2].get("x-session-affinity"),
@@ -1601,7 +1576,6 @@ class PromptCacheAffinityTests(unittest.IsolatedAsyncioTestCase):
             ).run()
             self.assertIn("science/step-5", model.system_prompts[0])
 
-            # 模拟重启并拉取到完全不同的模型列表，恢复原会话继续对话
             manager2 = TaskManager(store=SessionStore(sessions_dir))
             manager2.select_session(session_id)
             task2 = manager2.create_task("第二轮", str(ws1))
@@ -1614,7 +1588,6 @@ class PromptCacheAffinityTests(unittest.IsolatedAsyncioTestCase):
             ).run()
             self.assertEqual(model.system_prompts[0], model.system_prompts[1])
 
-            # 切换到不同工作目录时应更新 system_prompt 以准确反映新目录
             task3 = manager2.create_task("第三轮换目录", str(ws2))
             await AgentRunner(
                 task=task3,

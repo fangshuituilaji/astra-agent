@@ -1,5 +1,3 @@
-"""核心可靠性与前端流畅度防退化测试（隔离临时目录，不触碰真实用户数据）。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -70,7 +68,7 @@ class BackgroundJobFailureCleanupTests(unittest.IsolatedAsyncioTestCase):
 class McpReliabilityTests(unittest.IsolatedAsyncioTestCase):
     async def test_request_timeout_covers_stdin_backpressure_write(self) -> None:
         class HangingWriteTransport(StdioMcpTransport):
-            async def _write_json(self, payload):  # type: ignore[override]
+            async def _write_json(self, payload):
                 await asyncio.Event().wait()
 
         transport = HangingWriteTransport(
@@ -101,7 +99,7 @@ class McpReliabilityTests(unittest.IsolatedAsyncioTestCase):
         transport = StdioMcpTransport(
             command="unused", args=(), env={}, cwd=None, secrets=()
         )
-        transport._process = FakeProcess()  # type: ignore[assignment]
+        transport._process = FakeProcess()
         loop = asyncio.get_running_loop()
         pending: asyncio.Future[dict] = loop.create_future()
         transport._pending["1"] = pending
@@ -139,7 +137,7 @@ class McpReliabilityTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             manager = McpManager(config_file=Path(tmp) / "mcp.json")
             fake = FakeSupervisor()
-            manager._supervisors["demo"] = fake  # type: ignore[assignment]
+            manager._supervisors["demo"] = fake
             single = await manager.list_resources(server_id="demo")
             uris = [item["uri"] for item in single["resources"]]
             self.assertEqual(uris, ["demo://one", "demo://two", "demo://three"])
@@ -169,7 +167,7 @@ class McpReliabilityTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             manager = McpManager(config_file=Path(tmp) / "mcp.json")
             fake = CyclingSupervisor()
-            manager._supervisors["demo"] = fake  # type: ignore[assignment]
+            manager._supervisors["demo"] = fake
             payload = await manager.list_resources(server_id="demo")
             self.assertTrue(payload.get("truncated"))
             self.assertEqual(fake.calls, 2, "重复游标须在第二轮立即停止，不得空转 50 页")
@@ -281,7 +279,7 @@ class SubAgentInitFailureTests(unittest.IsolatedAsyncioTestCase):
                     "reasoning_effort": None,
                 }
 
-            manager._persist_subagent = mock.Mock(side_effect=OSError("disk full"))  # type: ignore[method-assign]
+            manager._persist_subagent = mock.Mock(side_effect=OSError("disk full"))
             with self.assertRaises(OSError):
                 await manager.spawn(
                     parent_task=parent,

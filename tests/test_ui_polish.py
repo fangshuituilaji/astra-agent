@@ -1,5 +1,3 @@
-"""设置入口、图标细节、品牌排版与任务返回按钮的防回归测试。"""
-
 from __future__ import annotations
 
 import json
@@ -454,7 +452,7 @@ class ModelPickerPopoverFitTests(unittest.TestCase):
 
 class SidebarComposerAestheticTests(unittest.TestCase):
     def test_static_positions_palette_and_capsule_geometry(self):
-        from datetime import datetime, timedelta, timezone  # noqa: F401
+        from datetime import datetime, timedelta, timezone
 
         html = INDEX_HTML.read_text(encoding="utf-8")
         tree = _parse_html_tree(html)

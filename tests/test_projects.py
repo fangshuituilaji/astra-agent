@@ -1,5 +1,3 @@
-"""项目一级实体持久化、历史合组、项目 API 与侧栏交互防退化测试。"""
-
 from __future__ import annotations
 
 import json
@@ -274,7 +272,6 @@ class ProjectApiTests(unittest.TestCase):
                 [item["workspace_key"] for item in state["projects"]],
             )
 
-            # 旧会话所在目录未写入 projects.json，选择后自动作为项目上下文打开
             selected = client.post(
                 "/api/projects/select",
                 json={"workspace": str(self.ws_b)},

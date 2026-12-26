@@ -1,5 +1,3 @@
-"""针对子 Agent 停止/自主结束、Windows PermissionError 恢复与序列化卡顿优化的防退化测试。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -187,7 +185,7 @@ class SessionPersistencePerformanceTests(unittest.IsolatedAsyncioTestCase):
             save_calls["count"] += 1
             return real_save_record(payload)
 
-        store.save_record = counting_save  # type: ignore[method-assign]
+        store.save_record = counting_save
 
         main_model = _ScriptedModel(
             "deepseek-flash",
@@ -218,13 +216,11 @@ class SessionPersistencePerformanceTests(unittest.IsolatedAsyncioTestCase):
 
         saved_path = self.root / "sessions" / f"{task_manager.session.id}.json"
         raw_text = saved_path.read_text(encoding="utf-8")
-        # 使用紧凑 JSON，不再每行缩进 2 空格造成 3 倍体积膨胀
         self.assertNotIn('\n  "messages"', raw_text)
         loaded = store.load_record(task_manager.session.id)
         self.assertIsNotNone(loaded)
         assert loaded is not None
         self.assertEqual(len(loaded["messages"]), 4)
-        # 一轮 1 次工具 + 最终文本应显著少于冗余每步多次全量落盘
         self.assertLessEqual(save_calls["count"], 9)
 
     async def test_intermediate_subagent_steps_throttle_parent_session_saves(self) -> None:
@@ -243,7 +239,7 @@ class SessionPersistencePerformanceTests(unittest.IsolatedAsyncioTestCase):
             save_calls["count"] += 1
             return real_save_record(payload)
 
-        store.save_record = counting_save  # type: ignore[method-assign]
+        store.save_record = counting_save
 
         sub_replies = [
             ModelReply(
@@ -302,7 +298,6 @@ class SessionPersistencePerformanceTests(unittest.IsolatedAsyncioTestCase):
         await runner.run()
         self.assertEqual(task.state, TaskState.COMPLETED)
 
-        # 5 次工具调用共有 10 次 start/finish，但节流后应远少于 10 次仅由子 Agent 引发的额外全量落盘
         self.assertLessEqual(save_calls["count"], 12)
         loaded = store.load_record(task_manager.session.id)
         self.assertIsNotNone(loaded)
@@ -338,7 +333,6 @@ class SubAgentStopAndCompletionTests(unittest.IsolatedAsyncioTestCase):
         )
         registry = build_default_registry()
 
-        # 子 Agent 绝不能拿到 stop_subagent，防止互相或自我误停
         self.assertIn("stop_subagent", registry.names)
         self.assertNotIn("stop_subagent", subagent_manager.build_registry().names)
 
@@ -392,7 +386,6 @@ class SubAgentStopAndCompletionTests(unittest.IsolatedAsyncioTestCase):
             sub_a_id = next(item["subagent_id"] for item in items_before if item["name"] == "子任务A")
             sub_b_id = next(item["subagent_id"] for item in items_before if item["name"] == "子任务B")
 
-            # 第二轮（同一会话新任务）：用户说“先停下 A，再停下全部子 Agent”
             task2 = task_manager.create_task("把那两个子 Agent 停下", str(self.workspace))
             model2 = _ScriptedModel(
                 "deepseek-flash",
@@ -466,7 +459,6 @@ class SubAgentStopAndCompletionTests(unittest.IsolatedAsyncioTestCase):
                 ModelReply(content="等待很长时间",),
             ],
         )
-        # 第二次模型流式调用故意慢下来，模拟子 Agent 仍在监控后台命令时被主 Agent 停掉
         orig_stream = sub_model.stream
 
         async def paused_after_cmd(*args, **kwargs):
@@ -474,7 +466,7 @@ class SubAgentStopAndCompletionTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(6.0)
             return await orig_stream(*args, **kwargs)
 
-        sub_model.stream = paused_after_cmd  # type: ignore[method-assign]
+        sub_model.stream = paused_after_cmd
 
         def factory(model, effort):
             return sub_model, {
@@ -509,7 +501,6 @@ class SubAgentStopAndCompletionTests(unittest.IsolatedAsyncioTestCase):
                 subagent_model_factory=factory,
             )
             await runner1.run()
-            # 等子 Agent 真正把后台命令启动出来
             deadline = time.monotonic() + 4.0
             while time.monotonic() < deadline:
                 if any(j["status"] == "running" for j in job_manager.list_jobs()):
@@ -578,7 +569,6 @@ class SubAgentStopAndCompletionTests(unittest.IsolatedAsyncioTestCase):
                     ]
                 ),
                 ModelReply(content="第一轮已完成并派发后台任务。"),
-                # 第二轮故意延迟，方便模拟用户在第二轮点击“停止”按钮
                 ModelReply(content="第二轮回答"),
             ],
         )
@@ -608,7 +598,6 @@ class SubAgentStopAndCompletionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(subs_resp["task_status"], "completed")
             self.assertEqual(subs_resp["subagents"][0]["status"], "running")
 
-            # 发一个慢任务 t2 并点击停止按钮 -> 同会话残留的后台子 Agent 也应一起停止
             main_model._delay = 2.0
             r2 = client.post("/api/tasks", json={"prompt": "再问一句", "workspace": str(self.workspace)})
             self.assertEqual(r2.status_code, 202)

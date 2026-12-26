@@ -1,5 +1,3 @@
-"""任务运行中用户中途发消息（Steer）测试：中断请求、只增不改保缓存、工具闭合与 API。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -27,8 +25,6 @@ from app.tools.registry import build_default_registry
 
 
 class SteerableFakeModel:
-    """支持在指定轮次阻塞流式生成以便测试中途打断，并记录每次完整请求与 cache_key。"""
-
     def __init__(self, handlers) -> None:
         self._handlers = list(handlers)
         self.calls: list[dict] = []
@@ -77,7 +73,6 @@ class SteerExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.temp_dir.cleanup()
 
     async def test_steer_during_model_stream_cancels_request_and_preserves_prefix_cache(self) -> None:
-        # 第 1 轮正常对话（建立已有上下文缓存前缀）
         async def turn1_reply(_on_r, on_c):
             if on_c:
                 await on_c("第一轮已完成。")
@@ -94,7 +89,6 @@ class SteerExecutionTests(unittest.IsolatedAsyncioTestCase):
         ).run()
         self.assertEqual(task1.state, TaskState.COMPLETED)
 
-        # 第 2 轮：流式输出一半时被用户新消息打断
         started_streaming = asyncio.Event()
 
         async def slow_stream(on_r, on_c):
@@ -127,13 +121,11 @@ class SteerExecutionTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(run_coro, timeout=5.0)
 
         self.assertEqual(task2.state, TaskState.COMPLETED)
-        # 确认被中断的旧流请求确实被取消
         self.assertEqual(model2.cancelled_turns, [0])
         self.assertEqual(len(model2.calls), 2)
 
         before = model2.calls[0]
         after = model2.calls[1]
-        # Prompt 缓存核心校验：cache_key、tools 与所有既有消息前缀必须字节级 100% 一致
         self.assertEqual(before["cache_key"], f"myagent-{self.manager.session.id}")
         self.assertEqual(before["cache_key"], after["cache_key"])
         self.assertEqual(
@@ -145,7 +137,6 @@ class SteerExecutionTests(unittest.IsolatedAsyncioTestCase):
             json.dumps(after["messages"][: len(before["messages"])], ensure_ascii=False),
         )
 
-        # 追加的新消息保持严格交替且保留已输出片段与 reasoning_content
         appended = after["messages"][len(before["messages"]) :]
         self.assertEqual(len(appended), 2)
         self.assertEqual(appended[0]["role"], "assistant")
@@ -154,7 +145,6 @@ class SteerExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(appended[1]["role"], "user")
         self.assertEqual(appended[1]["content"], "停下，改用方案 B")
 
-        # SSE 事件包含 task.steered 且终态为 task.completed
         event_types = [e.type for e in task2.events]
         self.assertIn("task.steered", event_types)
         self.assertEqual(event_types[-1], "task.completed")
@@ -195,7 +185,6 @@ class SteerExecutionTests(unittest.IsolatedAsyncioTestCase):
             json.dumps(after_msgs[: len(before_msgs)], ensure_ascii=False),
         )
         appended = after_msgs[len(before_msgs) :]
-        # 严格交替：assistant 占位（含 reasoning_content）后再追加 user，防止 DeepSeek 400
         self.assertEqual([m["role"] for m in appended], ["assistant", "user"])
         self.assertIn("reasoning_content", appended[0])
         self.assertEqual(appended[1]["content"], "改问问题 2")
@@ -235,7 +224,6 @@ class SteerExecutionTests(unittest.IsolatedAsyncioTestCase):
             thinking_config=ThinkingConfig(enabled=False),
         )
         run_coro = asyncio.create_task(runner.run())
-        # 等待慢命令启动
         deadline = time.monotonic() + 3.0
         while task.current_process is None and time.monotonic() < deadline:
             await asyncio.sleep(0.02)
@@ -249,13 +237,11 @@ class SteerExecutionTests(unittest.IsolatedAsyncioTestCase):
 
         before_msgs = model.calls[0]["messages"]
         after_msgs = model.calls[1]["messages"]
-        # 原前缀字节一致
         self.assertEqual(
             json.dumps(before_msgs, ensure_ascii=False),
             json.dumps(after_msgs[: len(before_msgs)], ensure_ascii=False),
         )
         tail = after_msgs[len(before_msgs) :]
-        # assistant(tool_calls) -> tool(call_slow_1) -> tool(call_skip_2) -> user(steer)
         self.assertEqual(
             [m["role"] for m in tail],
             ["assistant", "tool", "tool", "user"],
@@ -372,7 +358,6 @@ class SteerApiAndCacheHeadersTests(unittest.TestCase):
             self.assertEqual(r.status_code, 202)
             task_id = r.json()["task_id"]
 
-            # 等待进入流式生成
             deadline = time.time() + 3.0
             while not model.calls and time.time() < deadline:
                 time.sleep(0.02)
@@ -400,7 +385,6 @@ class SteerApiAndCacheHeadersTests(unittest.TestCase):
             self.assertEqual([u["content"] for u in user_items], ["开始任务", "中途改需求"])
             self.assertTrue(user_items[1].get("steer_id"))
 
-            # 已结束任务再次调用 /steer 应返回 409 + code=task_finished，供前端平滑降级
             late = client.post(
                 f"/api/tasks/{task_id}/steer",
                 json={"prompt": "结束后消息"},
@@ -408,7 +392,6 @@ class SteerApiAndCacheHeadersTests(unittest.TestCase):
             self.assertEqual(late.status_code, 409)
             self.assertEqual(late.json().get("code"), "task_finished")
 
-            # 不存在的任务返回 404
             missing = client.post(
                 "/api/tasks/nonexistent/steer",
                 json={"prompt": "hello"},
@@ -500,7 +483,6 @@ class SteerApiAndCacheHeadersTests(unittest.TestCase):
         self.assertEqual(task.state, TaskState.COMPLETED)
         self.assertEqual(len(captured_kwargs), 2)
         self.assertTrue(streams[0].closed)
-        # prompt_cache_key、粘性头、tools 与前缀 messages 必须完全一致
         self.assertEqual(captured_kwargs[0]["prompt_cache_key"], f"myagent-{session.id}")
         self.assertEqual(
             captured_kwargs[0]["prompt_cache_key"],

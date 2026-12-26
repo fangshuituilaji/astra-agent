@@ -1,5 +1,3 @@
-"""桌面启动器：把本地服务装进原生窗口。"""
-
 from __future__ import annotations
 
 import json
@@ -45,7 +43,6 @@ logger = logging.getLogger("astra.desktop")
 
 
 def desktop_gui_backend(sys_platform: str = sys.platform) -> str:
-    """Windows 固定使用 WebView2，macOS 固定使用系统 WKWebView。"""
     backends = {"win32": "edgechromium", "darwin": "cocoa"}
     try:
         return backends[sys_platform]
@@ -54,7 +51,6 @@ def desktop_gui_backend(sys_platform: str = sys.platform) -> str:
 
 
 def user_data_root() -> Path:
-    """返回用户数据根目录，默认 ~/.astra。"""
     return user_home_dir()
 
 
@@ -89,7 +85,6 @@ def desktop_paths(root: Path | None = None) -> DesktopPaths:
 
 
 def load_saved_workspace(config_file: Path) -> str | None:
-    """读取上次选择的工作目录；配置缺失、损坏或目录不存在时返回 None。"""
     payload = load_user_config(config_file)
     value = payload.get("workspace")
     if not isinstance(value, str) or not value.strip():
@@ -101,14 +96,12 @@ def load_saved_workspace(config_file: Path) -> str | None:
 
 
 def save_workspace(config_file: Path, workspace: str | Path) -> str:
-    """保存工作目录并返回规范化后的绝对路径（保留其他配置字段）。"""
     resolved = Path(workspace).expanduser().resolve()
     update_user_config({"workspace": str(resolved)}, config_file)
     return str(resolved)
 
 
 def compute_window_size(screen_width: int, screen_height: int) -> tuple[int, int]:
-    """按屏幕尺寸计算默认窗口大小，保证不低于最小尺寸。"""
     width = max(MIN_WINDOW_WIDTH, min(int(screen_width * WINDOW_WIDTH_RATIO), screen_width))
     height = max(
         MIN_WINDOW_HEIGHT, min(int(screen_height * WINDOW_HEIGHT_RATIO), screen_height)
@@ -117,7 +110,6 @@ def compute_window_size(screen_width: int, screen_height: int) -> tuple[int, int
 
 
 def primary_screen_size(webview_module: Any) -> tuple[int, int]:
-    """读取主屏可用区域尺寸；任何异常都回退到保守的默认值。"""
     try:
         screens = list(getattr(webview_module, "screens", None) or [])
         if screens:
@@ -143,13 +135,12 @@ def primary_screen_size(webview_module: Any) -> tuple[int, int]:
             )
             if width > 0 and height > 0:
                 return width, height
-    except Exception:  # noqa: BLE001 - 屏幕信息仅用于窗口尺寸
+    except Exception:
         logger.warning("读取屏幕尺寸失败，使用默认尺寸。", exc_info=True)
     return DEFAULT_SCREEN_SIZE
 
 
 def pick_port(host: str, preferred: int) -> int:
-    """优先使用配置端口，被占用时返回系统分配的空闲端口。"""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         try:
             probe.bind((host, preferred))
@@ -162,8 +153,6 @@ def pick_port(host: str, preferred: int) -> int:
 
 
 class DesktopServer:
-    """在后台线程运行 Uvicorn，并提供就绪等待与优雅关闭。"""
-
     def __init__(self, app: Any, host: str, port: int) -> None:
         self.host = host
         self.port = port
@@ -213,7 +202,6 @@ class DesktopServer:
 
 
 def schedule_window_close(window: Any, delay: float = 0.3) -> threading.Timer:
-    """延迟关闭窗口，让 pywebview 的 JS API 调用先完成响应回传。"""
     timer = threading.Timer(delay, window.destroy)
     timer.daemon = True
     timer.start()
@@ -221,8 +209,6 @@ def schedule_window_close(window: Any, delay: float = 0.3) -> threading.Timer:
 
 
 class DesktopBridge:
-    """暴露给前端的桌面能力：工作目录状态、原生目录选择与任务结束提醒。"""
-
     def __init__(
         self,
         app: Any,
@@ -319,7 +305,7 @@ class DesktopBridge:
         if self._dialog_factory is not None:
             try:
                 selected = self._dialog_factory(self.workspace)
-            except Exception:  # noqa: BLE001 - 对话框失败不应让窗口崩溃
+            except Exception:
                 logger.warning("打开目录选择框失败。", exc_info=True)
                 selected = None
         if selected:
@@ -329,7 +315,7 @@ class DesktopBridge:
                 self.needs_selection = False
                 try:
                     self._app.state.default_workspace = Path(self.workspace)
-                except Exception:  # noqa: BLE001 - 状态更新失败不影响选择结果
+                except Exception:
                     logger.debug("更新默认工作目录失败。", exc_info=True)
                 return {"workspace": self.workspace, "cancelled": False}
             logger.warning("选择的目录不存在：%s", candidate)
@@ -349,7 +335,7 @@ class DesktopBridge:
         if self._notifier is not None:
             try:
                 notified = bool(self._notifier(clean_title, clean_body, clean_status))
-            except Exception:  # noqa: BLE001 - 系统通知失败不应影响桌面运行
+            except Exception:
                 logger.debug("调用桌面通知回调失败。", exc_info=True)
                 notified = False
             return {"notified": notified}
@@ -367,7 +353,7 @@ class DesktopBridge:
                 name="astra-notify",
                 daemon=True,
             ).start()
-        except Exception:  # noqa: BLE001 - 通知线程启动失败不影响桌面运行
+        except Exception:
             logger.debug("启动桌面通知线程失败。", exc_info=True)
             return {"notified": False}
         return {"notified": True}
@@ -378,7 +364,6 @@ def send_macos_task_notification(
     body: str,
     status: str = "completed",
 ) -> bool:
-    """macOS 下通过系统 osascript 发送通知，异常时静默降级。"""
     if sys.platform != "darwin":
         return False
     state = "❌ 任务失败" if str(status).strip().lower() == "failed" else "✅ 任务已完成"
@@ -399,7 +384,7 @@ def send_macos_task_notification(
         if result.returncode != 0:
             logger.debug("macOS 系统通知失败：%s", result.stderr.strip())
         return result.returncode == 0
-    except Exception:  # noqa: BLE001 - 权限拒绝或系统 API 不可用时安全降级
+    except Exception:
         logger.debug("发送 macOS 系统通知失败。", exc_info=True)
         return False
 
@@ -410,7 +395,6 @@ def send_windows_task_notification(
     status: str = "completed",
     icon_path: Path | None = None,
 ) -> bool:
-    """Windows 下零依赖发送任务栏闪烁与系统气球通知，异常时静默降级。"""
     if os.name != "nt":
         return False
     try:
@@ -481,7 +465,6 @@ def send_windows_task_notification(
         ]
         user32.DefWindowProcW.restype = ctypes.c_ssize_t
 
-        # 1. 若当前前台窗口不是 Astra，则触发任务栏闪烁提醒
         target_hwnd = user32.FindWindowW(None, WINDOW_TITLE)
         if target_hwnd:
             fg_hwnd = user32.GetForegroundWindow()
@@ -489,13 +472,12 @@ def send_windows_task_notification(
                 flash_info = FLASHWINFO(
                     cbSize=ctypes.sizeof(FLASHWINFO),
                     hwnd=target_hwnd,
-                    dwFlags=0x00000003 | 0x0000000C,  # FLASHW_ALL | FLASHW_TIMERNOFG
+                    dwFlags=0x00000003 | 0x0000000C,
                     uCount=3,
                     dwTimeout=0,
                 )
                 user32.FlashWindowEx(ctypes.byref(flash_info))
 
-        # 2. 通过临时隐藏窗口发送系统托盘通知（NIF_INFO）
         hinstance = kernel32.GetModuleHandleW(None)
         class_name = f"AstraNotifyWindow_{threading.get_ident()}"
 
@@ -537,44 +519,43 @@ def send_windows_task_notification(
             hicon = user32.LoadImageW(
                 None,
                 str(resolved_icon),
-                1,  # IMAGE_ICON
+                1,
                 0,
                 0,
-                0x00000010 | 0x00000040,  # LR_LOADFROMFILE | LR_DEFAULTSIZE
+                0x00000010 | 0x00000040,
             )
             loaded_custom_icon = bool(hicon)
         if not hicon:
-            hicon = user32.LoadIconW(None, ctypes.c_wchar_p(32512))  # IDI_APPLICATION
+            hicon = user32.LoadIconW(None, ctypes.c_wchar_p(32512))
 
         nid = NOTIFYICONDATAW()
         nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
         nid.hWnd = hwnd
         nid.uID = 1
-        nid.uFlags = 0x00000002 | 0x00000004 | 0x00000010  # NIF_ICON | NIF_TIP | NIF_INFO
+        nid.uFlags = 0x00000002 | 0x00000004 | 0x00000010
         nid.hIcon = hicon
         nid.szTip = WINDOW_TITLE
         nid.szInfo = (body or "")[:250]
         nid.szInfoTitle = (title or WINDOW_TITLE)[:60]
-        nid.dwInfoFlags = 0x00000003 if status == "failed" else 0x00000001  # NIIF_ERROR / NIIF_INFO
+        nid.dwInfoFlags = 0x00000003 if status == "failed" else 0x00000001
 
         try:
-            added = bool(shell32.Shell_NotifyIconW(0x00000000, ctypes.byref(nid)))  # NIM_ADD
+            added = bool(shell32.Shell_NotifyIconW(0x00000000, ctypes.byref(nid)))
             if added:
                 time.sleep(5.0)
-                shell32.Shell_NotifyIconW(0x00000002, ctypes.byref(nid))  # NIM_DELETE
+                shell32.Shell_NotifyIconW(0x00000002, ctypes.byref(nid))
             return added
         finally:
             if loaded_custom_icon and hicon:
                 user32.DestroyIcon(hicon)
             user32.DestroyWindow(hwnd)
             user32.UnregisterClassW(class_name, hinstance)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("发送 Windows 桌面通知失败，已静默忽略。", exc_info=True)
         return False
 
 
 def configure_desktop_logging(log_file: Path) -> Path:
-    """桌面模式日志落盘；无控制台时也能排查启动问题。"""
     log_file.parent.mkdir(parents=True, exist_ok=True)
     root = logging.getLogger()
     root.setLevel(logging.INFO)
@@ -587,7 +568,7 @@ def configure_desktop_logging(log_file: Path) -> Path:
             handler.close()
     file_handler = logging.FileHandler(log_file, encoding="utf-8")
     file_handler.setFormatter(formatter)
-    file_handler._astra_desktop_file = True  # type: ignore[attr-defined]
+    file_handler._astra_desktop_file = True
     root.addHandler(file_handler)
     has_console = any(
         isinstance(handler, logging.StreamHandler)
@@ -597,7 +578,7 @@ def configure_desktop_logging(log_file: Path) -> Path:
     if not has_console:
         stream_handler = logging.StreamHandler()
         stream_handler.setFormatter(formatter)
-        stream_handler._astra_desktop_console = True  # type: ignore[attr-defined]
+        stream_handler._astra_desktop_console = True
         root.addHandler(stream_handler)
     return log_file
 
@@ -607,7 +588,6 @@ def main(
     settings: Settings | None = None,
     paths: DesktopPaths | None = None,
 ) -> None:
-    """启动后台服务并打开原生桌面窗口，窗口关闭后退出。"""
     if "--astra-update-worker" in sys.argv:
         from app.updates import run_update_worker
 
@@ -620,10 +600,9 @@ def main(
     resolved_settings = settings or load_settings()
 
     if webview_module is None:
-        import webview as webview_module  # noqa: PLC0415 - 延迟导入，便于测试注入
+        import webview as webview_module
 
-    # 在导入 app.main 之前完成日志配置，避免无控制台环境下 stderr 不可用。
-    from app.main import create_app  # noqa: PLC0415 - 延迟导入，确保日志先就绪
+    from app.main import create_app
 
     from app import __version__
     from app.updates import UpdateService, resolve_desktop_root, run_update_worker

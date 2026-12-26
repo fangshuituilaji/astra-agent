@@ -505,7 +505,6 @@
         osc.stop(now + idx * 0.11 + 0.2);
       });
     } catch (_err) {
-      // 浏览器禁用自动播放或无音频设备时静默忽略
     }
   }
 
@@ -527,7 +526,6 @@
         maybePromise.catch(() => {});
       }
     } catch (_err) {
-      // 忽略权限请求异常
     }
   }
 
@@ -573,7 +571,6 @@
       try {
         Promise.resolve(api.notify_task_finished("Astra", toastMessage, status)).catch(() => {});
       } catch (_err) {
-        // 忽略桌面通知 bridge 异常
       }
       return;
     }
@@ -598,7 +595,6 @@
           notice.close();
         };
       } catch (_err) {
-        // 忽略浏览器 Notification 异常
       }
     }
   }
@@ -693,10 +689,8 @@
     const distance = distanceFromBottom();
     const isUserScrollbarMove = scrollbarDragActive || Date.now() - lastProgrammaticScrollAt > 200;
     if (isUserScrollbarMove && currentTop < lastKnownScrollTop - 0.5 && distance > 1) {
-      // 仅用户真实滚动输入（滚轮/触控/按键由各自监听直接解除，此处仅处理滚动条拖动或脱离程序化窗口的拖拽）
       autoFollowBottom = false;
     } else if (currentTop > lastKnownScrollTop + 0.5 && distance <= AUTO_REATTACH_THRESHOLD) {
-      // 用户主动向下滚回最底部容差内，自动续上流式输出持续跟底
       autoFollowBottom = true;
     }
     lastKnownScrollTop = currentTop;
@@ -818,7 +812,6 @@
   }
 
   function scrollBottom(follow = true) {
-    // 批量回放历史时禁止逐条读取 scrollHeight 触发同步布局，最后统一滚动一次。
     if (historyRenderTarget) return;
     if (follow && messagesEl) {
       if (isChatScrollActive()) {
@@ -1062,7 +1055,6 @@
   function setRunning(value) {
     running = value;
     renderUpdateState();
-    // 允许运行期间继续输入并中途发送新消息（中断当前请求并保留上下文缓存继续执行）。
     inputEl.disabled = false;
     inputEl.placeholder = value ? RUNNING_INPUT_PLACEHOLDER : DEFAULT_INPUT_PLACEHOLDER;
     if (composerEl) composerEl.classList.toggle("running-steer", value);
@@ -1179,7 +1171,6 @@
       const saved = JSON.parse(localStorage.getItem(RECENT_WS_KEY) || "[]");
       if (Array.isArray(saved)) saved.forEach(pushPath);
     } catch (_err) {
-      // ignore invalid JSON
     }
     workspaceGroups.forEach((group) => pushPath(group.workspace));
     return list.slice(0, 6);
@@ -1205,7 +1196,6 @@
     try {
       localStorage.setItem(RECENT_WS_KEY, JSON.stringify(next.slice(0, 6)));
     } catch (_err) {
-      // ignore storage quota
     }
   }
 
@@ -1752,7 +1742,6 @@
   }
 
   async function refreshSessions() {
-    // 轮询/事件/操作可能同时请求：同一时刻只保留一个在途请求，并在结束后补拉一次最新状态。
     if (sessionsRefreshPromise) {
       sessionsRefreshQueued = true;
       return sessionsRefreshPromise;
@@ -1780,7 +1769,6 @@
         }
         renderSessionGroups(groupsFromPayload(payload, Array.isArray(payload.workspace_groups) ? payload.workspace_groups : []));
       } catch (_err) {
-        // 忽略静默刷新失败
       }
     };
     sessionsRefreshPromise = run();
@@ -1948,7 +1936,6 @@
     }
     const seq = ++viewSwitchSeq;
     saveCurrentSessionDraft();
-    // 串行化服务端 select 请求：快速连点 A→B→A 时保证服务端最终激活会话与界面一致。
     pendingSessionSelects += 1;
     const chained = sessionSelectChain
       .catch(() => {})
@@ -3016,7 +3003,6 @@
     const entry = streamingMessages.get(messageId);
     if (!entry) return;
     entry.rafId = null;
-    // 长正文单帧 Markdown 渲染超预算时自适应隔帧刷新，短文本仍保持每帧更新。
     if (streamingSkipFrames > 0 && entry.rawText.length > 4000) {
       streamingSkipFrames -= 1;
       scheduleStreamingFlush(messageId);
@@ -3758,10 +3744,8 @@
           serverTask && !["completed", "failed", "stopped"].includes(serverTask.status)
         );
         if (serverRunning && serverTask.task_id === failedTaskId) {
-          // 服务端任务仍在运行，交给 EventSource 自动重连，不打断当前界面。
           return;
         }
-        // 服务重启导致运行任务丢失，或终态事件已在断线期间错过：清空后按最新状态整体重放。
         closeEvents();
         closeSlashMenu();
         clearStreamingMessages();
@@ -3775,7 +3759,6 @@
         lastKnownScrollTop = 0;
         renderFromState(state);
       } catch (_err) {
-        // 服务暂时不可达时保留自动重连，下次 onerror 再核对。
       }
     }, 1500);
   }
@@ -4759,7 +4742,6 @@
       if (!response.ok) return;
       applyMcpState(payload);
     } catch (_err) {
-      // 忽略静默刷新失败
     }
   }
 
@@ -4770,7 +4752,6 @@
       const state = await readJson(response);
       if (response.ok) applyConfig(state);
     } catch (_err) {
-      // ignore
     }
   }
 
@@ -5375,7 +5356,6 @@
       try {
         applyUpdateState(await desktopApi().get_update_state());
       } catch (_err) {
-        // 下一次轮询继续尝试。
       }
     }, 700);
   }
@@ -5751,7 +5731,6 @@
     const prevStatus = idx >= 0 ? next[idx].status : null;
     if (idx >= 0) next[idx] = { ...next[idx], ...item };
     else next.unshift(item);
-    // 关联对话流里的 run_subagent 工具卡片，便于用户直接跳转。
     if (item.tool_call_id) {
       const card = messagesEl.querySelector(`.tool[data-call-id="${CSS.escape(item.tool_call_id)}"]`);
       if (card) card.dataset.subagentId = item.subagent_id;
@@ -5849,7 +5828,6 @@
       idleWrap.hidden = true;
       idleWrap.innerHTML = `<svg class="sa-ring" viewBox="0 0 14 14"><circle class="bg" cx="7" cy="7" r="${RING_RADIUS}"/><circle class="fg" cx="7" cy="7" r="${RING_RADIUS}" stroke-dasharray="${RING_CIRCUMFERENCE}" stroke-dashoffset="${RING_CIRCUMFERENCE}"/></svg><span class="sa-idle-text"></span>`;
 
-      // 纯只读动作：仅允许查看进展，不提供修改模型/配置/发消息按钮。
       const actions = document.createElement("div");
       actions.className = "job-actions";
       const detailBtn = document.createElement("button");
@@ -5896,7 +5874,6 @@
           loadSubagentDetail(activeSubagentId);
         }
       }
-      // 仅当服务端 task_id 发生变化（如后台子 Agent 完成触发了新续跑任务）才全量拉取 /api/state，避免每 2 秒传输数 MB 会话记录。
       const serverTaskId = payload.task_id || null;
       if (serverTaskId && serverTaskId !== taskId) {
         await syncActiveSessionWakeState();
@@ -5909,7 +5886,6 @@
         subagentWakeTimer = setTimeout(refreshSubagents, 450);
       }
     } catch (_err) {
-      // 忽略静默轮询失败
     }
   }
 
@@ -5944,7 +5920,6 @@
       renderSubagents(Array.isArray(state.subagents) ? state.subagents : []);
       syncScrollBottomBtn();
     } catch (_err) {
-      // 忽略静默刷新失败
     }
   }
 
@@ -6203,7 +6178,6 @@
         loadJobLog(activeLogJobId);
       }
     } catch (_err) {
-      // 忽略静默轮询失败
     }
   }
 
@@ -6457,7 +6431,6 @@
       const resolvedSessId = payload.session && payload.session.id ? payload.session.id : activeSessionId;
       const resolvedTitle = (payload.session && payload.session.title) || truncate(prompt || "查看图片", 28);
       if (submitSeq !== viewSwitchSeq || activeSessionId !== submitSessionId) {
-        // 提交期间已切换会话：任务归属于原会话，不污染当前视图与草稿。
         if (payload.task_id) {
           trackedRunningTasks.set(payload.task_id, {
             sessionId: resolvedSessId || "",
@@ -7067,8 +7040,6 @@
       ) {
         return;
       }
-      // 点击输入区周边空白时，避免浏览器在普通元素上生成 DOM 文本光标（长光标），
-      // 直接把焦点交还给输入框。
       event.preventDefault();
       clearDocumentSelection();
       if (!inputEl.disabled) inputEl.focus({ preventScroll: true });

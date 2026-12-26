@@ -1,5 +1,3 @@
-"""Skills 技能加载（v0.8.0）防退化测试：扫描隔离、渐进式披露、安全边界、子 Agent 隔离、API 与前端交互。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -71,7 +69,6 @@ def _write_skill(
     resources: dict[str, str | bytes] | None = None,
     raw_skill_md: str | None = None,
 ) -> Path:
-    """在指定目录内创建测试技能文件夹，绝不触碰用户真实 ~/.agents/skills。"""
     skill_dir = root_dir / dir_name
     skill_dir.mkdir(parents=True, exist_ok=True)
     if raw_skill_md is not None:
@@ -99,7 +96,6 @@ def _write_skill(
 
 
 def _create_dir_link(link_path: Path, target_dir: Path, test_case: unittest.TestCase) -> None:
-    """创建目录符号链接或 Windows 目录联接（失败时跳过测试）。"""
     link_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         os.symlink(target_dir, link_path, target_is_directory=True)
@@ -117,8 +113,6 @@ def _create_dir_link(link_path: Path, target_dir: Path, test_case: unittest.Test
 
 
 class ScriptedSkillModel:
-    """记录每次请求 messages/tools 的脚本模型，支持流式与非流式调用。"""
-
     def __init__(self, replies: list[ModelReply] | None = None) -> None:
         self.replies = list(replies or [])
         self.calls: list[dict] = []
@@ -153,8 +147,6 @@ class ScriptedSkillModel:
 
 
 class _IsolatedSkillsMixin:
-    """为所有 Skills 测试提供临时 home/global_skills/workspace 隔离环境。"""
-
     def setup_isolated_env(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
@@ -266,18 +258,15 @@ class SkillConfigAndDiscoveryTests(unittest.TestCase, _IsolatedSkillsMixin):
             description="项目测试技能",
             resources={"scripts/tool.py": "print('ok')"},
         )
-        # 明确反例 1：绝不扫描 <workspace>/.agents/skills/
         _write_skill(
             self.workspace / ".agents" / "skills",
             "forbidden-dot-agents",
             name="forbidden-dot-agents",
             description="不应被扫描的 .agents 项目技能",
         )
-        # 明确反例 2：<workspace>/skills/ 下无 SKILL.md 的普通代码目录必须安静忽略
         plain_dir = self.workspace / "skills" / "plain-code"
         plain_dir.mkdir(parents=True)
         (plain_dir / "helper.py").write_text("def helper(): return 1\n", encoding="utf-8")
-        # 明确反例 3：直接文件或更深层嵌套（非直接子目录含 SKILL.md）不误认
         (self.workspace / "skills" / "README.md").write_text("# skills folder", encoding="utf-8")
         _write_skill(
             self.workspace / "skills" / "nested",
@@ -309,7 +298,6 @@ class SkillConfigAndDiscoveryTests(unittest.TestCase, _IsolatedSkillsMixin):
             self.assertFalse(by_name["project-beta"].get("error"))
 
     def test_large_skill_resource_tree_is_capped_without_per_file_realpath(self) -> None:
-        """防退化：超大技能目录（如含上万图标的技能）不得逐文件 realpath，资源清单须有上限。"""
         from app.skills import MAX_SKILL_RESOURCES, SkillManager
 
         total_files = MAX_SKILL_RESOURCES * 6
@@ -342,7 +330,6 @@ class SkillConfigAndDiscoveryTests(unittest.TestCase, _IsolatedSkillsMixin):
         self.assertNotIn(".env", skill.resources)
         self.assertNotIn("references/.env", skill.resources)
         self.assertNotIn("SKILL.md", skill.resources)
-        # 旧实现会对每个资源文件调用一次 realpath（Windows 上每个约 3ms，上万文件即数十秒）
         self.assertLess(realpath_spy.call_count, 20)
 
         with TestClient(self.make_app(skill_manager=mgr)) as client:
@@ -457,7 +444,6 @@ class SkillConfigAndDiscoveryTests(unittest.TestCase, _IsolatedSkillsMixin):
     def test_frontmatter_optional_fields_name_fallback_and_broken_skills_isolated(self) -> None:
         from app.skills import SkillManager
 
-        # 省略 name 时回退目录名，支持可选标准字段
         _write_skill(
             self.global_skills_dir,
             "dir-fallback-skill",
@@ -472,7 +458,6 @@ class SkillConfigAndDiscoveryTests(unittest.TestCase, _IsolatedSkillsMixin):
             ),
             body="FALLBACK_BODY_TEXT",
         )
-        # 缺失 description 的损坏技能
         _write_skill(
             self.global_skills_dir,
             "missing-desc-skill",
@@ -480,13 +465,11 @@ class SkillConfigAndDiscoveryTests(unittest.TestCase, _IsolatedSkillsMixin):
             description=None,
             body="BROKEN_MISSING_DESC_BODY",
         )
-        # YAML frontmatter 语法损坏的技能
         _write_skill(
             self.workspace / "skills",
             "corrupted-yaml-skill",
             raw_skill_md="---\nname: [unclosed\ndescription: broken\n---\n\nCORRUPTED_BODY",
         )
-        # 缺少闭合 --- 的技能
         _write_skill(
             self.workspace / "skills",
             "unclosed-fm-skill",
@@ -510,14 +493,12 @@ class SkillConfigAndDiscoveryTests(unittest.TestCase, _IsolatedSkillsMixin):
                     f"损坏技能 {broken_name} 必须记录非空 error 字段",
                 )
 
-        # 损坏技能不能通过 load_skill 读取
         registry = build_default_registry()
         ctx = ToolContext(workspace=str(self.workspace), skill_manager=mgr)
         for broken_name in ("missing-desc-skill", "corrupted-yaml-skill", "unclosed-fm-skill"):
             res = asyncio.run(registry.execute("load_skill", {"name": broken_name}, ctx))
             self.assertFalse(res.ok, f"损坏技能 {broken_name} 不得被 load_skill 加载")
 
-        # 合法技能仍可正常加载
         ok_res = asyncio.run(registry.execute("load_skill", {"name": "dir-fallback-skill"}, ctx))
         self.assertTrue(ok_res.ok)
         self.assertIn("FALLBACK_BODY_TEXT", ok_res.data["content"])
@@ -588,7 +569,6 @@ class ProgressiveDisclosureAndPromptCacheTests(unittest.TestCase, _IsolatedSkill
         system_prompt = model.calls[0]["messages"][0]["content"]
         self.assertEqual(model.calls[0]["messages"][0]["role"], "system")
 
-        # 已启用技能的 name、description 与作用域必须出现在 system_prompt
         for token in (
             "alpha-skill",
             "ALPHA_DESC_TOKEN",
@@ -601,11 +581,9 @@ class ProgressiveDisclosureAndPromptCacheTests(unittest.TestCase, _IsolatedSkill
         self.assertTrue("全局" in system_prompt or "global" in system_prompt.lower())
         self.assertTrue("项目" in system_prompt or "project" in system_prompt.lower())
 
-        # 按 name 升序排列
         self.assertLess(system_prompt.index("alpha-skill"), system_prompt.index("middle-skill"))
         self.assertLess(system_prompt.index("middle-skill"), system_prompt.index("zebra-skill"))
 
-        # 渐进式披露核心红线：正文、附带资源、已禁用技能与损坏技能绝不进入 system_prompt
         for forbidden in (
             "ZEBRA_BODY_SECRET_NEVER_IN_PROMPT",
             "ZEBRA_REF_SECRET_NEVER_IN_PROMPT",
@@ -650,7 +628,6 @@ class ProgressiveDisclosureAndPromptCacheTests(unittest.TestCase, _IsolatedSkill
             prompt_turn1 = model1.calls[0]["messages"][0]["content"]
             self.assertIn("alpha-skill", prompt_turn1)
 
-            # 关闭 alpha-skill、新增项目技能 gamma-skill 并刷新
             self.assertEqual(
                 client1.patch("/api/skills/alpha-skill", json={"enabled": False}).status_code,
                 200,
@@ -666,7 +643,6 @@ class ProgressiveDisclosureAndPromptCacheTests(unittest.TestCase, _IsolatedSkill
                 200,
             )
 
-        # 模拟重启并从持久化 sessions_dir + config.json 恢复原会话续聊（同目录）
         model2 = ScriptedSkillModel(
             [
                 ModelReply(content="第二轮续聊完成。"),
@@ -687,11 +663,9 @@ class ProgressiveDisclosureAndPromptCacheTests(unittest.TestCase, _IsolatedSkill
             self.wait_for_terminal(client2, r2.json()["task_id"], session_id=session_id)
             prompt_turn2 = model2.calls[0]["messages"][0]["content"]
 
-            # Prompt 缓存粘性：已有会话在同工作目录下严格复用首轮冻结的 system_prompt
             self.assertEqual(prompt_turn1, prompt_turn2)
             self.assertNotIn("gamma-skill", prompt_turn2)
 
-            # 新会话应当反映最新启停与新增技能
             r3 = client2.post(
                 "/api/tasks",
                 json={
@@ -707,7 +681,6 @@ class ProgressiveDisclosureAndPromptCacheTests(unittest.TestCase, _IsolatedSkill
             self.assertIn("gamma-skill", prompt_new_session)
             self.assertIn("GAMMA_ADDED_DESC", prompt_new_session)
 
-            # 原会话切换至新工作目录 ws2 时应更新 system_prompt
             r4 = client2.post(
                 "/api/tasks",
                 json={
@@ -778,7 +751,6 @@ class SkillToolsAndSecurityTests(unittest.TestCase, _IsolatedSkillsMixin):
         self.assertFalse(missing.ok)
         self.assertTrue(missing.error and missing.error.code)
 
-        # 禁用后 load_skill 必须拒绝并返回 ok=False
         with TestClient(self.make_app(skill_manager=mgr)) as client:
             self.assertEqual(
                 client.patch("/api/skills/global-docx", json={"enabled": False}).status_code,
@@ -870,7 +842,6 @@ class SkillToolsAndSecurityTests(unittest.TestCase, _IsolatedSkillsMixin):
         registry = build_default_registry()
         ctx = ToolContext(workspace=str(self.workspace), skill_manager=mgr)
 
-        # 1. 相对路径逃逸 ../
         for traversal in ("../outside_secret.txt", "references/../../outside_secret.txt"):
             res = asyncio.run(
                 registry.execute(
@@ -883,7 +854,6 @@ class SkillToolsAndSecurityTests(unittest.TestCase, _IsolatedSkillsMixin):
             self.assertIn(res.error.code, ("path_outside_skill", "forbidden_path"))
             self.assertNotIn("OUTSIDE_SECRET_TOKEN", json.dumps(res.model_dump(), ensure_ascii=False))
 
-        # 2. 绝对路径（无论技能外还是技能内均禁止）
         for abs_path in (str(outside_file), str(skill_dir / "references" / "safe.md")):
             res = asyncio.run(
                 registry.execute(
@@ -896,7 +866,6 @@ class SkillToolsAndSecurityTests(unittest.TestCase, _IsolatedSkillsMixin):
             self.assertIn(res.error.code, ("path_outside_skill", "forbidden_path", "invalid_path"))
             self.assertNotIn("OUTSIDE_SECRET_TOKEN", json.dumps(res.model_dump(), ensure_ascii=False))
 
-        # 3. 逃逸技能根目录的符号链接/联接
         esc_res = asyncio.run(
             registry.execute(
                 "read_skill_resource",
@@ -908,7 +877,6 @@ class SkillToolsAndSecurityTests(unittest.TestCase, _IsolatedSkillsMixin):
         self.assertIn(esc_res.error.code, ("path_outside_skill", "forbidden_path"))
         self.assertNotIn("SYMLINK_ESCAPE_SECRET", json.dumps(esc_res.model_dump(), ensure_ascii=False))
 
-        # 4. 禁止读取 .env
         for env_path in (".env", "./.env", "references/.env"):
             env_res = asyncio.run(
                 registry.execute(
@@ -923,7 +891,6 @@ class SkillToolsAndSecurityTests(unittest.TestCase, _IsolatedSkillsMixin):
             self.assertNotIn("ROOT_DOTENV_SECRET", dumped)
             self.assertNotIn("NESTED_DOTENV_SECRET", dumped)
 
-        # 5. 禁用后禁止读取合法资源
         with TestClient(self.make_app(skill_manager=mgr)) as client:
             client.patch("/api/skills/sec-skill", json={"enabled": False})
         dis_res = asyncio.run(
@@ -1044,7 +1011,6 @@ class SkillsHttpApiAndEndToEndTests(unittest.TestCase, _IsolatedSkillsMixin):
         self.setup_isolated_env()
 
     def test_skills_api_list_toggle_persistence_refresh_and_state(self) -> None:
-        # 预置既有 config.json 字段，确认开关持久化不会误删其他配置
         self.config_file.write_text(
             json.dumps({"model_selection": {"main_model": "deepseek-chat"}}, ensure_ascii=False),
             encoding="utf-8",
@@ -1089,7 +1055,6 @@ class SkillsHttpApiAndEndToEndTests(unittest.TestCase, _IsolatedSkillsMixin):
             )
             self.assertEqual(res_count, 2)
 
-            # 禁用技能并检查返回值与持久化
             patch_off = client.patch(
                 "/api/skills/docx-format-fixer",
                 params={"workspace": str(self.workspace)},
@@ -1102,18 +1067,15 @@ class SkillsHttpApiAndEndToEndTests(unittest.TestCase, _IsolatedSkillsMixin):
             self.assertEqual(patch_data["skill"]["name"], "docx-format-fixer")
             self.assertFalse(patch_data["skill"]["enabled"])
 
-            # 既有配置字段必须完好保留
             saved_cfg = json.loads(self.config_file.read_text(encoding="utf-8"))
             self.assertEqual(saved_cfg.get("model_selection"), {"main_model": "deepseek-chat"})
 
-            # 不存在的技能返回 404
             missing_patch = client.patch(
                 "/api/skills/nonexistent-skill",
                 json={"enabled": False},
             )
             self.assertEqual(missing_patch.status_code, 404)
 
-        # 重建应用实例，验证开关状态从隔离 config.json 恢复，同时验证 refresh 发现新技能
         _write_skill(
             self.workspace / "skills",
             "late-added-skill",
@@ -1203,7 +1165,6 @@ class SkillsHttpApiAndEndToEndTests(unittest.TestCase, _IsolatedSkillsMixin):
         self.assertEqual(state["task"]["status"], "completed")
         self.assertEqual(len(model.calls), 3)
 
-        # 第 1 轮：仅含轻量索引，绝无正文与资源内容，也不含 .agents/skills
         sys_prompt = model.calls[0]["messages"][0]["content"]
         self.assertIn("docx-format-fixer", sys_prompt)
         self.assertIn("修复 Word 节与页码排版", sys_prompt)
@@ -1211,7 +1172,6 @@ class SkillsHttpApiAndEndToEndTests(unittest.TestCase, _IsolatedSkillsMixin):
         self.assertNotIn("PITFALL_TOKEN_CHECK_SECTPR_HEADER", sys_prompt)
         self.assertNotIn("should-ignore", sys_prompt)
 
-        # 第 2 轮：load_skill 返回 SKILL.md 正文与资源清单，未预读资源文件正文
         turn2_tool_msgs = [m for m in model.calls[1]["messages"] if m.get("role") == "tool"]
         self.assertEqual(len(turn2_tool_msgs), 1)
         load_payload = json.loads(turn2_tool_msgs[0]["content"])
@@ -1220,14 +1180,12 @@ class SkillsHttpApiAndEndToEndTests(unittest.TestCase, _IsolatedSkillsMixin):
         self.assertIn("references/ooxml-pitfalls.md", load_payload["data"]["resources"])
         self.assertNotIn("PITFALL_TOKEN_CHECK_SECTPR_HEADER", turn2_tool_msgs[0]["content"])
 
-        # 第 3 轮：read_skill_resource 返回目标参考文件内容
         turn3_tool_msgs = [m for m in model.calls[2]["messages"] if m.get("role") == "tool"]
         self.assertEqual(len(turn3_tool_msgs), 2)
         res_payload = json.loads(turn3_tool_msgs[1]["content"])
         self.assertTrue(res_payload["ok"])
         self.assertIn("PITFALL_TOKEN_CHECK_SECTPR_HEADER", res_payload["data"]["content"])
 
-        # Transcript 完整记录工具调用与最终答复
         transcript = state["session"]["transcript"]
         tool_items = [item for item in transcript if item.get("kind") == "tool"]
         self.assertEqual([item["name"] for item in tool_items], ["load_skill", "read_skill_resource"])
@@ -1236,7 +1194,6 @@ class SkillsHttpApiAndEndToEndTests(unittest.TestCase, _IsolatedSkillsMixin):
         self.assertIn("完成检查", transcript[-1]["content"])
 
 
-# ---------------- 前端静态结构与 Node VM 交互防退化测试 ----------------
 
 
 class _HtmlNodeBuilder(HTMLParser):
@@ -2104,7 +2061,6 @@ class SkillsFrontendStaticAndLogicTests(unittest.TestCase):
         html_text = INDEX_HTML.read_text(encoding="utf-8")
         tree = _parse_html_tree(html_text)
 
-        # 1. 不破坏「极简双栏工作台」顶栏右上留空与侧栏左下角单入口约束
         topbar_right = _find_first_by_class(tree, "topbar-right")
         self.assertIsNotNone(topbar_right, "index.html 缺少 .topbar-right")
         self.assertEqual(
@@ -2120,7 +2076,6 @@ class SkillsFrontendStaticAndLogicTests(unittest.TestCase):
         self.assertEqual(len(foot_buttons), 1, "侧栏底部必须保持单一弹窗入口按钮")
         self.assertEqual(foot_buttons[0]["attrs"].get("id"), "openToolsBtn")
 
-        # 2. #toolsModal 保留 #toolList 并包含 Skills 展示与控制区
         tools_modal = _find_by_id(tree, "toolsModal")
         self.assertIsNotNone(tools_modal, "index.html 缺少 #toolsModal")
         self.assertIsNotNone(_find_by_id(tools_modal, "toolList"), "#toolsModal 必须保留 #toolList")
@@ -2130,7 +2085,6 @@ class SkillsFrontendStaticAndLogicTests(unittest.TestCase):
         )
         self.assertTrue(has_skills_node, "#toolsModal 内部必须包含 Skills 展示与开关容器")
 
-        # 3. 输入区存在初始隐藏的向上弹出 `/` 候选菜单容器（#slashMenu 或对应容器）
         composer_wrap = _find_first_by_class(tree, "composer-wrap")
         self.assertIsNotNone(composer_wrap, "index.html 缺少 .composer-wrap")
         slash_menu = _find_by_id(composer_wrap, "slashMenu")
@@ -2147,7 +2101,6 @@ class SkillsFrontendStaticAndLogicTests(unittest.TestCase):
         self.assertIsNotNone(slash_menu, ".composer-wrap 内必须挂载 #slashMenu（或对应斜杠候选容器）")
         self.assertIn("hidden", slash_menu["attrs"], "斜杠候选菜单初始必须处于 hidden 隐藏状态")
 
-        # 4. styles.css 必须配置向上弹出定位样式（bottom + 足够高的 z-index）
         css_blocks = _parse_css_blocks(STYLES_CSS.read_text(encoding="utf-8"))
         slash_blocks = [
             (sel, decls)

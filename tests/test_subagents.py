@@ -1,5 +1,3 @@
-"""子 Agent 能力测试：主模型自主定义模型、复用工具、零摘要模型调用、只读不可修改与持久化。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -30,8 +28,6 @@ from app.tools.registry import build_default_registry
 
 
 class ScriptedSubAgentModel:
-    """记录请求参数、思考原文与摘要/标题调用次数的假模型。"""
-
     def __init__(self, model_id: str, replies: list[ModelReply], delay: float = 0.0) -> None:
         self.model_id = model_id
         self._replies = list(replies)
@@ -278,10 +274,8 @@ class SubAgentExecutionTests(unittest.IsolatedAsyncioTestCase):
         await runner.run()
 
         self.assertEqual(task.state, TaskState.COMPLETED)
-        # 主模型系统提示词包含可用模型列表，且主模型成功为子 Agent 定义了 kimi/k3.1-pro
         self.assertIn("kimi/k3.1-pro", main_model.calls[0]["messages"][0]["content"])
         self.assertEqual(requested_models, [("kimi/k3.1-pro", "high")])
-        # 同步调用时，子 Agent 最终输出作为工具返回值进入主 Agent 下一轮上下文
         tool_messages = [
             message
             for message in main_model.calls[1]["messages"]
@@ -295,7 +289,6 @@ class SubAgentExecutionTests(unittest.IsolatedAsyncioTestCase):
             "已读取 `notes.txt` 并写入 `out/summary.txt`。",
         )
 
-        # 子 Agent 拥有与主 Agent 一致的 6 个基础工具，不含 run_subagent 防止递归
         sub_tool_names = [t["function"]["name"] for t in sub_kimi.calls[0]["tools"]]
         self.assertEqual(
             sub_tool_names,
@@ -308,7 +301,6 @@ class SubAgentExecutionTests(unittest.IsolatedAsyncioTestCase):
                 "stop_command",
             ],
         )
-        # 子 Agent 工具真正生效且保留了多轮 reasoning_content
         self.assertEqual(
             (self.workspace / "out" / "summary.txt").read_text(encoding="utf-8"),
             "checked: hello subagent workspace",
@@ -318,17 +310,14 @@ class SubAgentExecutionTests(unittest.IsolatedAsyncioTestCase):
         ][0]
         self.assertEqual(assistant_with_tool.get("reasoning_content"), long_reasoning)
 
-        # 关键约束：即使子 Agent 思考超过 1000 字，也绝不调用摘要模型或标题模型！
         self.assertEqual(sub_kimi.summarize_calls, 0)
         self.assertEqual(sub_kimi.title_calls, 0)
 
-        # SSE 事件推送了子 Agent 启动、更新与完成
         event_types = [e.type for e in task.events]
         self.assertIn("subagent.started", event_types)
         self.assertIn("subagent.updated", event_types)
         self.assertIn("subagent.finished", event_types)
 
-        # 进展记录持久化且标记为只读、不使用摘要模型，保留完整思考原文
         items = self.subagent_manager.list_for_session(self.task_manager.session)
         self.assertEqual(len(items), 1)
         sub_id = items[0]["subagent_id"]
@@ -342,7 +331,6 @@ class SubAgentExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(len(thinking_entries), 1)
         self.assertEqual(thinking_entries[0]["content"], long_reasoning)
 
-        # 重新从磁盘加载会话可完整回看子 Agent 进展
         reloaded_manager = TaskManager(store=SessionStore(self.sessions_dir))
         loaded_session = reloaded_manager.select_session(self.task_manager.session.id)
         self.assertEqual(len(loaded_session.subagents), 1)
@@ -663,7 +651,6 @@ class SubAgentApiReadOnlyTests(unittest.TestCase):
             self.assertEqual(detail["result"], "读取成功：api subagent test")
             self.assertTrue(any(e.get("kind") == "tool" and e.get("name") == "read_file" for e in detail["transcript"]))
 
-            # 严禁任何用户修改/新建/删除子 Agent 的写接口
             self.assertEqual(client.post("/api/subagents", json={"task": "x"}).status_code, 405)
             self.assertEqual(client.patch(f"/api/subagents/{sub_id}", json={"model": "x"}).status_code, 405)
             self.assertEqual(client.put(f"/api/subagents/{sub_id}", json={"model": "x"}).status_code, 405)
@@ -734,7 +721,6 @@ class SubAgentApiReadOnlyTests(unittest.TestCase):
             [item["subagent_id"] for item in filtered],
             ["sub_fresh_1", "sub_running_1"],
         )
-        # 显式关闭 TTL 时仍可查到全部记录，且 get_detail 仍保留已超时任务的详情回看
         unfiltered = sub_mgr.list_for_session(
             session, max_finished_age_seconds=None, now_ts=now.timestamp()
         )
@@ -743,7 +729,6 @@ class SubAgentApiReadOnlyTests(unittest.TestCase):
         self.assertIsNotNone(detail)
         self.assertEqual(detail["result"], "old result")
 
-        # 验证通过 API /api/subagents 自动踢掉超 5 分钟任务而 /api/subagents/{id} 仍可查看详情
         app = create_app(
             settings=self.settings,
             model=ScriptedSubAgentModel("deepseek-flash", [ModelReply(content="ok")]),

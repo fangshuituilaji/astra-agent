@@ -55,7 +55,6 @@
           return cachedKatex;
         }
       } catch (_err) {
-        // 离线兜底：若未加载 KaTeX 则安全降级为纯文本
       }
     }
     return null;
@@ -79,7 +78,6 @@
   function matchInlineMathAt(text, start) {
     const ch = text[start];
 
-    // 1. \( ... \) 行内公式 或 \[ ... \] 行内块级公式
     if (ch === "\\" && (text[start + 1] === "(" || text[start + 1] === "[")) {
       const display = text[start + 1] === "[";
       const closeChar = display ? "]" : ")";
@@ -104,7 +102,6 @@
       return null;
     }
 
-    // 2. $$ ... $$ 行内块级公式
     if (ch === "$" && text[start + 1] === "$") {
       let j = start + 2;
       while (j < text.length) {
@@ -127,7 +124,6 @@
       return null;
     }
 
-    // 3. $ ... $ 行内公式（遵循 Pandoc/GFM 规则，避免误伤 $100、$5-$10、$10 到 $20）
     if (ch === "$" && text[start + 1] !== "$") {
       if (start > 0 && /[0-9]/.test(text[start - 1])) return null;
       if (start + 1 >= text.length || /\s/.test(text[start + 1])) return null;
@@ -257,7 +253,6 @@
       }
     }
 
-    // Reject unknown schemes (e.g. ftp:, custom:) while allowing Windows drive letters (C:\...)
     if (/^[a-zA-Z][a-zA-Z0-9+.-]{1,}:/.test(cleaned) && !/^[a-zA-Z]:[\\/]/.test(cleaned)) {
       return null;
     }
@@ -326,7 +321,6 @@
           continue;
         }
         const boundaryOk = !requireWordBoundary || !isWordChar(next);
-        // 避免把更长同字符序列（如 ** 中的第一个 *）误判为单个 * 闭合。
         const exactStar =
           delim !== "*" || (prev !== "*" && next !== "*");
         const exactUnderscore =
@@ -341,7 +335,6 @@
   }
 
   function parseLinkAt(text, start) {
-    // 解析 [label](url)，跳过 label 内的行内代码与转义，并允许一层平衡括号。
     let i = start + 1;
     let bracketDepth = 1;
     while (i < text.length && bracketDepth > 0) {
@@ -398,7 +391,6 @@
     if (urlEnd === -1) return null;
 
     let rawUrl = text.slice(urlStart, urlEnd).trim();
-    // 支持可选 title，如 (https://example.com "title")
     const spaceIdx = rawUrl.search(/\s/);
     if (spaceIdx !== -1) {
       const candidate = rawUrl.slice(0, spaceIdx);
@@ -419,7 +411,6 @@
 
     let out = "";
     let i = 0;
-    // 同一次行内扫描中，若某类闭合标记直到文本末尾都不存在，后续同标记无需重复全量回扫。
     const missingDelimiters = new Set();
     const findClose = (start, delim, requireBoundary = false) => {
       const key = `${delim}:${requireBoundary ? 1 : 0}`;
@@ -433,7 +424,6 @@
     while (i < text.length) {
       const ch = text[i];
 
-      // 1. 行内代码（支持多反引号）
       if (ch === "`") {
         let run = 0;
         while (i + run < text.length && text[i + run] === "`") run += 1;
@@ -460,7 +450,6 @@
         continue;
       }
 
-      // 2. 数学公式（优先于反斜杠转义与强调解析，避免 \(...\)、\[...\]、$...$ 被拆散）
       if (ch === "\\" || ch === "$") {
         const math = matchInlineMathAt(text, i);
         if (math) {
@@ -470,14 +459,12 @@
         }
       }
 
-      // 3. 反斜杠转义 Markdown 标点
       if (ch === "\\" && i + 1 < text.length && ESCAPABLE_PUNCT.test(text[i + 1])) {
         out += escapeHtml(text[i + 1]);
         i += 2;
         continue;
       }
 
-      // 4. 图片 ![alt](src)
       if (ch === "!" && text[i + 1] === "[" && i + 1 < lastClosingBracket) {
         const img = parseLinkAt(text, i + 1);
         if (img) {
@@ -497,7 +484,6 @@
         }
       }
 
-      // 5. 链接 [label](url)
       if (ch === "[" && i < lastClosingBracket) {
         const link = parseLinkAt(text, i);
         if (link) {
@@ -507,14 +493,12 @@
             i = link.nextIndex;
             continue;
           }
-          // 危险协议（如 javascript: / data:）不生成链接，安全降级为纯文本。
           out += escapeHtml(text.slice(i, link.nextIndex));
           i = link.nextIndex;
           continue;
         }
       }
 
-      // 4. 自动链接 <https://...>；其余原始 HTML 标签全部在下方转义
       if (ch === "<") {
         const gt = text.indexOf(">", i + 1);
         if (gt !== -1) {
@@ -534,7 +518,6 @@
         continue;
       }
 
-      // 6. 删除线 ~~text~~
       if (ch === "~" && text[i + 1] === "~" && text[i + 2] && !/\s/.test(text[i + 2])) {
         const close = findClose(i + 2, "~~", false);
         if (close !== -1) {
@@ -544,7 +527,6 @@
         }
       }
 
-      // 7. 粗斜体 ***text***
       if (
         ch === "*" &&
         text.startsWith("***", i) &&
@@ -559,7 +541,6 @@
         }
       }
 
-      // 8. 粗体 **text** 或 词边界 __text__
       if (
         (ch === "*" && text[i + 1] === "*") ||
         (ch === "_" && text[i + 1] === "_" && !isWordChar(text[i - 1]))
@@ -576,7 +557,6 @@
         }
       }
 
-      // 9. 斜体 *text* 或 词边界 _text_
       if (
         (ch === "*" && text[i + 1] !== "*") ||
         (ch === "_" && text[i + 1] !== "_" && !isWordChar(text[i - 1]))
@@ -603,7 +583,6 @@
     if (!match) return null;
     const fence = match[1];
     const info = match[2].trim();
-    // CommonMark：反引号围栏的 info string 不能包含反引号（避免误判行内代码）
     if (fence[0] === "`" && info.includes("`")) return null;
     return { char: fence[0], length: fence.length, info };
   }
@@ -707,7 +686,6 @@
     const line = lines[startIndex];
     if (!line) return null;
 
-    // 1. \[ ... \] 块级公式（支持单行与多行）
     const bracketOpen = /^ {0,3}\\\[(.*)$/.exec(line);
     if (bracketOpen) {
       const rest = bracketOpen[1];
@@ -741,7 +719,6 @@
       return null;
     }
 
-    // 2. $$ ... $$ 块级公式（支持单行与多行）
     const dollarOpen = /^ {0,3}\$\$(.*)$/.exec(line);
     if (dollarOpen) {
       const rest = dollarOpen[1];
@@ -775,7 +752,6 @@
       return null;
     }
 
-    // 3. 裸 LaTeX 数学环境 \begin{env} ... \end{env}
     const envOpen = /^ {0,3}\\begin\{([a-zA-Z]+\*?)\}(.*)$/.exec(line);
     if (envOpen && MATH_ENV_NAMES.has(envOpen[1])) {
       const envName = envOpen[1];
@@ -923,7 +899,6 @@
     while (i < lines.length) {
       const line = lines[i];
       if (!line.trim()) {
-        // 允许松散列表中的单个空行，只要后面紧跟同级同类型列表项。
         let lookahead = i;
         while (lookahead < lines.length && !lines[lookahead].trim()) lookahead += 1;
         const nextItem = lookahead < lines.length ? matchListItem(lines[lookahead]) : null;
@@ -946,7 +921,6 @@
       while (i < lines.length) {
         const nextLine = lines[i];
         if (!nextLine.trim()) {
-          // 查看空行后是否是更深缩进的子列表或续行
           let lookahead = i;
           while (lookahead < lines.length && !lines[lookahead].trim()) lookahead += 1;
           if (lookahead >= lines.length) break;
@@ -1028,7 +1002,6 @@
         continue;
       }
 
-      // 1. 围栏代码块
       const fence = matchFenceOpen(line);
       if (fence) {
         const res = renderCodeBlock(fence, lines, i);
@@ -1037,7 +1010,6 @@
         continue;
       }
 
-      // 2. 块级数学公式（\[...\]、$$...$$、\begin{env}...\end{env}）
       const mathBlock = matchMathBlock(lines, i);
       if (mathBlock) {
         blocks.push(renderMath(mathBlock.latex, true, mathBlock.raw, false));
@@ -1045,7 +1017,6 @@
         continue;
       }
 
-      // 3. 标题
       const heading = isHeading(line);
       if (heading) {
         const level = heading[1].length;
@@ -1055,14 +1026,12 @@
         continue;
       }
 
-      // 3. 分割线
       if (isHorizontalRule(line)) {
         blocks.push("<hr>");
         i += 1;
         continue;
       }
 
-      // 4. 引用块
       if (isBlockquote(line)) {
         const quotedLines = [];
         while (i < lines.length) {
@@ -1075,7 +1044,6 @@
         continue;
       }
 
-      // 5. GFM 表格
       if (isTableStart(lines, i)) {
         const res = renderTable(lines, i, depth, options);
         blocks.push(res.html);
@@ -1083,7 +1051,6 @@
         continue;
       }
 
-      // 6. 列表（无序 / 有序，支持嵌套）
       if (matchListItem(line)) {
         const res = renderList(lines, i, depth, options);
         blocks.push(res.html);
@@ -1091,7 +1058,6 @@
         continue;
       }
 
-      // 7. 普通段落（合并折行图片语法 `![alt]\n(path)`）
       const paraLines = [];
       while (i < lines.length && !isBlockInterrupt(lines, i)) {
         const current = lines[i].trimEnd();

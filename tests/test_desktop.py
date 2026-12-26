@@ -1,5 +1,3 @@
-"""桌面启动器、工作目录配置与窗口装配测试。"""
-
 from __future__ import annotations
 
 import json

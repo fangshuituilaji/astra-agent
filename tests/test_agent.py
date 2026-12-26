@@ -1,5 +1,3 @@
-"""Agent 主循环测试：工具闭环、错误回传与停止控制。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -378,7 +376,6 @@ class AgentTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(payload["ok"])
         self.assertEqual(payload["error"]["code"], "stopped")
 
-        # 停止后在同一会话继续下一轮对话，所有 assistant.tool_calls 均已闭合
         task2, runner2 = self.make_task("继续下一轮")
         model2 = ScriptedModel([ModelReply(content="第二轮已完成。")])
         runner2.model = model2
@@ -667,7 +664,6 @@ class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(TaskConflictError):
             self.manager.create_task("第二个任务", self.workspace)
 
-        # 运行中允许新建空白草稿并发起第二个会话任务，且原任务仍在后台保持运行
         self.manager.reset_session()
         self.assertIsNone(self.manager.current_task)
         self.assertEqual(self.manager.session.transcript, [])

@@ -1,5 +1,3 @@
-"""环境变量与运行配置。"""
-
 from __future__ import annotations
 
 import json
@@ -21,21 +19,18 @@ USER_HOME_DIR_NAME = ".astra"
 
 
 def resource_root() -> Path:
-    """只读资源目录：打包后取解包目录，源码运行取项目根。"""
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
         return Path(sys._MEIPASS).resolve()
     return PROJECT_ROOT
 
 
 def data_root() -> Path:
-    """程序目录：打包后取 exe 所在目录，源码运行取项目根。"""
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
     return PROJECT_ROOT
 
 
 def user_home_dir() -> Path:
-    """用户持久化根目录：ASTRA_HOME 优先，兼容 MYAGENT_HOME，默认 ~/.astra。"""
     override = _setting("ASTRA_HOME", "MYAGENT_HOME")
     if override:
         return Path(override).expanduser().resolve()
@@ -52,7 +47,6 @@ def user_home_dir() -> Path:
 
 
 def _setting(new_name: str, legacy_name: str) -> str:
-    """新品牌变量优先；仅旧变量存在时用于兼容。"""
     return (
         os.environ.get(new_name, "").strip()
         or os.environ.get(legacy_name, "").strip()
@@ -60,7 +54,6 @@ def _setting(new_name: str, legacy_name: str) -> str:
 
 
 def user_global_skills_dir() -> Path:
-    """全局 Skills 目录：默认 ~/.agents/skills（兼容新旧变量覆盖）。"""
     override = _setting("ASTRA_SKILLS_DIR", "MYAGENT_SKILLS_DIR")
     if override:
         return Path(override).expanduser().resolve()
@@ -100,7 +93,6 @@ def user_mcp_config_file(home: Path | None = None) -> Path:
 
 
 def load_user_config(config_file: Path | None = None) -> dict[str, Any]:
-    """读取用户 config.json；缺失或损坏时返回空字典。"""
     target = config_file or user_config_file()
     try:
         payload = json.loads(target.read_text(encoding="utf-8"))
@@ -113,7 +105,6 @@ def update_user_config(
     updates: dict[str, Any],
     config_file: Path | None = None,
 ) -> dict[str, Any]:
-    """原子合并写入用户 config.json，保留未修改字段。"""
     target = config_file or user_config_file()
     current = load_user_config(target)
     merged = dict(current)
@@ -128,7 +119,6 @@ def update_user_config(
 
 
 def legacy_desktop_dir() -> Path | None:
-    """旧版桌面端数据目录（%LOCALAPPDATA%\\MyAgent），仅用于首次平滑迁移。"""
     local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
     if not local_app_data:
         return None
@@ -136,7 +126,6 @@ def legacy_desktop_dir() -> Path | None:
 
 
 def migrate_legacy_user_files(home: Path | None = None) -> None:
-    """从旧桌面目录与程序目录补齐缺失配置，不覆盖已有文件。"""
     target = home or user_home_dir()
     target.mkdir(parents=True, exist_ok=True)
     target_config = user_config_file(target)
@@ -167,8 +156,6 @@ _REASONING_EFFORTS = ("low", "high", "max")
 
 @dataclass(frozen=True)
 class Settings:
-    """服务运行配置，来源于环境变量或项目根目录的 .env。"""
-
     api_key: str | None = None
     base_url: str | None = None
     model: str | None = None
@@ -198,7 +185,6 @@ class Settings:
 
     @property
     def config_error(self) -> str | None:
-        """返回可读的配置缺失说明，不包含任何密钥内容。"""
         missing = []
         if not self.api_key:
             missing.append("DEEPSEEK_API_KEY")
@@ -290,7 +276,6 @@ def load_dotenv_into(
     target: dict[str, str],
     path: Path | None = None,
 ) -> None:
-    """把 .env 中的配置写入 target，不覆盖已存在的非空环境变量。"""
     env_path = path or ENV_FILE
     if not env_path.is_file():
         return
@@ -319,10 +304,6 @@ def load_dotenv_into(
 
 
 def load_settings(env: dict[str, str] | None = None) -> Settings:
-    """从环境变量加载配置；密钥不提供默认值。
-
-    未传入 env 时按优先级读取：真实环境变量 > ~/.astra/.env > 程序/项目目录 .env。
-    """
     if env is None:
         load_dotenv_into(os.environ, user_env_file())
         load_dotenv_into(os.environ, ENV_FILE)
@@ -396,14 +377,12 @@ def normalize_permission_mode(
     *,
     default: str = PERMISSION_MODE_AUTO,
 ) -> str:
-    """将权限模式归一化为合法档位；未知或非字符串值回退至默认档位。"""
     if isinstance(value, str) and value in PERMISSION_MODES:
         return value
     return default if default in PERMISSION_MODES else PERMISSION_MODE_AUTO
 
 
 def load_default_permission_mode(config_file: Path | None = None) -> str:
-    """读取用户配置的新会话默认权限模式；缺失或损坏时回退 auto。"""
     config = load_user_config(config_file)
     return normalize_permission_mode(config.get("default_permission_mode"))
 
@@ -412,7 +391,6 @@ def save_default_permission_mode(
     mode: Any,
     config_file: Path | None = None,
 ) -> str:
-    """校验并将新会话默认权限模式持久化到 config.json。"""
     if not isinstance(mode, str) or mode not in PERMISSION_MODES:
         raise ValueError("不支持的权限模式，仅允许 auto 或 bypass。")
     update_user_config({"default_permission_mode": mode}, config_file=config_file)

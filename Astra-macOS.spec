@@ -1,13 +1,10 @@
-# -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller 打包配置：生成 macOS arm64 Astra.app。"""
-
 import os
 import sys
 
 from PyInstaller.utils.hooks import collect_all
 
 
-project_root = SPECPATH  # noqa: F821 - PyInstaller 注入
+project_root = SPECPATH
 target_arch = "arm64" if sys.platform == "darwin" else None
 with open(os.path.join(project_root, "app", "__init__.py"), encoding="utf-8") as _init_file:
     _version_line = next(

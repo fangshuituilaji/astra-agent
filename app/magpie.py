@@ -1,5 +1,3 @@
-"""本地 Magpie 网关发现与模型目录拉取。"""
-
 from __future__ import annotations
 
 import json
@@ -27,12 +25,10 @@ _NON_CHAT_TYPES = frozenset({"embedding", "image", "video", "audio", "rerank"})
 
 
 def default_magpie_gateway_file() -> Path:
-    """Magpie 默认写入运行态网关地址的文件路径（~/.config/magpie/gateway.json）。"""
     return (Path.home() / ".config" / "magpie" / "gateway.json").resolve()
 
 
 def normalize_openai_base_url(raw: str) -> tuple[str, str]:
-    """规范化 OpenAI 兼容地址为 .../v1，同时返回便于展示的 host:port 地址。"""
     cleaned = (raw or "").strip()
     if not cleaned:
         raise ValueError("网关地址不能为空。")
@@ -102,7 +98,6 @@ def discover_magpie_gateway(
     base_url_override: str | None = None,
     gateway_file: str | Path | None = None,
 ) -> MagpieGatewayInfo | None:
-    """定位本地 Magpie 网关地址：优先 MAGPIE_BASE_URL，其次读取 gateway.json。"""
     if base_url_override and base_url_override.strip():
         try:
             base_url, addr = normalize_openai_base_url(base_url_override)
@@ -184,7 +179,6 @@ def _is_chat_model(item: dict[str, Any]) -> bool:
 
 
 def parse_magpie_models(payload: Any) -> list[ModelInfo]:
-    """解析 Magpie /v1/models 响应为可展示的 ModelInfo 列表。"""
     if not isinstance(payload, dict):
         return []
     raw_items = payload.get("data")
@@ -245,7 +239,6 @@ async def fetch_magpie_catalog(
     settings: Settings,
     timeout: float = DEFAULT_MAGPIE_TIMEOUT_SECONDS,
 ) -> MagpieCatalog:
-    """探测本地 Magpie 网关并拉取已注册模型列表。"""
     if not settings.magpie_enabled:
         return MagpieCatalog(enabled=False, connected=False)
 

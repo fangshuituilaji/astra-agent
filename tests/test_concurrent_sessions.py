@@ -1,5 +1,3 @@
-"""多会话并发运行、自由切换、独立停止/插话、模型快照与生命周期清理测试。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -26,8 +24,6 @@ TERMINAL = {"completed", "failed", "stopped"}
 
 
 class _BarrierConcurrentModel:
-    """要求两个会话同时进入 stream() 后才释放，证明真正并发执行而非串行排队。"""
-
     def __init__(self, expected: int = 2) -> None:
         self._expected = expected
         self._lock = threading.Lock()
@@ -90,8 +86,6 @@ class _BarrierConcurrentModel:
 
 
 class _BlockingPerPromptModel:
-    """按 prompt 关键字独立阻塞/放行的假模型，用于停止/插话/重命名/切换隔离测试。"""
-
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self.started_prompts: dict[str, threading.Event] = {}
@@ -253,7 +247,6 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
             task_a = resp_a.json()["task_id"]
             sess_a = resp_a.json()["session"]["id"]
 
-            # 同会话运行中再提交应返回 409
             dup_same = client.post(
                 "/api/tasks",
                 json={
@@ -264,7 +257,6 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
             )
             self.assertEqual(dup_same.status_code, 409)
 
-            # 不停止 A，直接新建空白草稿并发起 B（不同工作目录）
             new_resp = client.post("/api/session/new")
             self.assertEqual(new_resp.status_code, 200)
             self.assertIsNone(new_resp.json()["task"])
@@ -279,7 +271,6 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
             sess_b = resp_b.json()["session"]["id"]
             self.assertNotEqual(sess_a, sess_b)
 
-            # 列表接口同时看到两个运行中会话
             listing = client.get("/api/sessions").json()
             self.assertEqual(listing["running_count"], 2)
             running_ids = {item["session_id"] for item in listing["running_sessions"]}
@@ -290,7 +281,6 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
             self.assertEqual(by_id[sess_a]["task_id"], task_a)
             self.assertEqual(by_id[sess_b]["task_id"], task_b)
 
-            # 运行中可自由切回会话 A 查看实时内存态，且多标签页 ?session_id= 互不串扰
             select_a = client.post(f"/api/sessions/{sess_a}/select")
             self.assertEqual(select_a.status_code, 200)
             self.assertEqual(select_a.json()["session"]["id"], sess_a)
@@ -302,7 +292,6 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
             self.assertEqual(tab_b["task"]["task_id"], task_b)
             self.assertTrue(tab_b["running"])
 
-            # 放行两个并发会话并等待全部完成
             model.gate_for("B").set()
             model.gate_for("A").set()
 
@@ -327,7 +316,6 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
             config_file=self.config_file,
         )
         with TestClient(app) as client:
-            # 创建一个空闲会话 C 供后续删除测试
             model.release("OTHER").set()
             resp_c = client.post(
                 "/api/tasks",
@@ -336,7 +324,6 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
             sess_c = resp_c.json()["session"]["id"]
             self.wait_session_idle(client, sess_c)
 
-            # 新建并启动会话 A（阻塞中）
             client.post("/api/session/new")
             resp_a = client.post(
                 "/api/tasks",
@@ -346,7 +333,6 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
             sess_a = resp_a.json()["session"]["id"]
             self.assertTrue(model.started("A").wait(timeout=3))
 
-            # 新建并启动会话 B（阻塞中）
             client.post("/api/session/new")
             resp_b = client.post(
                 "/api/tasks",
@@ -356,13 +342,11 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
             sess_b = resp_b.json()["session"]["id"]
             self.assertTrue(model.started("B").wait(timeout=3))
 
-            # 在当前位于 B 时，删除运行中的 A 应返回 409，删除空闲 C 应成功返回 200
             del_running_a = client.delete(f"/api/sessions/{sess_a}")
             self.assertEqual(del_running_a.status_code, 409)
             del_idle_c = client.delete(f"/api/sessions/{sess_c}")
             self.assertEqual(del_idle_c.status_code, 200)
 
-            # 在后台运行期间手动重命名 A，完成后自动标题不应覆盖用户命名
             rename_a = client.patch(
                 f"/api/sessions/{sess_a}",
                 json={"title": "人工锁定标题A"},
@@ -370,7 +354,6 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
             self.assertEqual(rename_a.status_code, 200)
             self.assertEqual(rename_a.json()["session"]["title_source"], "user")
 
-            # 中途插话 A，不影响 B
             steer_a = client.post(
                 f"/api/tasks/{task_a}/steer",
                 json={"prompt": "插话后立即完成"},
@@ -382,7 +365,6 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
             self.assertEqual(state_a["session"]["title_source"], "user")
             self.assertIn("A已收到插话并完成", state_a["session"]["transcript"][-1]["content"])
 
-            # 此时 B 仍在运行，再单独停止 B
             state_b_running = client.get(f"/api/state?session_id={sess_b}").json()
             self.assertTrue(state_b_running["running"])
 
@@ -412,9 +394,6 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
                 config_file=self.config_file,
             )
             with TestClient(app) as client:
-                # 1) 验证新建并发任务时模型切换不阻塞其他空闲会话
-                # 默认主模型 deepseek/deepseek-flash
-                # 验证 subagent_model_factory 快照在 app.state.model is None 时保留会话 A 的初始选择
                 r1 = client.post(
                     "/api/tasks",
                     json={
@@ -426,7 +405,6 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
                 self.assertEqual(r1.status_code, 202)
                 s1 = r1.json()["session"]["id"]
 
-                # 同时用 new_session=True 并发创建第二个独立会话，不会报错
                 r2 = client.post(
                     "/api/tasks",
                     json={
@@ -442,7 +420,6 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
                 self.wait_session_idle(client, s1)
                 self.wait_session_idle(client, s2)
 
-                # 新建空白草稿后，即使有旧会话记录也允许切换主模型
                 client.post("/api/session/new")
                 switch_resp = client.patch(
                     "/api/models/selection",
@@ -451,7 +428,6 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
                 self.assertEqual(switch_resp.status_code, 200)
                 self.assertEqual(switch_resp.json()["model"], "kimi/k3.1-pro")
 
-                # 传入不存在的 session_id 返回 404
                 missing_resp = client.post(
                     "/api/tasks",
                     json={
@@ -485,7 +461,6 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
                 config_file=self.config_file,
             )
             with TestClient(app) as client:
-                # 1) 会话 A 选用 deepseek/deepseek-flash（effort=none，压缩/标题均跟随）
                 p_a = client.patch(
                     "/api/models/selection",
                     json={
@@ -505,7 +480,6 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
                 sess_a = t_a1.json()["session"]["id"]
                 self.wait_session_idle(client, sess_a)
 
-                # 2) 新建会话 B，主模型改为 kimi，压缩与标题独立选择
                 client.post("/api/session/new")
                 p_b = client.patch(
                     "/api/models/selection",
@@ -530,7 +504,6 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
                 sess_b = t_b1.json()["session"]["id"]
                 self.wait_session_idle(client, sess_b)
 
-                # 3) 切回会话 A，确认状态与网关实际请求仍使用 deepseek/deepseek-flash + none
                 sel_a = client.post(f"/api/sessions/{sess_a}/select")
                 self.assertEqual(sel_a.status_code, 200)
                 self.assertEqual(sel_a.json()["model"], "deepseek/deepseek-flash")
@@ -556,7 +529,6 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
                 self.assertEqual(new_stream_reqs[-1]["model"], "deepseek/deepseek-flash")
                 self.assertEqual(new_stream_reqs[-1]["reasoning_effort"], "none")
 
-                # 4) 按 session_id 修改 B 为 auto/step-5 + xhigh，确认不污染 A
                 patch_b = client.patch(
                     "/api/models/selection",
                     json={
@@ -576,7 +548,6 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
                 self.assertEqual(models_b["model"], "auto/step-5")
                 self.assertEqual(models_b["reasoning_effort"], "xhigh")
 
-                # 切回 B 发追问，确认网关收到 auto/step-5 + xhigh
                 sel_b = client.post(f"/api/sessions/{sess_b}/select")
                 self.assertEqual(sel_b.status_code, 200)
                 self.assertEqual(sel_b.json()["model"], "auto/step-5")
@@ -598,7 +569,6 @@ class ConcurrentSessionsApiTests(unittest.TestCase):
                 self.assertEqual(b_stream_reqs[-1]["model"], "auto/step-5")
                 self.assertEqual(b_stream_reqs[-1]["reasoning_effort"], "xhigh")
 
-            # 5) 模拟重启软件，确认 A 与 B 各自的主模型与双辅助模型完整恢复
             app_restarted = create_app(
                 settings=magpie_settings,
                 sessions_dir=self.sessions_dir,
@@ -637,7 +607,6 @@ class ConcurrentTaskManagerUnitTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(TaskConflictError):
                 manager.create_task("超出上限", tmp)
 
-            # 校验 stop_all_tasks 能将全部并发任务标记停止
             await manager.stop_all_tasks()
             self.assertTrue(all(t.stop_requested for t in tasks))
 

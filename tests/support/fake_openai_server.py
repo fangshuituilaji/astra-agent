@@ -1,11 +1,3 @@
-"""本地 OpenAI 兼容假模型服务，仅用于端到端验证。
-
-用法：python tests/support/fake_openai_server.py 8765
-
-- stream=true 时按 OpenAI SSE 格式返回 reasoning_content、content 和 tool_calls 增量。
-- 摘要请求（system prompt 含“思考摘要器”）返回普通 JSON 短摘要。
-"""
-
 from __future__ import annotations
 
 import json
@@ -245,13 +237,13 @@ def stream_chunk(delta: dict, finish_reason: str | None = None) -> dict:
 
 
 class Handler(BaseHTTPRequestHandler):
-    def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler 约定
+    def do_GET(self) -> None:
         if self.path.rstrip("/").endswith("/models"):
             self.write_json({"object": "list", "data": FAKE_MAGPIE_MODELS})
             return
         self.send_error(404)
 
-    def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler 约定
+    def do_POST(self) -> None:
         if not self.path.rstrip("/").endswith("/chat/completions"):
             self.send_error(404)
             return
@@ -631,7 +623,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
 
-    def log_message(self, format: str, *args) -> None:  # noqa: A002
+    def log_message(self, format: str, *args) -> None:
         return
 
 

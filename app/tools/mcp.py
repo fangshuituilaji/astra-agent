@@ -1,5 +1,3 @@
-"""MCP 工具映射、命名防碰撞、Schema 规范化、图片转存与只读 Resources 工具。"""
-
 from __future__ import annotations
 
 import base64
@@ -27,8 +25,6 @@ _SAFE_IDENT_RE = re.compile(r"[^A-Za-z0-9_-]+")
 
 
 class McpDynamicToolArgs(BaseModel):
-    """允许任意 JSON 参数透传给远端 MCP 工具（Schema 由 inputSchema 提供）。"""
-
     model_config = ConfigDict(extra="allow")
 
 
@@ -54,7 +50,6 @@ class McpReadResourceArgs(BaseModel):
 
 
 def sanitize_mcp_segment(raw: str, fallback: str = "item") -> str:
-    """将 server_id / tool_name 清洗为仅含 [A-Za-z0-9_-] 的安全片段。"""
     cleaned = _SAFE_IDENT_RE.sub("_", str(raw or "").strip())
     cleaned = re.sub(r"_+", "_", cleaned).strip("_")
     return cleaned or fallback
@@ -63,7 +58,6 @@ def sanitize_mcp_segment(raw: str, fallback: str = "item") -> str:
 def assign_mcp_tool_names(
     pairs: Iterable[tuple[str, str]],
 ) -> dict[tuple[str, str], str]:
-    """为排序后的 (server_id, tool_name) 分配唯一、<= 64 字符的 mcp__* 工具名。"""
     ordered = sorted(set(pairs), key=lambda pair: (pair[0], pair[1]))
     raw_candidates: dict[tuple[str, str], str] = {}
     counts: dict[str, int] = {}
@@ -93,7 +87,6 @@ def assign_mcp_tool_names(
             continue
 
         digest = hashlib.sha256(f"{sid}\0{tname}".encode("utf-8")).hexdigest()[:6]
-        # 固定开销：len("mcp__") + len("__") + len("_") + len(digest) = 14，剩余 50 字符分配给 server 与 tool
         total_budget = MAX_MCP_TOOL_NAME_LEN - 14
         srv_budget = min(len(safe_srv), max(16, total_budget - min(len(safe_tool), 30)))
         tool_budget = max(8, total_budget - srv_budget)
@@ -122,7 +115,6 @@ def assign_mcp_tool_names(
 
 
 def normalize_mcp_input_schema(raw_schema: Any) -> dict[str, Any]:
-    """规范化 MCP inputSchema，补齐基本结构并递归按字典序排序所有键。"""
     if not isinstance(raw_schema, dict):
         return {"properties": {}, "type": "object"}
     schema = copy.deepcopy(raw_schema)
@@ -185,7 +177,6 @@ def format_mcp_tool_result(
     attachment_store: "AttachmentStore | None",
     secrets: Iterable[str] = (),
 ) -> dict[str, Any]:
-    """将 MCP tools/call 结果转为安全结构化载荷：文本截断、图片转存 AttachmentStore、敏感信息脱敏。"""
     blocks = result.get("content")
     content_list = blocks if isinstance(blocks, list) else []
     is_error = bool(result.get("isError"))
@@ -325,7 +316,6 @@ def build_mcp_tool_specs(
     manager: "McpManager",
     connected_servers: Iterable["McpServerSupervisor"],
 ) -> list[ToolSpec]:
-    """按 (server_id, tool_name) 升序生成全部活跃 MCP 工具规格并防碰撞命名。"""
     entries: list[tuple[str, str, dict[str, Any], McpServerSupervisor]] = []
     for sup in sorted(connected_servers, key=lambda s: s.server_id):
         for tool in sorted(sup.active_tools, key=lambda t: str(t.get("name") or "")):
@@ -404,7 +394,6 @@ def build_mcp_resource_specs(manager: "McpManager") -> tuple[ToolSpec, ToolSpec]
     return list_spec, read_spec
 
 
-# 占位导出（实际执行通过 build_mcp_resource_specs(manager) 绑定具体 McpManager 实例）
 async def _unbound_resource_handler(_params: BaseModel, _ctx: ToolContext) -> dict[str, Any]:
     raise ToolError("mcp_unavailable", "MCP 管理器未初始化。")
 

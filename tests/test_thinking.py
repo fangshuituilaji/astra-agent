@@ -1,5 +1,3 @@
-"""Thinking 原文累积与零摘要防回归测试。"""
-
 from __future__ import annotations
 
 import asyncio

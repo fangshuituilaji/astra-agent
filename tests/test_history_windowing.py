@@ -1,5 +1,3 @@
-"""长会话首屏窗口、上翻补渲染与阅读锚点防退化测试。"""
-
 from __future__ import annotations
 
 import unittest

@@ -1,5 +1,3 @@
-"""工具注册、参数校验与调用分发。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -38,7 +36,6 @@ class ToolSpec:
 
 
 def _canonicalize_json(value: Any) -> Any:
-    """递归按字典键排序，保证工具 JSON Schema 在多轮请求中字节级稳定。"""
     if isinstance(value, dict):
         return {k: _canonicalize_json(value[k]) for k in sorted(value)}
     if isinstance(value, list):
@@ -67,14 +64,12 @@ class ToolRegistry:
         return self._specs.get(name)
 
     def clone(self, *, exclude_names: Iterable[str] = ()) -> "ToolRegistry":
-        """浅拷贝当前注册表中的工具定义，可选排除指定工具名。"""
         excluded = set(exclude_names)
         return ToolRegistry(
             spec for name, spec in self._specs.items() if name not in excluded
         )
 
     def definitions(self) -> list[dict[str, Any]]:
-        """转换为 OpenAI 兼容的 tools 参数（缓存并固定键序以稳定前缀缓存）。"""
         if self._cached_definitions is None:
             self._cached_definitions = [
                 {
@@ -137,7 +132,7 @@ class ToolRegistry:
                 error=ToolErrorModel(code="invalid_arguments", message=message),
                 duration_ms=elapsed_ms(),
             )
-        except Exception as exc:  # noqa: BLE001 - 工具边界必须兜底，避免服务崩溃
+        except Exception as exc:
             logger.warning("工具异常 name=%s type=%s", name, type(exc).__name__)
             return ToolResult(
                 ok=False,
@@ -177,7 +172,6 @@ def clone_with_specs(
     *,
     exclude_names: Iterable[str] = (),
 ) -> ToolRegistry:
-    """复制基础注册表并叠加附加工具快照（不修改原注册表）。"""
     excluded = set(exclude_names)
     cloned = base.clone(exclude_names=excluded)
     for spec in extra_specs:
@@ -188,7 +182,6 @@ def clone_with_specs(
 
 
 def build_subagent_registry() -> ToolRegistry:
-    """构建子 Agent 专用的基础工具注册表（与主 Agent 工具能力一致，但不含子 Agent 派发工具以防递归）。"""
     from app.tools.commands import (
         COMMAND_STATUS_SPEC,
         RUN_COMMAND_SPEC,

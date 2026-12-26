@@ -1,5 +1,3 @@
-"""Skills 技能发现、YAML frontmatter 解析、渐进式披露索引与安全边界管理。"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -26,8 +24,6 @@ _REPARSE_TAG_SYMLINK = 0xA000000C
 
 @dataclass(frozen=True)
 class SkillDefinition:
-    """单个已发现技能的元数据、根目录边界与运行状态。"""
-
     name: str
     description: str
     scope: str
@@ -90,7 +86,6 @@ def _is_within_root(root_real: str, target_real: str) -> bool:
 
 
 def _decode_bounded_utf8_text(data: bytes, truncated: bool) -> tuple[str, str]:
-    """解码技能文本；若截断在多字节 UTF-8 字符中间则回退边界，保证 UTF-8 字节数不超限。"""
     has_bom = data.startswith(b"\xef\xbb\xbf")
     encoding = "utf-8-sig" if has_bom else "utf-8"
     if truncated:
@@ -119,7 +114,6 @@ def _decode_bounded_utf8_text(data: bytes, truncated: bool) -> tuple[str, str]:
 def read_bounded_skill_text(
     file_path: Path, max_bytes: int = MAX_SKILL_FILE_BYTES
 ) -> tuple[str, str, int, bool]:
-    """以字节上限安全读取技能文本文件，超限时截断并标记 truncated。"""
     stat = os.stat(file_path)
     with open(file_path, "rb") as handle:
         raw = handle.read(max_bytes + 1)
@@ -127,7 +121,6 @@ def read_bounded_skill_text(
     raw = raw[:max_bytes]
     text, encoding = _decode_bounded_utf8_text(raw, truncated)
     if truncated and len(text.encode("utf-8")) > max_bytes:
-        # 极少数非 UTF-8 编码解码后 UTF-8 变长时，继续按字符收窄至字节上限以内
         while text and len(text.encode("utf-8")) > max_bytes:
             text = text[:-1]
     return text, encoding, stat.st_size, truncated
@@ -139,7 +132,6 @@ def resolve_skill_resource_path(
     *,
     bypass_permissions: bool = False,
 ) -> tuple[Path, str]:
-    """解析并校验技能附带资源路径；Bypass 模式下允许绝对/父级路径与 .env 敏感文件。"""
     if not raw_path or not raw_path.strip():
         raise ToolError("invalid_path", "资源路径不能为空。")
     cleaned = raw_path.strip()
@@ -215,7 +207,6 @@ def resolve_skill_resource_path(
 
 
 def _is_link_like_entry(entry: os.DirEntry) -> bool:
-    """判断目录项是否为符号链接或 NTFS 联接点；只读目录项自带属性，不触发路径解析。"""
     try:
         if entry.is_symlink():
             return True
@@ -229,12 +220,6 @@ def _is_link_like_entry(entry: os.DirEntry) -> bool:
 
 
 def _collect_skill_resources(root_real: Path) -> tuple[str, ...]:
-    """枚举技能根目录内的附带资源相对路径，自动跳过逃逸软链、SKILL.md 与 .env。
-
-    仅对符号链接/联接点解析真实路径做边界与环检测，普通目录项直接继承父目录边界，
-    避免在 Windows 上对每个文件调用 realpath（单次约数毫秒，超大技能会冻结事件循环）；
-    资源清单最多列出 MAX_SKILL_RESOURCES 条，防止超大技能目录拖垮状态接口。
-    """
     root_str = os.path.realpath(os.path.abspath(str(root_real)))
     visited_dirs: set[str] = {os.path.normcase(root_str)}
     resources: list[str] = []
@@ -263,7 +248,6 @@ def _collect_skill_resources(root_real: Path) -> tuple[str, ...]:
                     if not _is_within_root(root_str, sub_real):
                         continue
                 else:
-                    # 普通目录项不解析链接：父目录已校验在根内，真实路径可直接拼接
                     sub_real = os.path.join(dir_real, name)
                 sub_key = os.path.normcase(sub_real)
                 if sub_key in visited_dirs:
@@ -283,7 +267,6 @@ def _collect_skill_resources(root_real: Path) -> tuple[str, ...]:
             if len(resources) >= MAX_SKILL_RESOURCES:
                 break
         else:
-            # 逆序入栈保证与排序后的目录遍历顺序一致（结果确定、可复现）
             pending.extend(reversed(sub_dirs))
 
     resources.sort(key=lambda item: (item.lower(), item))
@@ -293,7 +276,6 @@ def _collect_skill_resources(root_real: Path) -> tuple[str, ...]:
 def _parse_skill_md(
     skill_md_path: Path, dir_name: str
 ) -> tuple[dict[str, Any], str | None]:
-    """解析 SKILL.md 的 YAML frontmatter；异常时返回可读错误而不抛出。"""
     try:
         raw_text = skill_md_path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as exc:
@@ -384,8 +366,6 @@ def _parse_skill_md(
 
 
 class SkillManager:
-    """管理全局 ~/.agents/skills/ 与项目 <workspace>/skills/ 的扫描、覆盖与启停配置。"""
-
     def __init__(
         self,
         *,
@@ -490,7 +470,6 @@ class SkillManager:
         return discovered
 
     def scan(self, workspace: str | Path | None = None) -> list[SkillDefinition]:
-        """仅扫描全局 ~/.agents/skills 与项目 <workspace>/skills（绝不扫描 .agents 项目目录）。"""
         disabled_names = self._load_disabled_names()
         merged: dict[str, SkillDefinition] = {}
 
@@ -527,7 +506,6 @@ class SkillManager:
         return self.skills_payload(workspace)
 
     def prompt_index(self, workspace: str | Path | None = None) -> list[dict[str, str]]:
-        """返回首轮 system_prompt 注入的最小元数据索引（仅 name、description、scope）。"""
         return [
             {
                 "name": skill.name,
@@ -555,7 +533,6 @@ class SkillManager:
         enabled: bool,
         workspace: str | Path | None = None,
     ) -> tuple[dict[str, Any] | None, list[dict[str, Any]], str | None]:
-        """更新指定技能的启停状态并原子写入 ~/.astra/config.json。"""
         cleaned = (name or "").strip()
         skills = self.scan(workspace)
         target = next((item for item in skills if item.name == cleaned), None)

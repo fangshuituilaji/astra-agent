@@ -1,5 +1,3 @@
-"""生成桌面版应用图标（Windows ICO 与 macOS ICNS）。"""
-
 from __future__ import annotations
 
 import math
