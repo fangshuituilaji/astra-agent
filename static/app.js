@@ -236,6 +236,9 @@
     read_skill_resource: "读取技能资源",
     web_search: "网页搜索",
     fetch_url: "网页抓取",
+    grep: "内容检索",
+    glob: "文件匹配",
+    patch_file: "片段替换",
     mcp_list_resources: "列举 MCP 资源",
     mcp_read_resource: "读取 MCP 资源",
   };
@@ -3250,6 +3253,42 @@
       }
       return url;
     }
+    if (name === "grep") {
+      const pattern = truncate(args.pattern || "", 60);
+      if (data && typeof data === "object") {
+        const parts = [];
+        if (pattern) parts.push(pattern);
+        if (Array.isArray(data.matches)) {
+          const count = data.matches.length;
+          parts.push(data.truncated ? `${count} 条命中（已截断）` : `${count} 条命中`);
+        }
+        if (typeof durationMs === "number" && Number.isFinite(durationMs)) parts.push(`${durationMs}ms`);
+        if (parts.length) return parts.join(" · ");
+      }
+      return pattern;
+    }
+    if (name === "glob") {
+      const pattern = truncate(args.pattern || "", 60);
+      if (data && typeof data === "object") {
+        const parts = [];
+        if (pattern) parts.push(pattern);
+        if (Array.isArray(data.files)) {
+          const count = data.files.length;
+          parts.push(data.truncated ? `${count} 个文件（已截断）` : `${count} 个文件`);
+        }
+        if (typeof durationMs === "number" && Number.isFinite(durationMs)) parts.push(`${durationMs}ms`);
+        if (parts.length) return parts.join(" · ");
+      }
+      return pattern;
+    }
+    if (name === "patch_file" && args.path) {
+      if (data && typeof data === "object" && typeof data.replacements === "number") {
+        const parts = [truncate(args.path, 60), `替换 ${data.replacements} 处`];
+        if (typeof durationMs === "number" && Number.isFinite(durationMs)) parts.push(`${durationMs}ms`);
+        return parts.join(" · ");
+      }
+      return truncate(args.path, 90);
+    }
     if (name === "run_command") {
       const prefix = args.background ? "[后台] " : "";
       return truncate(prefix + (args.command || ""), 90);
@@ -3525,6 +3564,59 @@
         if (content.length > previewLimit) lines.push(`…（正文较长，仅显示前 ${previewLimit} 字）`);
       }
       if (payload.truncated) lines.push("\n[内容已截断]");
+    } else if (name === "grep" && Array.isArray(payload.matches)) {
+      const matches = payload.matches;
+      if (!matches.length) {
+        lines.push("(无匹配)");
+      } else {
+        const displayLimit = 100;
+        matches.slice(0, displayLimit).forEach((item) => {
+          const entry = item && typeof item === "object" ? item : {};
+          const line = Number.isFinite(entry.line) ? entry.line : null;
+          const before = Array.isArray(entry.before) ? entry.before : [];
+          before.forEach((text, idx) => {
+            const num = line !== null ? line - before.length + idx : "?";
+            lines.push(`  ${num}│ ${String(text ?? "")}`);
+          });
+          lines.push(`${String(entry.path || "")}:${line !== null ? line : "?"}: ${String(entry.text ?? "")}`);
+          const after = Array.isArray(entry.after) ? entry.after : [];
+          after.forEach((text, idx) => {
+            const num = line !== null ? line + idx + 1 : "?";
+            lines.push(`  ${num}│ ${String(text ?? "")}`);
+          });
+        });
+        if (matches.length > displayLimit) {
+          lines.push(`…（仅显示前 ${displayLimit} 条命中）`);
+        }
+      }
+      const total = typeof payload.total_matches === "number" ? payload.total_matches : matches.length;
+      lines.push(`\n共 ${total} 条命中${payload.truncated ? "（已截断）" : ""}`);
+    } else if (name === "glob" && Array.isArray(payload.files)) {
+      const files = payload.files;
+      if (!files.length) {
+        lines.push("(无匹配文件)");
+      } else {
+        const displayLimit = 200;
+        files.slice(0, displayLimit).forEach((file) => {
+          lines.push(String(file ?? ""));
+        });
+        if (files.length > displayLimit) {
+          lines.push(`…（仅显示前 ${displayLimit} 个文件）`);
+        }
+      }
+      const total = typeof payload.total === "number" ? payload.total : files.length;
+      lines.push(`\n共 ${total} 个文件${payload.truncated ? "（已截断）" : ""}`);
+    } else if (name === "patch_file" && typeof payload.replacements === "number") {
+      const suffix = payload.replace_all ? "（全部替换）" : "";
+      lines.push(`已修改 ${payload.path || ""}：替换 ${payload.replacements} 处${suffix}`);
+      const meta = [];
+      if (typeof payload.lines_before === "number" && typeof payload.lines_after === "number") {
+        meta.push(`行数：${payload.lines_before} → ${payload.lines_after}`);
+      }
+      if (typeof payload.bytes_written === "number") meta.push(`${payload.bytes_written} 字节`);
+      if (payload.encoding) meta.push(String(payload.encoding));
+      if (payload.line_ending && payload.line_ending !== "none") meta.push(String(payload.line_ending).toUpperCase());
+      if (meta.length) lines.push(meta.join(" · "));
     } else if (data && Object.keys(data).length) {
       lines.push(JSON.stringify(data, null, 2));
     }
@@ -3542,6 +3634,8 @@
     if (name === "write_file") return "filePen";
     if (name === "mcp_list_resources" || name === "mcp_read_resource" || (name && name.startsWith("mcp__"))) return "mcpPlug";
     if (name === "web_search" || name === "fetch_url") return "globe";
+    if (name === "glob") return "folder";
+    if (name === "patch_file") return "filePen";
     return "file";
   }
 

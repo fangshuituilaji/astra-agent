@@ -197,6 +197,7 @@ def build_subagent_registry() -> ToolRegistry:
         STOP_COMMAND_SPEC,
     )
     from app.tools.files import LIST_FILES_SPEC, READ_FILE_SPEC, WRITE_FILE_SPEC
+    from app.tools.search import GLOB_SPEC, GREP_SPEC, PATCH_FILE_SPEC
     from app.tools.web import FETCH_URL_SPEC, WEB_SEARCH_SPEC
 
     return ToolRegistry(
@@ -209,6 +210,9 @@ def build_subagent_registry() -> ToolRegistry:
             STOP_COMMAND_SPEC,
             WEB_SEARCH_SPEC,
             FETCH_URL_SPEC,
+            GREP_SPEC,
+            GLOB_SPEC,
+            PATCH_FILE_SPEC,
         ]
     )
 
@@ -220,6 +224,7 @@ def build_default_registry() -> ToolRegistry:
         STOP_COMMAND_SPEC,
     )
     from app.tools.files import LIST_FILES_SPEC, READ_FILE_SPEC, WRITE_FILE_SPEC
+    from app.tools.search import GLOB_SPEC, GREP_SPEC, PATCH_FILE_SPEC
     from app.tools.skills import LOAD_SKILL_SPEC, READ_SKILL_RESOURCE_SPEC
     from app.tools.subagents import (
         RUN_SUBAGENT_SPEC,
@@ -243,5 +248,8 @@ def build_default_registry() -> ToolRegistry:
             READ_SKILL_RESOURCE_SPEC,
             WEB_SEARCH_SPEC,
             FETCH_URL_SPEC,
+            GREP_SPEC,
+            GLOB_SPEC,
+            PATCH_FILE_SPEC,
         ]
     )

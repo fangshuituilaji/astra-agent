@@ -223,9 +223,12 @@ class WebToolRegistryTests(WebToolsTestBase):
             self.assertEqual(state.status_code, 200)
             payload = state.json()
             tool_names = [tool["name"] for tool in payload["tools"]]
-            self.assertEqual(len(tool_names), 13)
+            self.assertEqual(len(tool_names), 16)
             self.assertIn("web_search", tool_names)
             self.assertIn("fetch_url", tool_names)
+            self.assertIn("grep", tool_names)
+            self.assertIn("glob", tool_names)
+            self.assertIn("patch_file", tool_names)
             self.assertNotIn(secret, state.text)
             page = client.get("/")
             self.assertNotIn(secret, page.text)

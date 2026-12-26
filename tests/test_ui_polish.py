@@ -958,6 +958,308 @@ class WebToolsTimelineRenderingTests(unittest.TestCase):
         )
 
 
+class CodeToolsTimelineRenderingTests(unittest.TestCase):
+    def test_code_tool_labels_registered_in_frontend(self):
+        app_js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn('grep: "内容检索"', app_js)
+        self.assertIn('glob: "文件匹配"', app_js)
+        self.assertIn('patch_file: "片段替换"', app_js)
+
+    def test_code_tool_timeline_summary_expand_truncation_and_xss_safety(self):
+        long_matches = [
+            {
+                "path": f"src/file_{idx:03d}.py",
+                "line": idx + 1,
+                "text": f"needle line {idx} " + "长" * 20,
+            }
+            for idx in range(150)
+        ]
+        long_files = [f"src/file_{idx:03d}.py" for idx in range(210)]
+        transcript = [
+            {
+                "kind": "tool",
+                "task_id": "task_code",
+                "tool_call_id": "call_grep_1",
+                "name": "grep",
+                "arguments": {
+                    "pattern": "needle <b>pattern</b>",
+                    "include": "*.py",
+                    "context_lines": 1,
+                },
+                "status": "success",
+                "data": {
+                    "pattern": "needle <b>pattern</b>",
+                    "path": ".",
+                    "matches": [
+                        {
+                            "path": "src/a.py",
+                            "line": 3,
+                            "text": "needle <img src=x onerror=window.__xss=1>",
+                            "before": ["before <b>tag</b>"],
+                            "after": ["after <i>it</i>"],
+                        },
+                        {
+                            "path": "src/b.py",
+                            "line": 9,
+                            "text": "needle two",
+                            "before": [],
+                            "after": [],
+                        },
+                    ],
+                    "total_matches": 2,
+                    "truncated": False,
+                },
+                "duration_ms": 15,
+                "timestamp": "2026-01-01T00:00:01Z",
+            },
+            {
+                "kind": "tool",
+                "task_id": "task_code",
+                "tool_call_id": "call_grep_long",
+                "name": "grep",
+                "arguments": {"pattern": "needle"},
+                "status": "success",
+                "data": {
+                    "pattern": "needle",
+                    "path": ".",
+                    "matches": long_matches,
+                    "total_matches": 150,
+                    "truncated": True,
+                },
+                "duration_ms": 88,
+                "timestamp": "2026-01-01T00:00:02Z",
+            },
+            {
+                "kind": "tool",
+                "task_id": "task_code",
+                "tool_call_id": "call_grep_err",
+                "name": "grep",
+                "arguments": {"pattern": "("},
+                "status": "error",
+                "data": {},
+                "error": {
+                    "code": "invalid_arguments",
+                    "message": "正则表达式无效：missing ), unterminated subpattern",
+                },
+                "duration_ms": 2,
+                "timestamp": "2026-01-01T00:00:03Z",
+            },
+            {
+                "kind": "tool",
+                "task_id": "task_code",
+                "tool_call_id": "call_glob_1",
+                "name": "glob",
+                "arguments": {"pattern": "**/*.py"},
+                "status": "success",
+                "data": {
+                    "pattern": "**/*.py",
+                    "path": ".",
+                    "files": [
+                        "src/a.py",
+                        "src/<img src=x onerror=window.__xss=2>.py",
+                    ],
+                    "total": 2,
+                    "truncated": False,
+                },
+                "duration_ms": 4,
+                "timestamp": "2026-01-01T00:00:04Z",
+            },
+            {
+                "kind": "tool",
+                "task_id": "task_code",
+                "tool_call_id": "call_glob_long",
+                "name": "glob",
+                "arguments": {"pattern": "*.py", "limit": 1000},
+                "status": "success",
+                "data": {
+                    "pattern": "*.py",
+                    "path": "src",
+                    "files": long_files,
+                    "total": 210,
+                    "truncated": True,
+                },
+                "duration_ms": 9,
+                "timestamp": "2026-01-01T00:00:05Z",
+            },
+            {
+                "kind": "tool",
+                "task_id": "task_code",
+                "tool_call_id": "call_glob_empty",
+                "name": "glob",
+                "arguments": {"pattern": "**/*.rs"},
+                "status": "success",
+                "data": {
+                    "pattern": "**/*.rs",
+                    "path": ".",
+                    "files": [],
+                    "total": 0,
+                    "truncated": False,
+                },
+                "duration_ms": 3,
+                "timestamp": "2026-01-01T00:00:06Z",
+            },
+            {
+                "kind": "tool",
+                "task_id": "task_code",
+                "tool_call_id": "call_patch_1",
+                "name": "patch_file",
+                "arguments": {
+                    "path": "src/a.py",
+                    "old_string": "old",
+                    "new_string": "new",
+                    "replace_all": True,
+                },
+                "status": "success",
+                "data": {
+                    "path": "src/a.py",
+                    "replacements": 2,
+                    "replace_all": True,
+                    "lines_before": 10,
+                    "lines_after": 11,
+                    "bytes_written": 123,
+                    "encoding": "gbk",
+                    "line_ending": "crlf",
+                },
+                "duration_ms": 20,
+                "timestamp": "2026-01-01T00:00:07Z",
+            },
+            {
+                "kind": "tool",
+                "task_id": "task_code",
+                "tool_call_id": "call_patch_err",
+                "name": "patch_file",
+                "arguments": {
+                    "path": "src/b.py",
+                    "old_string": "foo",
+                    "new_string": "bar",
+                },
+                "status": "error",
+                "data": {
+                    "path": "src/b.py",
+                    "occurrences": 2,
+                    "line_numbers": [3, 7],
+                },
+                "error": {
+                    "code": "patch_target_not_unique",
+                    "message": "old_string 在文件中出现 2 次（第 3、7 行），请补充更多上下文使其唯一，或设置 replace_all=true。",
+                },
+                "duration_ms": 5,
+                "timestamp": "2026-01-01T00:00:08Z",
+            },
+        ]
+        run_app_js_scenario(
+            """
+            const cards = Array.from(h.messagesEl.querySelectorAll(".tool"));
+            h.assert.strictEqual(cards.length, 8);
+            const byCall = (id) => cards.find((card) => card.dataset.callId === id);
+            const openCard = (card) => {
+              h.clickElement(card.querySelector(".tool-head"));
+              return card.querySelector(".tool-body");
+            };
+
+            const grepCard = byCall("call_grep_1");
+            h.assert.ok(grepCard, "应渲染 grep 工具卡片");
+            h.assert.strictEqual(grepCard.querySelector(".tool-name").textContent, "grep");
+            const grepPath = grepCard.querySelector(".tool-path").textContent;
+            h.assert.ok(grepPath.includes("needle <b>pattern</b>"), grepPath);
+            h.assert.ok(grepPath.includes("2 条命中"), grepPath);
+            h.assert.ok(grepPath.includes("15ms"), grepPath);
+            const grepBody = openCard(grepCard);
+            h.assert.strictEqual(grepBody.hidden, false);
+            h.assert.ok(grepBody.textContent.includes("src/a.py:3: needle <img src=x onerror=window.__xss=1>"), grepBody.textContent);
+            h.assert.ok(grepBody.textContent.includes("before <b>tag</b>"), "上下文按纯文本展示");
+            h.assert.ok(grepBody.textContent.includes("after <i>it</i>"), "上下文按纯文本展示");
+            h.assert.ok(grepBody.textContent.includes("src/b.py:9: needle two"));
+            h.assert.ok(grepBody.textContent.includes("共 2 条命中"));
+            h.assert.strictEqual(grepBody.querySelectorAll("script, img, b, i").length, 0, "命中行与上下文不得当 HTML 注入");
+
+            const longGrepBody = openCard(byCall("call_grep_long")).textContent;
+            h.assert.ok(longGrepBody.includes("src/file_000.py:1:"), longGrepBody.slice(0, 200));
+            h.assert.ok(longGrepBody.includes("仅显示前 100 条命中"));
+            h.assert.ok(longGrepBody.includes("共 150 条命中（已截断）"));
+            h.assert.ok(!longGrepBody.includes("src/file_149.py"), "超长命中列表需截断展示");
+            h.assert.ok(longGrepBody.length < 12000, "长结果展开文本需限制长度，实际 " + longGrepBody.length);
+            h.assert.ok(byCall("call_grep_long").querySelector(".tool-path").textContent.includes("150 条命中（已截断）"));
+
+            const grepErrCard = byCall("call_grep_err");
+            h.assert.ok(grepErrCard.querySelector(".tool-path").textContent.includes("("));
+            const grepErrBody = openCard(grepErrCard);
+            h.assert.ok(grepErrBody.classList.contains("error"));
+            h.assert.ok(grepErrBody.textContent.includes("invalid_arguments"), grepErrBody.textContent);
+            h.assert.ok(grepErrBody.textContent.includes("正则表达式无效"));
+
+            const globCard = byCall("call_glob_1");
+            h.assert.ok(globCard, "应渲染 glob 工具卡片");
+            h.assert.strictEqual(globCard.querySelector(".tool-name").textContent, "glob");
+            const globPath = globCard.querySelector(".tool-path").textContent;
+            h.assert.ok(globPath.includes("**/*.py"), globPath);
+            h.assert.ok(globPath.includes("2 个文件"), globPath);
+            h.assert.ok(globPath.includes("4ms"), globPath);
+            const globBody = openCard(globCard);
+            h.assert.ok(globBody.textContent.includes("src/a.py"));
+            h.assert.ok(globBody.textContent.includes("src/<img src=x onerror=window.__xss=2>.py"), "文件名按纯文本展示");
+            h.assert.ok(globBody.textContent.includes("共 2 个文件"));
+            h.assert.strictEqual(globBody.querySelectorAll("script, img, b, i").length, 0, "文件名不得当 HTML 注入");
+
+            const longGlobCard = byCall("call_glob_long");
+            h.assert.ok(longGlobCard.querySelector(".tool-path").textContent.includes("210 个文件（已截断）"));
+            const longGlobBody = openCard(longGlobCard).textContent;
+            h.assert.ok(longGlobBody.includes("src/file_000.py"));
+            h.assert.ok(longGlobBody.includes("src/file_199.py"));
+            h.assert.ok(!longGlobBody.includes("src/file_209.py"), "超长文件列表需截断展示");
+            h.assert.ok(longGlobBody.includes("仅显示前 200 个文件"));
+            h.assert.ok(longGlobBody.includes("共 210 个文件（已截断）"));
+            h.assert.ok(longGlobBody.length < 12000, "长文件列表文本需限制长度，实际 " + longGlobBody.length);
+
+            const emptyGlobBody = openCard(byCall("call_glob_empty")).textContent;
+            h.assert.ok(emptyGlobBody.includes("(无匹配文件)"), emptyGlobBody);
+            h.assert.ok(emptyGlobBody.includes("共 0 个文件"), emptyGlobBody);
+
+            const patchCard = byCall("call_patch_1");
+            h.assert.ok(patchCard, "应渲染 patch_file 工具卡片");
+            h.assert.strictEqual(patchCard.querySelector(".tool-name").textContent, "patch_file");
+            const patchPath = patchCard.querySelector(".tool-path").textContent;
+            h.assert.ok(patchPath.includes("src/a.py"), patchPath);
+            h.assert.ok(patchPath.includes("替换 2 处"), patchPath);
+            const patchBody = openCard(patchCard).textContent;
+            h.assert.ok(patchBody.includes("已修改 src/a.py：替换 2 处（全部替换）"), patchBody);
+            h.assert.ok(patchBody.includes("行数：10 → 11"), patchBody);
+            h.assert.ok(patchBody.includes("123 字节"), patchBody);
+            h.assert.ok(patchBody.includes("gbk"), patchBody);
+            h.assert.ok(patchBody.includes("CRLF"), patchBody);
+
+            const patchErrCard = byCall("call_patch_err");
+            h.assert.strictEqual(patchErrCard.querySelector(".tool-path").textContent, "src/b.py");
+            const patchErrBody = openCard(patchErrCard);
+            h.assert.ok(patchErrBody.classList.contains("error"));
+            h.assert.ok(patchErrBody.textContent.includes("patch_target_not_unique"), patchErrBody.textContent);
+            h.assert.ok(patchErrBody.textContent.includes("第 3、7 行"));
+            h.assert.ok(patchErrBody.textContent.includes('"line_numbers"'));
+            """,
+            initial_state={
+                "version": "0.14.0",
+                "model": "deepseek-chat",
+                "model_display": "DeepSeek Chat",
+                "workspace": "C:/demo/workspace",
+                "default_workspace": "C:/demo/workspace",
+                "tools": [],
+                "jobs": [],
+                "subagents": [],
+                "sessions": [],
+                "workspace_groups": [],
+                "running_sessions": [],
+                "task": None,
+                "session": {
+                    "id": "sess_code_tools",
+                    "title": "代码工具时间线",
+                    "has_content": True,
+                    "workspace": "C:/demo/workspace",
+                    "transcript": transcript,
+                },
+            },
+        )
+
+
 def json_text(node) -> str:
     return json.dumps(node, ensure_ascii=False)
 

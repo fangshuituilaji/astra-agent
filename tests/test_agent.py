@@ -215,6 +215,9 @@ class AgentTestCase(unittest.IsolatedAsyncioTestCase):
                 "read_skill_resource",
                 "web_search",
                 "fetch_url",
+                "grep",
+                "glob",
+                "patch_file",
             ],
         )
         event_types = [event.type for event in task.events]
