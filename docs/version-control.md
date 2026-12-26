@@ -73,7 +73,7 @@
 - **界面字体对齐 Claude**（修改 `static/styles.css`、`.gitignore`，新增 `tools/extract_claude_fonts.py`、`static/vendor/fonts/README.md`、`tests/test_typography.py`；卡片 `v0.14.0-界面字体对齐Claude`）：
   - **同款离线字体**：全界面改用 Anthropic Sans（界面/正文）与 Anthropic Mono（代码/日志），中文回退 PingFang SC / Microsoft YaHei，KaTeX 字体不变；字体由本机提取脚本从本机 Claude 桌面版安装包提取到 `static/vendor/fonts/`，`.woff2` 被 `.gitignore` 排除、不入库不推送，缺失时自动回退系统字体。
 - **合并后修复**：`tests/test_compaction.py` 路由用例的固定阈值从 `10000` 调整为 `12000`，适配新增 5 个内置工具后系统提示词与工具定义基线增长（校验下限 `baseline + 4096` 超出 10000）。
-- **验收实测修复**：`web_search` / `fetch_url` 对非 ASCII/含空白的无效 `DEEPSEEK_API_KEY`（如 `.env` 占位文案）不再触发 `UnicodeEncodeError`，改为返回 `web_tools_invalid_api_key` 且不发起请求；`/api/web-tools/config` 对无效 Key 报告未配置，设置面板提示重新填写。设置弹窗配色由 Claude 暖灰/蓝改为复用应用主题变量（`--tonal`/`--tonal-hover`/`--accent`/`--ink`/`--line`/`--green`/`--red`/`--amber`），与晨雾主题一致。
+- **验收实测修复**：`web_search` / `fetch_url` 对非 ASCII/含空白的无效 `DEEPSEEK_API_KEY`（如 `.env` 占位文案）不再触发 `UnicodeEncodeError`，改为返回 `web_tools_invalid_api_key` 且不发起请求；`/api/web-tools/config` 对无效 Key 报告未配置，设置面板提示重新填写。设置弹窗配色由 Claude 暖灰/蓝改为复用应用主题变量（`--tonal`/`--tonal-hover`/`--accent`/`--ink`/`--line`/`--green`/`--red`/`--amber`），与晨雾主题一致。**「模型与思考」弹层对齐 Claude：主模型单列（仅名称、选中蓝色勾选，不添加 `1M context window` 等副标题）、`Effort` / `压缩模型` / `标题模型` 三行右侧当前值 + 左侧子菜单（Effort 档位带说明与「推荐」标签）；修复勾选 SVG 未设置尺寸导致勾选不可见。**
 
 ---
 

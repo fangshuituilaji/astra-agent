@@ -46,9 +46,17 @@
   const pickerGatewayText = $("pickerGatewayText");
   const modelPickerMenu = $("modelPickerMenu");
   const modelPickerList = $("modelPickerList");
-  const modelEffortSection = $("modelEffortSection");
-  const modelEffortSeg = $("modelEffortSeg");
+  const modelEffortRow = $("modelEffortRow");
+  const modelEffortValue = $("modelEffortValue");
+  const modelEffortSubmenu = $("modelEffortSubmenu");
+  const modelEffortList = $("modelEffortList");
+  const compactionModelRow = $("compactionModelRow");
+  const compactionModelValue = $("compactionModelValue");
+  const compactionModelSubmenu = $("compactionModelSubmenu");
   const compactionModelList = $("compactionModelList");
+  const titleModelRow = $("titleModelRow");
+  const titleModelValue = $("titleModelValue");
+  const titleModelSubmenu = $("titleModelSubmenu");
   const titleModelList = $("titleModelList");
   const permissionPicker = $("permissionPicker");
   const permissionPickerTrigger = $("permissionPickerTrigger");
@@ -291,6 +299,7 @@
   let refreshingModels = false;
   let savingModels = false;
   let pickerOpen = false;
+  let activeModelSubmenu = null;
   let workspaceOpen = false;
   let toolsModalOpen = false;
   let activeToolsTab = "builtin";
@@ -4307,42 +4316,111 @@
     if (permissionOpen) fitComposerPopoverAboveTrigger(permissionPickerMenu, permissionPickerTrigger, 360);
   }
 
+  function closeModelSubmenus() {
+    activeModelSubmenu = null;
+    [
+      [modelEffortSubmenu, modelEffortRow],
+      [compactionModelSubmenu, compactionModelRow],
+      [titleModelSubmenu, titleModelRow],
+    ].forEach(([menuEl, rowEl]) => {
+      if (menuEl) menuEl.hidden = true;
+      if (rowEl) {
+        rowEl.classList.remove("active");
+        rowEl.setAttribute("aria-expanded", "false");
+      }
+    });
+  }
+
+  function openModelSubmenu(name) {
+    const targets = {
+      effort: [modelEffortSubmenu, modelEffortRow],
+      compaction: [compactionModelSubmenu, compactionModelRow],
+      title: [titleModelSubmenu, titleModelRow],
+    };
+    if (activeModelSubmenu === name) {
+      closeModelSubmenus();
+      return;
+    }
+    closeModelSubmenus();
+    const target = targets[name];
+    if (!target || !target[0] || !target[1]) return;
+    activeModelSubmenu = name;
+    target[0].hidden = false;
+    target[1].classList.add("active");
+    target[1].setAttribute("aria-expanded", "true");
+  }
+
   function closeModelPicker() {
     pickerOpen = false;
+    closeModelSubmenus();
     if (modelPicker) modelPicker.classList.remove("open");
     if (modelPickerMenu) modelPickerMenu.hidden = true;
     if (modelPickerTrigger) modelPickerTrigger.setAttribute("aria-expanded", "false");
   }
 
-  function renderEffortSegmented(model) {
-    if (!modelEffortSection || !modelEffortSeg) return;
+  const EFFORT_DESCRIPTIONS = {
+    none: "关闭思考，直接回答",
+    low: "简单问题的快速回复",
+    medium: "轻量、日常的任务",
+    high: "日常任务的平衡选择",
+    xhigh: "更复杂、细致的任务",
+    max: "最难的问题，耗时最长",
+  };
+
+  function renderEffortList(model) {
     const levels = model && Array.isArray(model.reasoning_levels) ? model.reasoning_levels : [];
+    const activeEffort = levels.length
+      ? (model.active_effort || (lastModelState && lastModelState.reasoning_effort) || levels[0])
+      : "";
+    if (modelEffortValue) modelEffortValue.textContent = activeEffort ? formatEffortLabel(activeEffort) || "—" : "—";
+    if (modelEffortRow) {
+      modelEffortRow.hidden = !levels.length;
+      modelEffortRow.disabled = !levels.length;
+    }
+    if (!modelEffortList) return;
+    modelEffortList.innerHTML = "";
     if (!levels.length) {
-      modelEffortSection.hidden = true;
-      modelEffortSeg.innerHTML = "";
+      if (activeModelSubmenu === "effort") closeModelSubmenus();
       return;
     }
-    modelEffortSection.hidden = false;
-    modelEffortSeg.innerHTML = `<span class="seg-ink" aria-hidden="true"></span>`;
-    const activeEffort = model.active_effort || (lastModelState && lastModelState.reasoning_effort) || levels[0];
     levels.forEach((level) => {
+      const isActive = level === activeEffort;
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.setAttribute("role", "radio");
-      const isActive = level === activeEffort;
-      btn.className = isActive ? "active" : "";
+      btn.className = `mp-item mp-subitem${isActive ? " active" : ""}`;
+      btn.setAttribute("role", "menuitemradio");
       btn.setAttribute("aria-checked", String(isActive));
       btn.dataset.effort = level;
-      btn.textContent = level === "none" ? "None" : formatEffortLabel(level);
       btn.title = level === "none" ? "关闭思考" : `思考强度：${formatEffortLabel(level)}`;
+      const main = document.createElement("span");
+      main.className = "mp-subitem-main";
+      const title = document.createElement("span");
+      title.className = "mp-subitem-title";
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "mp-item-name";
+      nameSpan.textContent = formatEffortLabel(level);
+      title.appendChild(nameSpan);
+      if (level === "high") {
+        const badge = document.createElement("span");
+        badge.className = "mp-recommend";
+        badge.textContent = "推荐";
+        title.appendChild(badge);
+      }
+      const desc = document.createElement("span");
+      desc.className = "mp-subitem-desc";
+      desc.textContent = EFFORT_DESCRIPTIONS[level] || "";
+      main.append(title, desc);
+      const check = document.createElement("span");
+      check.className = "mp-item-check";
+      check.innerHTML = icon("check");
+      btn.append(main, check);
       btn.addEventListener("click", (event) => {
         event.stopPropagation();
         if (running || savingModels || refreshingModels) return;
         saveModelSelection({ reasoning_effort: level });
       });
-      modelEffortSeg.appendChild(btn);
+      modelEffortList.appendChild(btn);
     });
-    requestAnimationFrame(() => moveSlidingInk(modelEffortSeg, ".seg-ink", "button.active"));
   }
 
   function renderAuxiliaryModelList(models, selection, group, container) {
@@ -4439,6 +4517,16 @@
         pickerGatewayText.textContent = "直连配置";
       }
     }
+    if (compactionModelValue) {
+      compactionModelValue.textContent = data.compaction_follows_main
+        ? "跟随主模型"
+        : (data.compaction_model_display || data.compaction_model || "跟随主模型");
+    }
+    if (titleModelValue) {
+      titleModelValue.textContent = data.title_follows_main
+        ? "跟随主模型"
+        : (data.title_model_display || data.title_model || "跟随主模型");
+    }
 
     modelPickerList.innerHTML = "";
     if (!models.length) {
@@ -4446,7 +4534,7 @@
       empty.className = "mp-empty";
       empty.textContent = "暂无可用模型，请启动 Magpie 后点击刷新。";
       modelPickerList.appendChild(empty);
-      renderEffortSegmented(null);
+      renderEffortList(null);
       renderAuxiliaryModelList([], selection, "compaction", compactionModelList);
       renderAuxiliaryModelList([], selection, "title", titleModelList);
       return;
@@ -4454,16 +4542,8 @@
 
     const magpieModels = models.filter((item) => item.source === "magpie");
     const directModels = models.filter((item) => item.source !== "magpie");
-    const showGroupHeaders = magpieModels.length > 0 && directModels.length > 0;
 
-    const appendRows = (groupLabel, items) => {
-      if (!items.length) return;
-      if (showGroupHeaders) {
-        const heading = document.createElement("div");
-        heading.className = "mp-group-label";
-        heading.textContent = groupLabel;
-        modelPickerList.appendChild(heading);
-      }
+    const appendRows = (items) => {
       items.forEach((item) => {
         const key = encodeModelOption(item.source, item.id);
         const isActive = key === activeKey;
@@ -4482,14 +4562,6 @@
         nameSpan.textContent = item.label || item.display_name || item.id;
         mainSpan.appendChild(nameSpan);
 
-        const effortText = formatEffortLabel(item.active_effort);
-        if (effortText) {
-          const effSpan = document.createElement("span");
-          effSpan.className = "mp-item-effort";
-          effSpan.textContent = effortText;
-          mainSpan.appendChild(effSpan);
-        }
-
         const checkSpan = document.createElement("span");
         checkSpan.className = "mp-item-check";
         checkSpan.innerHTML = icon("check");
@@ -4506,11 +4578,11 @@
       });
     };
 
-    appendRows("Magpie 本地网关", magpieModels);
-    appendRows(".env 直连配置", directModels);
+    appendRows(magpieModels);
+    appendRows(directModels);
 
     const activeModel = models.find((m) => encodeModelOption(m.source, m.id) === activeKey) || models[0];
-    renderEffortSegmented(activeModel);
+    renderEffortList(activeModel);
     renderAuxiliaryModelList(models, selection, "compaction", compactionModelList);
     renderAuxiliaryModelList(models, selection, "title", titleModelList);
   }
@@ -4522,11 +4594,11 @@
     setCtxPopoverOpen(false);
     setPermissionOpen(false);
     pickerOpen = true;
+    closeModelSubmenus();
     modelPicker.classList.add("open");
     modelPickerMenu.hidden = false;
     fitComposerPopoverAboveTrigger(modelPickerMenu, modelPickerTrigger, 500);
     modelPickerTrigger.setAttribute("aria-expanded", "true");
-    requestAnimationFrame(() => moveSlidingInk(modelEffortSeg, ".seg-ink", "button.active"));
   }
 
   function toggleModelPicker() {
@@ -7082,6 +7154,20 @@
     if (modelPickerMenu) {
       modelPickerMenu.addEventListener("click", (event) => event.stopPropagation());
     }
+    [
+      [modelEffortRow, "effort"],
+      [compactionModelRow, "compaction"],
+      [titleModelRow, "title"],
+    ].forEach(([row, name]) => {
+      if (!row) return;
+      row.addEventListener("click", (event) => {
+        event.stopPropagation();
+        openModelSubmenu(name);
+      });
+    });
+    [modelEffortSubmenu, compactionModelSubmenu, titleModelSubmenu].forEach((menuEl) => {
+      if (menuEl) menuEl.addEventListener("click", (event) => event.stopPropagation());
+    });
     if (permissionPickerTrigger) {
       permissionPickerTrigger.addEventListener("click", (event) => {
         event.stopPropagation();

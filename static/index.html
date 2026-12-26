@@ -243,24 +243,42 @@
                     <svg class="chip-caret"><use href="#chevronDown"/></svg>
                   </button>
                   <div class="composer-popover model-picker-menu" id="modelPickerMenu" role="menu" hidden>
-                    <div class="mp-header">
-                      <span>模型与思考</span>
-                      <span class="mp-gateway-mini" id="pickerGatewayText"></span>
-                      <button class="mp-refresh-btn" id="refreshModels" type="button" title="刷新 Magpie 模型列表" aria-label="刷新 Magpie 模型列表">
-                        <svg><use href="#refresh"/></svg>
+                    <div class="mp-main-panel">
+                      <div class="mp-header">
+                        <span class="mp-title">模型与思考</span>
+                        <span class="mp-gateway-mini" id="pickerGatewayText"></span>
+                        <button class="mp-refresh-btn" id="refreshModels" type="button" title="刷新 Magpie 模型列表" aria-label="刷新 Magpie 模型列表">
+                          <svg><use href="#refresh"/></svg>
+                        </button>
+                      </div>
+                      <div class="mp-list" id="modelPickerList"></div>
+                      <div class="mp-divider" aria-hidden="true"></div>
+                      <button class="mp-nav-row" id="modelEffortRow" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="modelEffortSubmenu">
+                        <span class="mp-nav-label">Effort</span>
+                        <span class="mp-nav-value"><span class="mp-nav-current" id="modelEffortValue">—</span><svg class="mp-nav-chevron"><use href="#chevronRight"/></svg></span>
                       </button>
+                      <button class="mp-nav-row" id="compactionModelRow" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="compactionModelSubmenu">
+                        <span class="mp-nav-label">压缩模型</span>
+                        <span class="mp-nav-value"><span class="mp-nav-current" id="compactionModelValue">跟随主模型</span><svg class="mp-nav-chevron"><use href="#chevronRight"/></svg></span>
+                      </button>
+                      <button class="mp-nav-row" id="titleModelRow" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="titleModelSubmenu">
+                        <span class="mp-nav-label">标题模型</span>
+                        <span class="mp-nav-value"><span class="mp-nav-current" id="titleModelValue">跟随主模型</span><svg class="mp-nav-chevron"><use href="#chevronRight"/></svg></span>
+                      </button>
+                      <div class="model-hint" id="modelHint" hidden></div>
                     </div>
-                    <div class="mp-section-label">主对话模型</div>
-                    <div class="mp-list" id="modelPickerList"></div>
-                    <div class="mp-effort-section" id="modelEffortSection" hidden>
-                      <div class="mp-section-label">思考强度（Effort）</div>
-                      <div class="mp-effort-seg" id="modelEffortSeg" role="radiogroup" aria-label="思考强度"></div>
+                    <div class="mp-submenu" id="modelEffortSubmenu" role="menu" aria-label="Effort" hidden>
+                      <div class="mp-submenu-desc">Effort 越高，回复越深入，但耗时与 Token 消耗也越多。</div>
+                      <div class="mp-list" id="modelEffortList"></div>
                     </div>
-                    <div class="mp-section-label">压缩模型</div>
-                    <div class="mp-list mp-summary-list" id="compactionModelList"></div>
-                    <div class="mp-section-label">标题模型</div>
-                    <div class="mp-list mp-summary-list" id="titleModelList"></div>
-                    <div class="model-hint" id="modelHint" hidden></div>
+                    <div class="mp-submenu" id="compactionModelSubmenu" role="menu" aria-label="压缩模型" hidden>
+                      <div class="mp-submenu-desc">用于上下文压缩的辅助模型，不影响主对话与标题生成。</div>
+                      <div class="mp-list mp-summary-list" id="compactionModelList"></div>
+                    </div>
+                    <div class="mp-submenu" id="titleModelSubmenu" role="menu" aria-label="标题模型" hidden>
+                      <div class="mp-submenu-desc">用于新会话自动生成标题的辅助模型。</div>
+                      <div class="mp-list mp-summary-list" id="titleModelList"></div>
+                    </div>
                   </div>
                 </div>
 

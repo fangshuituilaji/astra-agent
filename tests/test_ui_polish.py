@@ -555,6 +555,144 @@ class SidebarComposerAestheticTests(unittest.TestCase):
         )
 
 
+class ModelPickerClaudeDesignTests(unittest.TestCase):
+    def test_static_menu_uses_claude_rows_and_submenus_without_context_subtitles(self):
+        tree = _parse_html_tree(INDEX_HTML.read_text(encoding="utf-8"))
+        menu = _find_by_id(tree, "modelPickerMenu")
+        self.assertIsNotNone(menu)
+        assert menu is not None
+        for node_id in (
+            "modelPickerList",
+            "modelEffortRow",
+            "modelEffortValue",
+            "modelEffortSubmenu",
+            "modelEffortList",
+            "compactionModelRow",
+            "compactionModelValue",
+            "compactionModelSubmenu",
+            "compactionModelList",
+            "titleModelRow",
+            "titleModelValue",
+            "titleModelSubmenu",
+            "titleModelList",
+        ):
+            self.assertIsNotNone(_find_by_id(menu, node_id), f"模型菜单缺少 {node_id}")
+        menu_text = json.dumps(menu, ensure_ascii=False)
+        self.assertIn("Effort", menu_text)
+        self.assertIn("压缩模型", menu_text)
+        self.assertIn("标题模型", menu_text)
+        self.assertNotIn("context window", menu_text.lower())
+        self.assertNotIn("思考强度（Effort）", menu_text)
+        self.assertIsNone(_find_by_id(menu, "modelEffortSeg"))
+        self.assertIn("calc(100% + 10px)", STYLES)
+        self.assertIn(".mp-submenu {", STYLES)
+        self.assertIn(".mp-item-check svg { width: 100%; height: 100%;", STYLES)
+        self.assertNotIn(".mp-effort-seg", STYLES)
+        self.assertNotIn(".mp-group-label", STYLES)
+
+    def test_runtime_effort_and_auxiliary_submenus_switch_and_save(self):
+        models = [
+            {
+                "id": "kimi-k3.2-flash",
+                "source": "magpie",
+                "display_name": "Kimi K3.2 Flash · Kimi Code (China)",
+                "label": "Kimi K3.2 Flash · Kimi Code (China)",
+                "active_effort": "high",
+                "reasoning_levels": ["low", "high", "max"],
+            },
+            {
+                "id": "deepseek-chat",
+                "source": "env",
+                "display_name": "DeepSeek Chat · 直连配置",
+                "label": "DeepSeek Chat · 直连配置",
+                "active_effort": "",
+                "reasoning_levels": [],
+            },
+        ]
+        models_json = json.dumps(models, ensure_ascii=False)
+        run_app_js_scenario(
+            """
+            await h.flushMicrotasks(12);
+            const MODELS = __MODELS__;
+            let lastEffort = "high";
+            let lastCompaction = "follow";
+            const pickerState = () => ({
+              model: "magpie/kimi-k3.2-flash",
+              model_display: "Kimi K3.2 Flash · Kimi Code (China)",
+              reasoning_effort: lastEffort,
+              selection: {
+                main_source: "magpie",
+                main_model: "kimi-k3.2-flash",
+                reasoning_effort: lastEffort,
+                compaction_mode: lastCompaction,
+                compaction_source: lastCompaction === "custom" ? "magpie" : null,
+                compaction_model: lastCompaction === "custom" ? "kimi-k3.2-flash" : null,
+                title_mode: "follow",
+              },
+              models: MODELS.map((m) => (m.id === "kimi-k3.2-flash" ? { ...m, active_effort: lastEffort } : m)),
+              compaction_follows_main: lastCompaction !== "custom",
+              compaction_model_display: lastCompaction === "custom" ? "Kimi K3.2 Flash · Kimi Code (China)" : "跟随主模型",
+              title_follows_main: true,
+              title_model_display: "跟随主模型",
+              magpie: { enabled: true, connected: true, model_count: 2 },
+            });
+            h.setRoute("GET /api/models", pickerState());
+            const patches = [];
+            h.setRoute("PATCH /api/models/selection", (_url, options) => {
+              const body = JSON.parse((options && options.body) || "{}");
+              patches.push(body);
+              if (body.reasoning_effort) lastEffort = body.reasoning_effort;
+              if (body.compaction_mode) lastCompaction = body.compaction_mode;
+              return pickerState();
+            });
+            h.clickElement(h.doc.getElementById("refreshModels"));
+            await h.flushMicrotasks(16);
+            const doc = h.doc;
+            h.assert.strictEqual(doc.getElementById("pickerEffortLabel").textContent, "· High");
+
+            h.clickElement(doc.getElementById("modelPickerTrigger"));
+            h.assert.strictEqual(doc.getElementById("modelPickerMenu").hidden, false);
+            const rows = Array.from(doc.querySelectorAll("#modelPickerList .mp-item"));
+            h.assert.strictEqual(rows.length, 2, "主模型列表应平铺全部模型");
+            h.assert.ok(rows.every((row) => !row.querySelector(".mp-item-effort")), "模型行不显示副标题或行内 effort");
+            h.assert.ok(rows[0].classList.contains("active") && rows[0].querySelector(".mp-item-check"), "选中模型只用勾选标识");
+            h.assert.strictEqual(doc.getElementById("modelEffortValue").textContent, "High");
+            h.assert.strictEqual(doc.getElementById("compactionModelValue").textContent, "跟随主模型");
+            h.assert.strictEqual(doc.getElementById("titleModelValue").textContent, "跟随主模型");
+
+            h.clickElement(doc.getElementById("modelEffortRow"));
+            h.assert.strictEqual(doc.getElementById("modelEffortSubmenu").hidden, false, "点击 Effort 行展开子菜单");
+            const opts = Array.from(doc.querySelectorAll("#modelEffortList .mp-subitem"));
+            h.assert.deepStrictEqual(opts.map((o) => o.querySelector(".mp-item-name").textContent), ["Low", "High", "Max"]);
+            h.assert.ok(opts[1].classList.contains("active"), "当前 effort 选中");
+            h.assert.ok(opts[1].querySelector(".mp-recommend"), "High 带推荐标签");
+            h.assert.ok(opts[0].querySelector(".mp-subitem-desc").textContent.length > 0, "档位带说明");
+
+            h.clickElement(opts[0]);
+            await h.flushMicrotasks(16);
+            h.assert.strictEqual(patches.length, 1);
+            h.assert.strictEqual(patches[0].reasoning_effort, "low");
+            h.assert.strictEqual(doc.getElementById("modelPickerMenu").hidden, true, "选择后关闭弹层");
+
+            h.clickElement(doc.getElementById("modelPickerTrigger"));
+            h.assert.strictEqual(doc.getElementById("modelPickerMenu").hidden, false);
+            h.assert.strictEqual(doc.getElementById("modelEffortValue").textContent, "Low");
+            h.clickElement(doc.getElementById("compactionModelRow"));
+            h.assert.strictEqual(doc.getElementById("compactionModelSubmenu").hidden, false);
+            h.assert.strictEqual(doc.getElementById("modelEffortSubmenu").hidden, true, "切换子菜单时关闭其他子菜单");
+            const copts = Array.from(doc.querySelectorAll("#compactionModelList .mp-item"));
+            h.assert.ok(copts.some((o) => o.textContent.includes("跟随主模型")));
+            h.assert.ok(copts[0].classList.contains("active"), "跟随主模型为当前选中");
+            h.clickElement(copts[1]);
+            await h.flushMicrotasks(16);
+            h.assert.strictEqual(patches.length, 2);
+            h.assert.strictEqual(patches[1].compaction_mode, "custom");
+            h.assert.strictEqual(patches[1].compaction_source, "magpie");
+            h.assert.strictEqual(patches[1].compaction_model, "kimi-k3.2-flash");
+            """.replace("__MODELS__", models_json),
+        )
+
+
 class WebToolsSettingsPanelTests(unittest.TestCase):
     def test_web_tools_panel_markup_hooks_and_password_input(self):
         html = INDEX_HTML.read_text(encoding="utf-8")
