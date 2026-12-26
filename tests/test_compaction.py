@@ -864,7 +864,7 @@ class CompactionModelRoutingTests(unittest.TestCase):
         self.assertEqual(payload["title_model"], "direct/main-model")
         saved = client.put(
             "/api/compaction/config",
-            json={"enabled": True, "mode": "tokens", "ratio_percent": 50, "max_tokens": 10000},
+            json={"enabled": True, "mode": "tokens", "ratio_percent": 50, "max_tokens": 12000},
         )
         self.assertEqual(saved.status_code, 200, saved.text)
 

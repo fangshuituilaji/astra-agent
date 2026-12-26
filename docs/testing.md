@@ -16,11 +16,13 @@
 - 全量单测：`<平台 Python> -m unittest discover -s tests -q`
 - 假模型端到端服务：终端 1 运行 `<平台 Python> tests/support/fake_openai_server.py 8765`，终端 2 设置隔离 `ASTRA_HOME` 及 `DEEPSEEK_BASE_URL=http://127.0.0.1:8765/v1` 启动 `<平台 Python> -m app.main`。
 
-## 2. 聚焦测试域映射（共 25 个模块）
+## 2. 聚焦测试域映射（共 **32** 个模块）
 
 | 功能域 | 对应代码 | 聚焦测试模块 | 守住的核心底线 |
 |---|---|---|---|
-| 文件、命令、读图与后台任务 | `app/tools/`、`app/attachments.py`、`app/background_jobs.py` | `tests.test_tools`、`tests.test_multimodal_jobs` | 越界/软链拦截、按行流式读取（大文件靠后定位、UTF-8 边界截断、`cat -n` 视图、图片拒绝行号、`asyncio.to_thread`）与按行修改（禁 `mode="read"`、同步写、保留编码/CRLF/BOM/POSIX 权限位、拒改二进制/有损解码、`replace_with_retry` 原子替换）、**Windows 无黑框与 POSIX 独立进程组完整终止**、魔数校验、10 MB 上限、后台任务生命周期 |
+| 文件、命令、读图与后台任务 | `app/tools/`、`app/attachments.py`、`app/background_jobs.py` | `tests.test_tools`、`tests.test_multimodal_jobs` | 越界/软链拦截、按行流式读取（大文件靠后定位、UTF-8 边界截断、`cat -n` 视图、图片拒绝行号、`asyncio.to_thread`）与按行修改（禁 `mode="read"`、同步写、保留编码/CRLF/BOM/POSIX 权限位、拒改二进制/有损解码、`replace_with_retry` 原子替换）、**Windows 无黑框与 POSIX 独立进程组完整终止、Windows 前后台 PowerShell 语法/编码/退出码/进程树与 `pwsh` 优先回退**、魔数校验、10 MB 上限、后台任务生命周期 |
+| **DeepSeek 联网工具与密钥配置** | **`app/tools/web.py`、`app/config.py`、`app/main.py`、`app/tools/registry.py`、`static/`** | **`tests.test_web_tools`、`tests.test_api`、`tests.test_config`** | **`web_search`/`fetch_url` 请求格式与白名单字段、64 KB UTF-8 截断、30s 超时与 408/429/5xx 有界重试、401/402/429/404/5xx 错误码映射、未配置 Key 拒绝发请求、`DEEPSEEK_API_KEY` 复用与 `~/.astra/.env` 单键原子写入/清除、接口/日志/前端零明文 Key、主/子 Agent 注册** |
+| **代码检索与精确编辑** | **`app/tools/search.py`、`app/tools/files.py`、`app/tools/registry.py`、`static/app.js`** | **`tests.test_code_tools`** | **`grep` 正则/include/上下文/排序/上限、`glob` 递归与上限、`patch_file` 唯一匹配/0 处/多处行号/`replace_all`、编码与 CRLF/BOM/GBK 保真、权限位与原子替换、忽略目录/二进制/超 2 MB/越界软链跳过、Auto 越界拒绝与 Bypass 放行、主/子 Agent 注册** |
 | Skills 渐进式披露与触发 | `app/skills.py`、`app/tools/skills.py`、`app/agent.py`、`app/main.py`、`static/` | `tests.test_skills` | 仅扫全局 `~/.agents/skills` 与 `<workspace>/skills`（禁扫 `.agents`）、首轮仅摘要进上下文、跨目录安全只读、技能根目录边界拦截、子 Agent 隔离与 `/` 向上菜单、超大技能目录资源清单上限 200 且不逐文件 `realpath`（`v0.13.6`） |
 | 全局 MCP 客户端与保活 | `app/mcp.py`、`app/tools/mcp.py`、`app/subagents.py`、`app/agent.py`、`app/main.py`、`static/` | `tests.test_mcp` | 仅全局 `mcp.json`、密钥脱敏、`stdio` 无黑框/`Streamable HTTP`/`Legacy SSE`、三大原语与图片多模态、健康探查自动重启、主/子 Agent 调用与停止/插话/退服清理 |
 | **上下文自动压缩与接力** | **`app/compaction.py`、`app/context_usage.py`、`app/agent.py`、`app/model.py`、`app/tasks.py`、`app/main.py`、`static/`** | **`tests.test_compaction`** | **阈值弹窗配置与基础占用下限校验、低占用保缓存、去系统提示词/tools 突出用户原话、工具结束/发新消息前触发、同会话重置、超限报错即停与 `/compact`** |
@@ -30,6 +32,8 @@
 | 对话界面与滚底交互 | `static/index.html`、`static/styles.css`、`static/app.js` | `tests.test_scroll_bottom` | 悬浮「一键回到底部」挂载与层级、`180px` 阈值、瞬间置底恢复跟底、多源同步与空态/切视图隐藏 |
 | **长会话渐进渲染** | **`static/app.js`、`static/styles.css`** | **`tests.test_history_windowing`** | **首屏最近 30 条真实布局置底、恢复屏外渲染优化不漂移、上翻 `120px` 阈值与每批 20 条、锚点视口保持、全部历史终态、短会话、自动跟底、运行中实时追加、完整工具计数与快速切换隔离** |
 | **设置、图标与任务返回交互** | **`static/index.html`、`static/styles.css`、`static/app.js`** | **`tests.test_ui_polish`** | **设置命名一致、精细 SVG 与点击区域、品牌中心线及字号层级、任务返回按钮显隐与状态保留** |
+| **Claude 风格设置页** | **`static/index.html`、`static/styles.css`、`static/app.js`** | **`tests.test_settings_ui`、`tests.test_ui_polish`** | **两栏布局、左导航三组条目与数量徽章、搜索过滤/无匹配/清空恢复、全部既有 `id`/ARIA 钩子保留、六个面板切换与刷新、未保存表单保留、默认权限二次确认、窄窗口媒体查询、离线无外链资源** |
+| **界面字体对齐 Claude** | **`static/styles.css`、`static/vendor/fonts/README.md`、`tools/extract_claude_fonts.py`、`.gitignore`** | **`tests.test_typography`** | **本地 `@font-face` 与 `swap`、Anthropic Sans/Mono 字体栈与中文回退、KaTeX 不受影响、无外链字体、字体文件被 `.gitignore` 排除不入库、提取脚本 asar 解析与文件匹配、字体缺失回退** |
 | 会话持久化、标题与并发 | `app/sessions.py`、`app/tasks.py` | `tests.test_sessions`、`tests.test_concurrent_sessions` | 原子写入、坏文件跳过、**Windows/POSIX 路径语义分组**、手动标题锁、16 并发上限与模型/草稿/停止/删除隔离、新建草稿绑定当前项目且空会话不落盘 |
 | 项目一级实体与侧栏交互 | `app/projects.py`、`app/main.py`、`app/tasks.py`、`app/sessions.py`、`static/` | `tests.test_projects`、`tests.test_sessions`、`tests.test_api`、`tests.test_ui_polish`、`tests.test_reliability_regressions` | 空项目原子持久化与跨重启保留、路径归一化去重、持久化项目与历史分组合并、项目选择/折叠/项目内新建会话交互、长路径省略与异步防重复点击 |
 | 核心可靠性与前端流畅度 | `app/agent.py`、`app/tasks.py`、`app/sessions.py`、`app/background_jobs.py`、`app/mcp.py`、`app/subagents.py`、`static/app.js`、`static/markdown.js` | `tests.test_reliability_regressions` | Agent 停止/失败后的协议交替与部分回复保留、手动压缩占用互斥、后台监控异常清理进程树、MCP 写入总超时/单行上限/资源分页、子 Agent 初始化失败释放槽位、前端思考增量 rAF 合批、会话与日志竞态隔离及未闭合 Markdown 线性处理 |

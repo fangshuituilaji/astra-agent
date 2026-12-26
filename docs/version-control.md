@@ -18,6 +18,7 @@
 
 | 版本 | 日期 | 状态 | 核心主题 |
 |---|---|---|---|
+| `v0.14.0` | 2026-12-26 | 开发中 | 科研 Agent 工具与界面升级：DeepSeek 联网搜索/网页抓取工具与设置密钥面板（复用 `DEEPSEEK_API_KEY`）、`grep`/`glob`/`patch_file` 代码检索与精确编辑工具、Windows 前后台命令切换 PowerShell 语义、设置弹窗 1:1 对齐 Claude 两栏风格、界面字体替换为 Claude 同款 Anthropic Sans / Anthropic Mono（字体仅本机提取、不入库） |
 | `v0.13.6` | 2026-12-25 | 已发布 | 项目一级实体与项目内新建会话：空项目持久化、项目列表与历史分组合并、项目名称点击打开、独立折叠箭头、项目内新建会话、新建草稿绑定当前项目；修复超大 Skills 目录资源枚举阻塞事件循环导致的桌面端「后台服务启动超时」；全局代码精简、删除全部代码注释并优化状态接口与启动性能 |
 | `v0.13.5` | 2026-12-25 | 已发布 | 更新提醒重复弹出与权限文字下伸遮挡修复：下载/安装/失败期间清除并隐藏更新提醒，恢复 `Bypass Permission` 中 `y` 下伸笔画的完整显示 |
 | `v0.13.4` | 2026-12-24 | 已发布 | 侧栏项目（工作目录）分组固定按建立时间排序：最新建立的项目在最上面、最早建立的在最下面（组建立时间取组内最早会话 `created_at` 倒序，同值按 `workspace_key` 确定性排序），不再因会话实时活动、任务结束或新增会话而在组间换位；组内会话仍按最近更新时间倒序 |
@@ -52,6 +53,26 @@
 | `v0.2.1` | 2026-12-12 | 已发布 | 修复桌面端命令工具弹出黑框窗口与 AI 输出文本无法选择复制的问题 |
 | `v0.2.0` | 2026-12-12 | 已发布 | Markdown 安全渲染、静态资源防缓存、多目录持久化会话、自动/手动标题、`.myagent` 统一与 Windows 安装包 |
 | `v0.1.0` | 2026-12-10 | 已发布 | 本地工作台闭环、思考流式分段摘要与原生桌面启动器 |
+
+---
+
+### v0.14.0（2026-12-26 · 开发中）
+
+- **DeepSeek 联网工具与密钥配置**（新增 `app/tools/web.py`、`tests/test_web_tools.py`；修改 `app/config.py`、`app/tools/registry.py`、`app/main.py`、`static/`；卡片 `v0.14.0-DeepSeek联网工具`）：
+  - **联网工具**：新增 `web_search`（`POST /v1/tools/search`）与 `fetch_url`（`POST /v1/tools/fetch`）两个内置工具，主 Agent 与子 Agent 均可用；结果字段白名单精简、64 KB UTF-8 边界截断，超时/重试/错误码映射与脱敏按卡片执行。
+  - **密钥复用与面板**：复用 `~/.astra/.env` / 环境变量中的 `DEEPSEEK_API_KEY`，设置弹窗新增「联网工具」面板（密码输入、显示/隐藏、保存、清除、掩码预览、即时生效）；新增 `GET/PUT/DELETE /api/web-tools/config`，任何接口、日志与前端均不回显完整 Key。
+- **代码检索与精确编辑工具**（新增 `app/tools/search.py`、`tests/test_code_tools.py`；修改 `app/tools/registry.py`、`static/app.js`；卡片 `v0.14.0-代码检索与精确编辑工具`）：
+  - **grep / glob / patch_file**：只读正则检索（include/大小写/上下文/结果上限与 64 KB 截断）、glob 递归匹配（`**`、`{a,b}`、排序与上限）、精确字面片段替换（唯一匹配、`replace_all`、多处时附命中行号）；默认跳过忽略目录/二进制/超 2 MB 文件与越界符号链接。
+  - **保真与边界**：复用 `resolve_path` 真实路径边界（Auto 越界拒绝、Bypass 放行），`patch_file` 保留原编码/换行风格/POSIX 权限位并同目录原子替换；新增工具采用精简 JSON Schema 控制上下文基线。
+- **Windows PowerShell 命令执行语义**（修改 `app/tools/commands.py`、`app/background_jobs.py` 与既有命令测试；原地修订 `v0.7.0-前台命令工具` 卡片第 7 节）：
+  - **前台与后台统一**：Windows 优先 `pwsh`、回退 `powershell.exe`，参数 `-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command`，注入 UTF-8 输出引导与退出码守卫；POSIX 保持 `/bin/sh -c` 与独立进程组。
+  - **进程树**：保留无黑框与 `taskkill /F /T /PID`，并在其后按 Toolhelp 快照补杀漏网后代进程，修复 PowerShell 启动较慢导致的提前停止竞态。
+- **设置页对齐 Claude**（修改 `static/index.html`、`static/styles.css`、`static/app.js`，新增 `tests/test_settings_ui.py`；卡片 `v0.14.0-设置页对齐Claude`）：
+  - **两栏布局**：宽幅圆角卡片 + 左导航（搜索框真实过滤 + 通用/扩展/应用三组 + 图标与徽章）+ 右内容区独立滚动；六个既有面板改为分区标题 + 左标签右控件的 Claude 设置行风格，蓝色胶囊开关与浅灰圆角控件，保留全部既有 `id`/`data-*` 钩子与功能。
+  - **窄窗口适配**：按 820/620/520px 三档收窄左栏或顶部横向换行，无横向溢出。
+- **界面字体对齐 Claude**（修改 `static/styles.css`、`.gitignore`，新增 `tools/extract_claude_fonts.py`、`static/vendor/fonts/README.md`、`tests/test_typography.py`；卡片 `v0.14.0-界面字体对齐Claude`）：
+  - **同款离线字体**：全界面改用 Anthropic Sans（界面/正文）与 Anthropic Mono（代码/日志），中文回退 PingFang SC / Microsoft YaHei，KaTeX 字体不变；字体由本机提取脚本从本机 Claude 桌面版安装包提取到 `static/vendor/fonts/`，`.woff2` 被 `.gitignore` 排除、不入库不推送，缺失时自动回退系统字体。
+- **合并后修复**：`tests/test_compaction.py` 路由用例的固定阈值从 `10000` 调整为 `12000`，适配新增 5 个内置工具后系统提示词与工具定义基线增长（校验下限 `baseline + 4096` 超出 10000）。
 
 ---
 
