@@ -150,15 +150,20 @@ def sanitize_loaded_transcript(transcript: list[dict[str, Any]]) -> list[dict[st
     for raw in transcript:
         if not isinstance(raw, dict):
             continue
-        item = copy.deepcopy(raw)
-        if item.get("kind") == "tool" and item.get("status") == "running":
+        kind = raw.get("kind")
+        status = raw.get("status")
+        if kind == "tool" and status == "running":
+            item = dict(raw)
             item["status"] = "stopped"
             item["error"] = {"code": "stopped", "message": "上次运行已中断。"}
-        elif item.get("kind") == "thinking":
+        elif kind == "thinking":
+            item = dict(raw)
             item.pop("summaries", None)
             item.pop("summary_status", None)
-            if item.get("status") == "streaming":
+            if status == "streaming":
                 item["status"] = "stopped"
+        else:
+            item = raw
         cleaned.append(item)
     return cleaned
 
@@ -184,7 +189,7 @@ def repair_unclosed_tool_calls(
             index += 1
             continue
 
-        item = copy.deepcopy(raw)
+        item = raw
         repaired.append(item)
         index += 1
 
@@ -213,9 +218,8 @@ def repair_unclosed_tool_calls(
                 continue
             if nxt.get("role") != "tool":
                 break
-            nxt_copy = copy.deepcopy(nxt)
-            repaired.append(nxt_copy)
-            nxt_id = str(nxt_copy.get("tool_call_id") or "").strip()
+            repaired.append(nxt)
+            nxt_id = str(nxt.get("tool_call_id") or "").strip()
             if nxt_id:
                 answered.add(nxt_id)
             index += 1

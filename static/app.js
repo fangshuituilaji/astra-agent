@@ -1963,15 +1963,7 @@
       }
       closeEvents();
       closeSlashMenu();
-      taskId = null;
-      turnHasOutput = false;
-      clearStreamingMessages();
-      toolCards.clear();
-      thinkingCards.clear();
-      renderedSteerIds.clear();
-      renderedCompactionKeys.clear();
-      resetHistoryWindow();
-      messagesEl.innerHTML = "";
+      resetChatViewState();
       if (state.session && state.session.workspace) {
         applyWorkspaceValue(state.session.workspace);
       }
@@ -2006,15 +1998,7 @@
       sessionDrafts.delete(sessionId);
       if (sessionId === activeSessionId) {
         closeEvents();
-        taskId = null;
-        turnHasOutput = false;
-        clearStreamingMessages();
-        toolCards.clear();
-        thinkingCards.clear();
-        renderedSteerIds.clear();
-        renderedCompactionKeys.clear();
-        resetHistoryWindow();
-        messagesEl.innerHTML = "";
+        resetChatViewState();
         if (Array.isArray(state.models)) {
           applyModelState(state);
         }
@@ -3063,6 +3047,18 @@
     streamingRenderCostMs = 0;
     renderContextRing();
     scrollBottom(wasNearBottom);
+  }
+
+  function resetChatViewState() {
+    taskId = null;
+    turnHasOutput = false;
+    clearStreamingMessages();
+    toolCards.clear();
+    thinkingCards.clear();
+    renderedSteerIds.clear();
+    renderedCompactionKeys.clear();
+    resetHistoryWindow();
+    messagesEl.innerHTML = "";
   }
 
   function clearStreamingMessages() {
@@ -5901,15 +5897,7 @@
       if (serverTask.task_id === taskId) return;
       closeEvents();
       closeSlashMenu();
-      taskId = null;
-      turnHasOutput = false;
-      clearStreamingMessages();
-      toolCards.clear();
-      thinkingCards.clear();
-      renderedSteerIds.clear();
-      renderedCompactionKeys.clear();
-      resetHistoryWindow();
-      messagesEl.innerHTML = "";
+      resetChatViewState();
       if (state.session && state.session.workspace) {
         applyWorkspaceValue(state.session.workspace);
       }

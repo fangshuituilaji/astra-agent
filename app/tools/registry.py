@@ -6,6 +6,7 @@ import json
 import logging
 import time
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any, Awaitable, Callable, Iterable
 
 from pydantic import BaseModel, ValidationError
@@ -20,6 +21,11 @@ logger = logging.getLogger("myagent.tools")
 Handler = Callable[[Any, ToolContext], Awaitable[dict[str, Any]]]
 
 
+@lru_cache(maxsize=None)
+def _model_json_schema(model_cls: type[BaseModel]) -> dict[str, Any]:
+    return model_cls.model_json_schema()
+
+
 @dataclass(frozen=True)
 class ToolSpec:
     name: str
@@ -28,11 +34,14 @@ class ToolSpec:
     handler: Handler
     json_schema: dict[str, Any] | None = None
 
+    def raw_schema(self) -> dict[str, Any]:
+        if self.json_schema is not None:
+            return self.json_schema
+        return _model_json_schema(self.args_model)
+
     @property
     def parameters(self) -> dict[str, Any]:
-        if self.json_schema is not None:
-            return copy.deepcopy(self.json_schema)
-        return self.args_model.model_json_schema()
+        return copy.deepcopy(self.raw_schema())
 
 
 def _canonicalize_json(value: Any) -> Any:
@@ -77,7 +86,7 @@ class ToolRegistry:
                     "function": {
                         "name": spec.name,
                         "description": spec.description,
-                        "parameters": _canonicalize_json(spec.parameters),
+                        "parameters": _canonicalize_json(spec.raw_schema()),
                     },
                 }
                 for spec in self._specs.values()

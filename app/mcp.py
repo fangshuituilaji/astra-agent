@@ -437,6 +437,13 @@ class McpConfigStore:
         atomic_write_text(target, serialized)
 
 
+def _notification_payload(method: str, params: dict[str, Any] | None) -> dict[str, Any]:
+    payload: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
+    if params is not None:
+        payload["params"] = params
+    return payload
+
+
 class _SseEventParser:
     def __init__(self) -> None:
         self._event_name = "message"
@@ -771,10 +778,7 @@ class StdioMcpTransport(_BaseMcpTransport):
         method: str,
         params: dict[str, Any] | None = None,
     ) -> None:
-        payload: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
-        if params is not None:
-            payload["params"] = params
-        await self._write_json(payload)
+        await self._write_json(_notification_payload(method, params))
 
     async def close(self) -> None:
         self._eof = True
@@ -981,11 +985,8 @@ class StreamableHttpTransport(_BaseMcpTransport):
         method: str,
         params: dict[str, Any] | None = None,
     ) -> None:
-        payload: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
-        if params is not None:
-            payload["params"] = params
         await asyncio.wait_for(
-            self._post_rpc(payload, expect_response=False),
+            self._post_rpc(_notification_payload(method, params), expect_response=False),
             timeout=5.0,
         )
 
@@ -1210,10 +1211,7 @@ class LegacySseTransport(_BaseMcpTransport):
         method: str,
         params: dict[str, Any] | None = None,
     ) -> None:
-        payload: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
-        if params is not None:
-            payload["params"] = params
-        await self._post_message(payload)
+        await self._post_message(_notification_payload(method, params))
 
     async def close(self) -> None:
         self._closed = True
@@ -1326,6 +1324,16 @@ async def _handshake_and_discover(
         resources=resources,
         prompts=prompts,
     )
+
+
+async def _discover_or_close(
+    transport: _BaseMcpTransport, timeout: float
+) -> _DiscoveredCapabilities:
+    try:
+        return await _handshake_and_discover(transport, timeout=timeout)
+    except Exception:
+        await transport.close()
+        raise
 
 
 class McpServerSupervisor:
@@ -1518,40 +1526,19 @@ class McpServerSupervisor:
                 cwd=cfg.cwd,
                 secrets=self._secrets,
             )
-            try:
-                discovered = await _handshake_and_discover(
-                    transport, timeout=cfg.timeout_seconds
-                )
-                return transport, discovered
-            except Exception:
-                await transport.close()
-                raise
+            return transport, await _discover_or_close(transport, cfg.timeout_seconds)
 
         if cfg.transport == "streamable_http":
             transport = StreamableHttpTransport(
                 url=cfg.url or "", headers=cfg.headers, secrets=self._secrets
             )
-            try:
-                discovered = await _handshake_and_discover(
-                    transport, timeout=cfg.timeout_seconds
-                )
-                return transport, discovered
-            except Exception:
-                await transport.close()
-                raise
+            return transport, await _discover_or_close(transport, cfg.timeout_seconds)
 
         if cfg.transport == "sse":
             transport = LegacySseTransport(
                 url=cfg.url or "", headers=cfg.headers, secrets=self._secrets
             )
-            try:
-                discovered = await _handshake_and_discover(
-                    transport, timeout=cfg.timeout_seconds
-                )
-                return transport, discovered
-            except Exception:
-                await transport.close()
-                raise
+            return transport, await _discover_or_close(transport, cfg.timeout_seconds)
 
         sh_transport = StreamableHttpTransport(
             url=cfg.url or "", headers=cfg.headers, secrets=self._secrets
@@ -1572,14 +1559,7 @@ class McpServerSupervisor:
         sse_transport = LegacySseTransport(
             url=cfg.url or "", headers=cfg.headers, secrets=self._secrets
         )
-        try:
-            discovered = await _handshake_and_discover(
-                sse_transport, timeout=cfg.timeout_seconds
-            )
-            return sse_transport, discovered
-        except Exception:
-            await sse_transport.close()
-            raise
+        return sse_transport, await _discover_or_close(sse_transport, cfg.timeout_seconds)
 
     async def _probe_once(self) -> None:
         transport = self._transport

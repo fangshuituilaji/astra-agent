@@ -5,7 +5,6 @@ import contextlib
 import copy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-import inspect
 import json
 import logging
 import time
@@ -14,7 +13,7 @@ from uuid import uuid4
 
 from app.config import normalize_permission_mode
 from app.events import utc_now_iso
-from app.model import ModelClient, ModelError
+from app.model import ModelClient, ModelError, supports_stream_param
 from app.schemas import PERMISSION_MODE_AUTO, PERMISSION_MODE_BYPASS, PERMISSION_MODES, ToolCallRequest
 from app.tools.base import ToolContext, extract_tool_images
 from app.tools.commands import terminate_process
@@ -343,18 +342,6 @@ class SubAgentManager:
             1
             for item in self._records.values()
             if item.status in ("pending", "running")
-        )
-
-    @staticmethod
-    def _supports_stream_param(stream_fn: Any, param_name: str) -> bool:
-        try:
-            params = inspect.signature(stream_fn).parameters
-        except (TypeError, ValueError):
-            return False
-        if param_name in params:
-            return True
-        return any(
-            param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()
         )
 
     def _hydrate_message_for_api(self, raw: dict[str, Any]) -> dict[str, Any]:
@@ -883,9 +870,9 @@ class SubAgentManager:
                 active_registry = record._registry or self.base_registry
                 tool_definitions = active_registry.definitions()
                 stream_kwargs: dict[str, Any] = {}
-                if self._supports_stream_param(client.stream, "cache_key"):
+                if supports_stream_param(client.stream, "cache_key"):
                     stream_kwargs["cache_key"] = f"myagent-sub-{record.subagent_id}"
-                if self._supports_stream_param(client.stream, "on_content_delta"):
+                if supports_stream_param(client.stream, "on_content_delta"):
                     stream_coro = client.stream(
                         hydrated,
                         tool_definitions,

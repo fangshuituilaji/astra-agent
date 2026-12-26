@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import inspect
 import json
 import logging
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, TypeVar
@@ -19,7 +18,7 @@ from app.compaction import (
 )
 from app.config import normalize_permission_mode
 from app.context_usage import DEFAULT_CONTEXT_WINDOW, build_context_usage_snapshot
-from app.model import ModelClient, ModelError
+from app.model import ModelClient, ModelError, supports_stream_param
 from app.schemas import PERMISSION_MODE_AUTO, PERMISSION_MODE_BYPASS, TaskState, ToolCallRequest
 from app.sessions import normalize_workspace_key
 from app.tasks import Session, TaskRecord
@@ -178,22 +177,6 @@ class AgentRunner:
         self._title_task: asyncio.Task[None] | None = None
         self._active_stream: tuple[str, list[str]] | None = None
         self._finished = False
-
-    @staticmethod
-    def _supports_stream_param(stream_fn: Any, param_name: str) -> bool:
-        try:
-            params = inspect.signature(stream_fn).parameters
-        except (TypeError, ValueError):
-            return False
-        if param_name in params:
-            return True
-        return any(
-            param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()
-        )
-
-    @classmethod
-    def _supports_content_delta(cls, stream_fn: Any) -> bool:
-        return cls._supports_stream_param(stream_fn, "on_content_delta")
 
     def _current_cache_key(self) -> str:
         epoch = int(getattr(self.session, "compaction_epoch", 0) or 0)
@@ -378,9 +361,9 @@ class AgentRunner:
                     )
 
                 stream_kwargs: dict[str, Any] = {}
-                if self._supports_stream_param(self.model.stream, "cache_key"):
+                if supports_stream_param(self.model.stream, "cache_key"):
                     stream_kwargs["cache_key"] = self._current_cache_key()
-                if self._supports_content_delta(self.model.stream):
+                if supports_stream_param(self.model.stream, "on_content_delta"):
                     stream_coro = self.model.stream(
                         self._chat_messages(),
                         self.registry.definitions(),

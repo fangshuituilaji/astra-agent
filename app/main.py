@@ -369,10 +369,21 @@ def create_app(
         if active_registry is None:
             active_registry = resolved_mcp_manager.augment_registry(tool_registry)
         ws_skills = _resolve_skills_workspace(session_obj=session_obj)
+        scanned_skills = resolved_skill_manager.scan(ws_skills)
+        skills_payload = [skill.to_dict() for skill in scanned_skills]
+        prompt_skills = [
+            {
+                "name": skill.name,
+                "description": skill.description,
+                "scope": skill.scope,
+            }
+            for skill in scanned_skills
+            if skill.is_active
+        ]
         sys_prompt = session_obj.system_prompt or build_system_prompt(
             ws_skills,
             resolved_model_manager.describe_available_models(),
-            available_skills=resolved_skill_manager.prompt_index(ws_skills),
+            available_skills=prompt_skills,
             permission_mode=session_obj.permission_mode,
         )
         context_usage = build_context_usage_snapshot(
@@ -397,9 +408,7 @@ def create_app(
                 "context_usage": context_usage,
                 "compaction_config": load_compaction_config(config_file=resolved_config_file),
                 "tools": active_registry.describe(),
-                "skills": resolved_skill_manager.list_skills(
-                    _resolve_skills_workspace(session_obj=session_obj)
-                ),
+                "skills": skills_payload,
                 "mcp_servers": resolved_mcp_manager.list_servers(),
                 "jobs": job_manager.list_jobs(),
                 "subagents": subagent_manager.list_for_session(session_obj),
@@ -657,6 +666,14 @@ def create_app(
             },
         )
 
+    def _mcp_error_response(exc: Exception) -> JSONResponse:
+        if isinstance(exc, KeyError):
+            return JSONResponse(status_code=404, content=_error_detail(str(exc)))
+        return JSONResponse(
+            status_code=422,
+            content=_error_detail(resolved_mcp_manager.sanitize_text(str(exc))),
+        )
+
     @app.get("/api/mcp")
     async def list_mcp_servers() -> dict[str, Any]:
         return resolved_mcp_manager.state_payload()
@@ -674,10 +691,7 @@ def create_app(
         except FileExistsError as exc:
             return JSONResponse(status_code=409, content=_error_detail(str(exc)))
         except ValueError as exc:
-            return JSONResponse(
-                status_code=422,
-                content=_error_detail(resolved_mcp_manager.sanitize_text(str(exc))),
-            )
+            return _mcp_error_response(exc)
         return {"server": server, **resolved_mcp_manager.state_payload()}
 
     @app.put("/api/mcp/servers/{server_id}")
@@ -687,13 +701,8 @@ def create_app(
             server = await resolved_mcp_manager.upsert_server(
                 server_id, raw_entry, must_exist=True
             )
-        except KeyError as exc:
-            return JSONResponse(status_code=404, content=_error_detail(str(exc)))
-        except ValueError as exc:
-            return JSONResponse(
-                status_code=422,
-                content=_error_detail(resolved_mcp_manager.sanitize_text(str(exc))),
-            )
+        except (KeyError, ValueError) as exc:
+            return _mcp_error_response(exc)
         return {"server": server, **resolved_mcp_manager.state_payload()}
 
     @app.delete("/api/mcp/servers/{server_id}")
@@ -701,7 +710,7 @@ def create_app(
         try:
             await resolved_mcp_manager.delete_server(server_id)
         except KeyError as exc:
-            return JSONResponse(status_code=404, content=_error_detail(str(exc)))
+            return _mcp_error_response(exc)
         return {"ok": True, **resolved_mcp_manager.state_payload()}
 
     @app.patch("/api/mcp/servers/{server_id}/toggle")
@@ -710,26 +719,16 @@ def create_app(
     ) -> Any:
         try:
             server = await resolved_mcp_manager.toggle_server(server_id, payload.enabled)
-        except KeyError as exc:
-            return JSONResponse(status_code=404, content=_error_detail(str(exc)))
-        except ValueError as exc:
-            return JSONResponse(
-                status_code=422,
-                content=_error_detail(resolved_mcp_manager.sanitize_text(str(exc))),
-            )
+        except (KeyError, ValueError) as exc:
+            return _mcp_error_response(exc)
         return {"server": server, **resolved_mcp_manager.state_payload()}
 
     @app.post("/api/mcp/servers/{server_id}/reconnect")
     async def reconnect_mcp_server(server_id: str) -> Any:
         try:
             server = await resolved_mcp_manager.reconnect_server(server_id)
-        except KeyError as exc:
-            return JSONResponse(status_code=404, content=_error_detail(str(exc)))
-        except ValueError as exc:
-            return JSONResponse(
-                status_code=422,
-                content=_error_detail(resolved_mcp_manager.sanitize_text(str(exc))),
-            )
+        except (KeyError, ValueError) as exc:
+            return _mcp_error_response(exc)
         return {"server": server, **resolved_mcp_manager.state_payload()}
 
     @app.post("/api/mcp/import")
@@ -787,10 +786,7 @@ def create_app(
                 servers_dict, overwrite=payload.overwrite
             )
         except ValueError as exc:
-            return JSONResponse(
-                status_code=422,
-                content=_error_detail(resolved_mcp_manager.sanitize_text(str(exc))),
-            )
+            return _mcp_error_response(exc)
         return {"imported": imported, **resolved_mcp_manager.state_payload()}
 
     @app.post("/api/mcp/servers/{server_id}/prompts/{prompt_name}")

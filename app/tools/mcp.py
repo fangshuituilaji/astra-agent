@@ -392,22 +392,3 @@ def build_mcp_resource_specs(manager: "McpManager") -> tuple[ToolSpec, ToolSpec]
         handler=_read_resource,
     )
     return list_spec, read_spec
-
-
-async def _unbound_resource_handler(_params: BaseModel, _ctx: ToolContext) -> dict[str, Any]:
-    raise ToolError("mcp_unavailable", "MCP 管理器未初始化。")
-
-
-MCP_LIST_RESOURCES_SPEC = ToolSpec(
-    name="mcp_list_resources",
-    description="列举已连接 MCP 服务提供的只读 Resources 列表（可指定 server_id）。",
-    args_model=McpListResourcesArgs,
-    handler=_unbound_resource_handler,
-)
-
-MCP_READ_RESOURCE_SPEC = ToolSpec(
-    name="mcp_read_resource",
-    description="读取指定 MCP 服务暴露的只读 Resource 内容（按 server_id 与 uri）。",
-    args_model=McpReadResourceArgs,
-    handler=_unbound_resource_handler,
-)

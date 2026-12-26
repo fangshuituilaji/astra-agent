@@ -1,27 +1,40 @@
 from __future__ import annotations
 
+import inspect
 import logging
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Protocol
-
-from openai import (
-    APIConnectionError,
-    APIError,
-    APITimeoutError,
-    AsyncOpenAI,
-    AuthenticationError,
-    BadRequestError,
-    RateLimitError,
-)
+from typing import TYPE_CHECKING, Any, Protocol
 
 from app.compaction import COMPACTION_SYSTEM_PROMPT
 from app.config import Settings
 from app.schemas import ToolCallRequest
 
+if TYPE_CHECKING:
+    from openai import AsyncOpenAI
+
 
 logger = logging.getLogger("myagent.model")
+
+
+def _openai() -> Any:
+    import openai
+
+    return openai
+
+
+def supports_stream_param(stream_fn: Any, param_name: str) -> bool:
+    try:
+        params = inspect.signature(stream_fn).parameters
+    except (TypeError, ValueError):
+        return False
+    if param_name in params:
+        return True
+    return any(
+        param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()
+    )
+
 
 MODEL_TIMEOUT_SECONDS = 120.0
 TITLE_TIMEOUT_SECONDS = 15.0
@@ -247,7 +260,8 @@ class OpenAICompatClient:
         self._compaction_model = self._compaction_endpoint.model
         self._title_model = self._title_endpoint.model
         self._reasoning_effort = reasoning_effort
-        self._client = AsyncOpenAI(
+        openai = _openai()
+        self._client = openai.AsyncOpenAI(
             api_key=main_endpoint.api_key,
             base_url=main_endpoint.base_url,
             timeout=MODEL_TIMEOUT_SECONDS,
@@ -262,7 +276,7 @@ class OpenAICompatClient:
                 continue
             key = (endpoint.base_url, endpoint.api_key, str(timeout))
             if key not in self._auxiliary_clients:
-                self._auxiliary_clients[key] = AsyncOpenAI(
+                self._auxiliary_clients[key] = openai.AsyncOpenAI(
                     api_key=endpoint.api_key,
                     base_url=endpoint.base_url,
                     timeout=timeout,
@@ -402,6 +416,7 @@ class OpenAICompatClient:
     async def _open_stream_with_fallback(self, kwargs: dict[str, Any]) -> Any:
         attempt = dict(kwargs)
         model_name = attempt.get("model")
+        bad_request = _openai().BadRequestError
 
         def _without(field: str) -> dict[str, Any]:
             logger.warning("上游拒收可选参数 %s，已剥离重试 model=%s", field, model_name)
@@ -410,7 +425,7 @@ class OpenAICompatClient:
         while True:
             try:
                 return await self._client.chat.completions.create(**attempt)
-            except BadRequestError as exc:
+            except bad_request as exc:
                 err_text = str(exc).lower()
                 if (
                     "user" in attempt
@@ -447,7 +462,7 @@ class OpenAICompatClient:
         )
         try:
             return await client.chat.completions.create(**kwargs)
-        except BadRequestError:
+        except _openai().BadRequestError:
             if endpoint.source != "magpie" or (
                 "reasoning_effort" not in kwargs and "extra_body" not in kwargs
             ):
@@ -541,24 +556,25 @@ class OpenAICompatClient:
     def _translate_error(self, exc: Exception, source: str = "direct") -> ModelError:
         if isinstance(exc, ModelError):
             return exc
+        openai = _openai()
         is_magpie = source == "magpie"
-        if isinstance(exc, AuthenticationError):
+        if isinstance(exc, openai.AuthenticationError):
             logger.warning("模型认证失败 status=%s", getattr(exc, "status_code", None))
             if is_magpie:
                 return ModelError("Magpie 网关认证失败，请检查 MAGPIE_API_KEY 是否正确。")
             return ModelError("模型认证失败，请检查 DEEPSEEK_API_KEY 是否正确。")
-        if isinstance(exc, RateLimitError):
+        if isinstance(exc, openai.RateLimitError):
             logger.warning("模型请求被限流 status=%s", getattr(exc, "status_code", None))
             return ModelError("模型请求被限流，请稍后重试。")
-        if isinstance(exc, APITimeoutError):
+        if isinstance(exc, openai.APITimeoutError):
             logger.warning("模型请求超时")
             return ModelError("模型请求超时，请稍后重试。")
-        if isinstance(exc, APIConnectionError):
+        if isinstance(exc, openai.APIConnectionError):
             logger.warning("模型连接失败 type=%s", type(exc).__name__)
             if is_magpie:
                 return ModelError("无法连接本地 Magpie 网关，请确认 Magpie 正在运行。")
             return ModelError("无法连接模型服务，请检查 DEEPSEEK_BASE_URL 与网络。")
-        if isinstance(exc, APIError):
+        if isinstance(exc, openai.APIError):
             status = getattr(exc, "status_code", None)
             logger.warning("模型接口错误 status=%s", status)
             return ModelError(

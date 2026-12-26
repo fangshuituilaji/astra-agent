@@ -15,7 +15,6 @@ from app.sessions import atomic_write_bytes, atomic_write_text
 
 
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
-MAX_ATTACHMENTS_PER_MESSAGE = 6
 _SAFE_ATTACHMENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 
 IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"})

@@ -171,20 +171,6 @@ def relative_display(workspace: str, target: str) -> str:
     return relative.replace(os.sep, "/")
 
 
-def _decode_text(data: bytes) -> tuple[str, str]:
-    if data.startswith(b"\xef\xbb\xbf"):
-        return data.decode("utf-8-sig"), "utf-8-sig"
-    for encoding in ("utf-8",):
-        try:
-            return data.decode(encoding), encoding
-        except UnicodeDecodeError:
-            continue
-    try:
-        return data.decode("gbk"), "gbk"
-    except UnicodeDecodeError:
-        return data.decode("utf-8", errors="replace"), "utf-8 (replaced)"
-
-
 def _detect_encoding_from_sample(sample: bytes, *, is_eof: bool) -> str:
     if sample.startswith(b"\xef\xbb\xbf"):
         return "utf-8-sig"
@@ -616,13 +602,17 @@ def _map_os_error(exc: OSError, path: str) -> ToolError:
     )
 
 
-def _read_file_sync(params: ReadFileArgs, ctx: ToolContext) -> dict:
+def _resolve_tool_target(ctx: ToolContext, raw_path: str) -> tuple[str, str]:
     target = resolve_path(
         ctx.workspace,
-        params.path,
+        raw_path,
         allow_outside_workspace=is_bypass_permissions(ctx),
     )
-    display = relative_display(ctx.workspace, target)
+    return target, relative_display(ctx.workspace, target)
+
+
+def _read_file_sync(params: ReadFileArgs, ctx: ToolContext) -> dict:
+    target, display = _resolve_tool_target(ctx, params.path)
     if os.path.isdir(target):
         raise ToolError("not_a_file", "目标路径是目录，请使用 list_files 查看目录。", {"path": display})
     try:
@@ -706,12 +696,7 @@ def _read_file_sync(params: ReadFileArgs, ctx: ToolContext) -> dict:
 
 def _write_file_sync(params: WriteFileArgs, ctx: ToolContext) -> dict:
     _validate_write_params(params)
-    target = resolve_path(
-        ctx.workspace,
-        params.path,
-        allow_outside_workspace=is_bypass_permissions(ctx),
-    )
-    display = relative_display(ctx.workspace, target)
+    target, display = _resolve_tool_target(ctx, params.path)
 
     if params.mode == "write":
         assert params.content is not None
@@ -844,12 +829,7 @@ def _write_file_sync(params: WriteFileArgs, ctx: ToolContext) -> dict:
 
 
 def _list_files_sync(params: ListFilesArgs, ctx: ToolContext) -> dict:
-    target = resolve_path(
-        ctx.workspace,
-        params.path,
-        allow_outside_workspace=is_bypass_permissions(ctx),
-    )
-    display = relative_display(ctx.workspace, target)
+    target, display = _resolve_tool_target(ctx, params.path)
     if not os.path.isdir(target):
         raise ToolError("not_a_directory", "目标路径不是目录。", {"path": display})
     entries: list[dict] = []

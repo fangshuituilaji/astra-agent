@@ -14,7 +14,6 @@ DIST_DIR = ROOT / "dist" / "Astra"
 EXE_PATH = DIST_DIR / "Astra.exe"
 APP_PATH = ROOT / "dist" / "Astra.app"
 ENV_FILES = (".env.example",)
-FORBIDDEN_ENV_FILES = (".env",)
 SENSITIVE_FILE_NAMES = frozenset({".env", "config.json", "mcp.json"})
 SENSITIVE_DIRECTORY_NAMES = frozenset({"sessions", "attachments", "logs"})
 PYWEBVIEW_PACKAGE_PREFIXES = frozenset(
@@ -242,12 +241,6 @@ def _validate_static_assets(source_dir: Path, packed_dir: Path) -> None:
     }
     if source_hashes != packed_hashes:
         raise SystemExit(f"静态资源与源码 SHA256 不一致：{packed_dir}")
-
-
-def _remove_forbidden_env_files(root: Path) -> None:
-    for forbidden in root.rglob(".env"):
-        if forbidden.is_file() or forbidden.is_symlink():
-            forbidden.unlink()
 
 
 def _validate_macos_static_assets(app_path: Path) -> None:

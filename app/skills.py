@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import lru_cache
 import os
 from pathlib import Path, PureWindowsPath
 from typing import Any
@@ -220,7 +221,7 @@ def _is_link_like_entry(entry: os.DirEntry) -> bool:
 
 
 def _collect_skill_resources(root_real: Path) -> tuple[str, ...]:
-    root_str = os.path.realpath(os.path.abspath(str(root_real)))
+    root_str = os.path.abspath(str(root_real))
     visited_dirs: set[str] = {os.path.normcase(root_str)}
     resources: list[str] = []
     pending: list[tuple[str, str, str]] = [(root_str, "", root_str)]
@@ -261,7 +262,7 @@ def _collect_skill_resources(root_real: Path) -> tuple[str, ...]:
                 file_real = os.path.realpath(entry.path)
                 if not _is_within_root(root_str, file_real):
                     continue
-            if rel == "SKILL.md" or _has_sensitive_part(rel):
+            if _is_sensitive_segment(name) or (not rel_prefix and name == "SKILL.md"):
                 continue
             resources.append(rel)
             if len(resources) >= MAX_SKILL_RESOURCES:
@@ -365,6 +366,21 @@ def _parse_skill_md(
     )
 
 
+@lru_cache(maxsize=256)
+def _parse_skill_md_cached(
+    path_str: str, mtime_ns: int, size: int, dir_name: str
+) -> tuple[dict[str, Any], str | None]:
+    return _parse_skill_md(Path(path_str), dir_name)
+
+
+def _parse_skill_md_meta(skill_md: Path, dir_name: str) -> tuple[dict[str, Any], str | None]:
+    try:
+        stat = os.stat(skill_md)
+    except OSError:
+        return _parse_skill_md(skill_md, dir_name)
+    return _parse_skill_md_cached(str(skill_md), stat.st_mtime_ns, stat.st_size, dir_name)
+
+
 class SkillManager:
     def __init__(
         self,
@@ -427,9 +443,11 @@ class SkillManager:
         if not root_dir.is_dir():
             return []
         try:
-            entries = sorted(os.scandir(root_dir), key=lambda e: e.name.lower())
+            with os.scandir(root_dir) as iterator:
+                entries = sorted(iterator, key=lambda e: e.name.lower())
         except OSError:
             return []
+        root_real = os.path.realpath(str(root_dir))
 
         discovered: list[SkillDefinition] = []
         for entry in entries:
@@ -444,11 +462,20 @@ class SkillManager:
             if not skill_md.is_file():
                 continue
 
-            root_real = Path(os.path.realpath(str(entry_path)))
-            skill_md_real = Path(os.path.realpath(str(skill_md)))
-            meta, error = _parse_skill_md(skill_md_real, entry.name)
+            entry_real = (
+                os.path.realpath(entry.path)
+                if _is_link_like_entry(entry)
+                else os.path.join(root_real, entry.name)
+            )
+            root_real_dir = Path(entry_real)
+            skill_md_real = (
+                Path(os.path.realpath(str(skill_md)))
+                if os.path.islink(str(skill_md))
+                else root_real_dir / "SKILL.md"
+            )
+            meta, error = _parse_skill_md_meta(skill_md_real, entry.name)
             name = str(meta["name"])
-            resources = _collect_skill_resources(root_real) if error is None else ()
+            resources = _collect_skill_resources(root_real_dir) if error is None else ()
             enabled = (error is None) and (name not in disabled_names)
             discovered.append(
                 SkillDefinition(
@@ -456,7 +483,7 @@ class SkillManager:
                     description=str(meta["description"]),
                     scope=scope,
                     dir_name=entry.name,
-                    root_dir=root_real,
+                    root_dir=root_real_dir,
                     skill_md_path=skill_md_real,
                     resources=resources,
                     enabled=enabled,
