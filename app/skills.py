@@ -14,11 +14,14 @@ from app.tools.base import ToolError
 
 
 MAX_SKILL_FILE_BYTES = 256 * 1024
+MAX_SKILL_RESOURCES = 200
 SCOPE_GLOBAL = "global"
 SCOPE_PROJECT = "project"
 _SENSITIVE_ENV_ALLOWED = frozenset({".env.example", ".env.sample", ".env.template"})
 _IGNORED_RESOURCE_DIRS = frozenset({".git", "__pycache__", ".hg", ".svn"})
 _IGNORED_RESOURCE_FILES = frozenset({".ds_store", "thumbs.db"})
+_REPARSE_TAG_MOUNT_POINT = 0xA0000003
+_REPARSE_TAG_SYMLINK = 0xA000000C
 
 
 @dataclass(frozen=True)
@@ -211,39 +214,77 @@ def resolve_skill_resource_path(
     return Path(resolved), rel_display
 
 
+def _is_link_like_entry(entry: os.DirEntry) -> bool:
+    """判断目录项是否为符号链接或 NTFS 联接点；只读目录项自带属性，不触发路径解析。"""
+    try:
+        if entry.is_symlink():
+            return True
+        stat_result = entry.stat(follow_symlinks=False)
+    except OSError:
+        return False
+    return getattr(stat_result, "st_reparse_tag", 0) in (
+        _REPARSE_TAG_MOUNT_POINT,
+        _REPARSE_TAG_SYMLINK,
+    )
+
+
 def _collect_skill_resources(root_real: Path) -> tuple[str, ...]:
-    """枚举技能根目录内的附带资源相对路径，自动跳过逃逸软链、SKILL.md 与 .env。"""
+    """枚举技能根目录内的附带资源相对路径，自动跳过逃逸软链、SKILL.md 与 .env。
+
+    仅对符号链接/联接点解析真实路径做边界与环检测，普通目录项直接继承父目录边界，
+    避免在 Windows 上对每个文件调用 realpath（单次约数毫秒，超大技能会冻结事件循环）；
+    资源清单最多列出 MAX_SKILL_RESOURCES 条，防止超大技能目录拖垮状态接口。
+    """
     root_str = os.path.realpath(os.path.abspath(str(root_real)))
     visited_dirs: set[str] = {os.path.normcase(root_str)}
     resources: list[str] = []
+    pending: list[tuple[str, str, str]] = [(root_str, "", root_str)]
 
-    for dirpath, dirnames, filenames in os.walk(root_str, followlinks=True):
-        kept_dirs: list[str] = []
-        for dname in sorted(dirnames, key=str.lower):
-            if dname.lower() in _IGNORED_RESOURCE_DIRS or _is_sensitive_segment(dname):
+    while pending and len(resources) < MAX_SKILL_RESOURCES:
+        dir_path, rel_prefix, dir_real = pending.pop()
+        try:
+            with os.scandir(dir_path) as iterator:
+                entries = sorted(iterator, key=lambda item: item.name.lower())
+        except OSError:
+            continue
+        sub_dirs: list[tuple[str, str, str]] = []
+        for entry in entries:
+            name = entry.name
+            rel = f"{rel_prefix}{name}"
+            try:
+                is_dir = entry.is_dir(follow_symlinks=True)
+            except OSError:
                 continue
-            sub_path = os.path.join(dirpath, dname)
-            sub_real = os.path.realpath(sub_path)
-            sub_key = os.path.normcase(sub_real)
-            if not _is_within_root(root_str, sub_real):
+            if is_dir:
+                if name.lower() in _IGNORED_RESOURCE_DIRS or _is_sensitive_segment(name):
+                    continue
+                if _is_link_like_entry(entry):
+                    sub_real = os.path.realpath(entry.path)
+                    if not _is_within_root(root_str, sub_real):
+                        continue
+                else:
+                    # 普通目录项不解析链接：父目录已校验在根内，真实路径可直接拼接
+                    sub_real = os.path.join(dir_real, name)
+                sub_key = os.path.normcase(sub_real)
+                if sub_key in visited_dirs:
+                    continue
+                visited_dirs.add(sub_key)
+                sub_dirs.append((entry.path, f"{rel}/", sub_real))
                 continue
-            if sub_key in visited_dirs:
+            if name.lower() in _IGNORED_RESOURCE_FILES:
                 continue
-            visited_dirs.add(sub_key)
-            kept_dirs.append(dname)
-        dirnames[:] = kept_dirs
-
-        for fname in sorted(filenames, key=str.lower):
-            if fname.lower() in _IGNORED_RESOURCE_FILES:
-                continue
-            fpath = os.path.join(dirpath, fname)
-            f_real = os.path.realpath(fpath)
-            if not _is_within_root(root_str, f_real):
-                continue
-            rel = os.path.relpath(fpath, root_str).replace(os.sep, "/")
+            if _is_link_like_entry(entry):
+                file_real = os.path.realpath(entry.path)
+                if not _is_within_root(root_str, file_real):
+                    continue
             if rel == "SKILL.md" or _has_sensitive_part(rel):
                 continue
             resources.append(rel)
+            if len(resources) >= MAX_SKILL_RESOURCES:
+                break
+        else:
+            # 逆序入栈保证与排序后的目录遍历顺序一致（结果确定、可复现）
+            pending.extend(reversed(sub_dirs))
 
     resources.sort(key=lambda item: (item.lower(), item))
     return tuple(resources)

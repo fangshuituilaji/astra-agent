@@ -308,6 +308,51 @@ class SkillConfigAndDiscoveryTests(unittest.TestCase, _IsolatedSkillsMixin):
             self.assertFalse(by_name["global-alpha"].get("error"))
             self.assertFalse(by_name["project-beta"].get("error"))
 
+    def test_large_skill_resource_tree_is_capped_without_per_file_realpath(self) -> None:
+        """防退化：超大技能目录（如含上万图标的技能）不得逐文件 realpath，资源清单须有上限。"""
+        from app.skills import MAX_SKILL_RESOURCES, SkillManager
+
+        total_files = MAX_SKILL_RESOURCES * 6
+        skill_dir = _write_skill(
+            self.global_skills_dir,
+            "huge-skill",
+            name="huge-skill",
+            description="超大资源目录技能",
+            resources={
+                "references/guide.md": "GUIDE",
+                "references/.env": "NESTED_DOTENV_SECRET",
+                ".env": "ROOT_DOTENV_SECRET",
+            },
+        )
+        icons_dir = skill_dir / "templates" / "icons"
+        icons_dir.mkdir(parents=True)
+        for index in range(total_files):
+            (icons_dir / f"icon-{index:05d}.svg").write_text("<svg/>", encoding="utf-8")
+
+        mgr = SkillManager(config_file=self.config_file, global_skills_dir=self.global_skills_dir)
+        with mock.patch("app.skills.os.path.realpath", wraps=os.path.realpath) as realpath_spy:
+            skills = mgr.scan(self.workspace)
+        skill = next(item for item in skills if item.name == "huge-skill")
+        self.assertEqual(len(skill.resources), MAX_SKILL_RESOURCES)
+        self.assertEqual(
+            skill.resources,
+            tuple(sorted(skill.resources, key=lambda item: (item.lower(), item))),
+        )
+        self.assertIn("references/guide.md", skill.resources)
+        self.assertNotIn(".env", skill.resources)
+        self.assertNotIn("references/.env", skill.resources)
+        self.assertNotIn("SKILL.md", skill.resources)
+        # 旧实现会对每个资源文件调用一次 realpath（Windows 上每个约 3ms，上万文件即数十秒）
+        self.assertLess(realpath_spy.call_count, 20)
+
+        with TestClient(self.make_app(skill_manager=mgr)) as client:
+            state_resp = client.get("/api/state")
+            self.assertEqual(state_resp.status_code, 200)
+            state_skill = next(
+                item for item in state_resp.json()["skills"] if item["name"] == "huge-skill"
+            )
+            self.assertEqual(len(state_skill["resources"]), MAX_SKILL_RESOURCES)
+
     def test_project_skill_overrides_global_same_name(self) -> None:
         from app.skills import SkillManager
 

@@ -192,6 +192,7 @@ class DesktopServer:
     def wait_until_ready(self, timeout: float = STARTUP_TIMEOUT_SECONDS) -> None:
         deadline = time.monotonic() + timeout
         state_url = f"http://{self.host}:{self.port}/api/state"
+        last_error = "服务未返回 200 响应"
         while time.monotonic() < deadline:
             if not self._thread.is_alive():
                 raise RuntimeError("后台服务已退出，无法打开桌面窗口。")
@@ -199,8 +200,11 @@ class DesktopServer:
                 with urllib.request.urlopen(state_url, timeout=1.0) as response:
                     if response.status == 200:
                         return
-            except (urllib.error.URLError, OSError):
+                    last_error = f"HTTP {response.status}"
+            except (urllib.error.URLError, OSError) as exc:
+                last_error = str(getattr(exc, "reason", None) or exc)
                 time.sleep(READY_POLL_INTERVAL_SECONDS)
+        logger.error("后台服务启动超时（%.1fs，最后错误：%s）", timeout, last_error)
         raise RuntimeError("后台服务启动超时。")
 
     def stop(self) -> None:

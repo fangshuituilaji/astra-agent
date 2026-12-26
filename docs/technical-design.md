@@ -152,6 +152,7 @@ v0.11.0 / v0.13.0 桌面在线更新与两档权限模式：
 - `app/config.py` / `app/tasks.py` / `app/agent.py` / `app/subagents.py` / `app/tools/` / `static/` 实现两档权限模式（`Auto` / `Bypass Permission`）：设置默认权限存 `~/.astra/config.json`（`default_permission_mode`），会话各自独立持久化 `permission_mode`，切入 `bypass` 前端弹窗确认且后端强制 `confirmed=true`，`AgentRunner` 按模式隔离提示词缓存在同模式下保持前缀稳定、切换模式即时刷新。
 - `v0.13.5` 更新提醒在 `install_update()` 的下载、安装、等待重启与失败路径统一清除 `reminder_visible`；前端在 `checking` / `downloading` / `installing` 期间隐藏提醒弹窗，防止轮询旧状态时重现。权限触发器文字行高调整为 `1.25` 并取消标签溢出裁切，保证 `Bypass Permission` 的 `y` 下伸完整显示。
 - **`v0.13.6` 新增 `app/projects.py` 与 `~/.astra/projects.json`，项目以归一化工作目录为键原子去重持久化；`/api/projects` 与 `/api/projects/select` 负责添加、合并和打开项目，项目列表与历史会话分组取并集。`POST /api/session/new {workspace}` 创建绑定项目的内存草稿，空草稿不落盘；侧栏项目名称、折叠箭头和项目内新建会话为三个独立控件。**
+- **`v0.13.6` `app/skills.py` 资源枚举改为 `os.scandir` 逐层遍历，仅对符号链接/NTFS 联接点调用 `realpath` 校验越界与环，普通目录项直接继承父目录边界拼接真实路径；单个技能资源清单上限 `MAX_SKILL_RESOURCES = 200`，避免 `/api/state` 同步扫描超大技能目录（如上万图标）阻塞事件循环导致桌面端启动超时；`app/desktop.py` 就绪超时日志记录耗时与最后探测错误。**
 
 v0.10.2 长会话首屏置底：`static/app.js` 在初始最近 30 条窗口插入后添加 `history-initializing`，由 `static/styles.css` 临时将窗口内条目设为 `content-visibility: visible`；同步读取真实 `scrollHeight` 后置底并同步滚动基线，下一帧恢复 `content-visibility: auto` 后立即重新置底并同步基线，避免屏外条目按 `96px` 估值及恢复优化时高度缩回造成滚动漂移。布局令牌在会话重置与窗口重建时递增，旧窗口的恢复回调不会作用于新会话；用户主动上翻与渐进补渲染规则不变。
 
