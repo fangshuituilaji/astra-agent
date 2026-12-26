@@ -1,3 +1,29 @@
+@font-face {
+  font-family: "Anthropic Sans";
+  src: url("/static/vendor/fonts/anthropic-sans-roman-var.woff2") format("woff2");
+  font-weight: 300 800;
+  font-style: normal;
+  font-display: swap;
+  font-feature-settings: "dlig" 0, "pnum" 1;
+}
+
+@font-face {
+  font-family: "Anthropic Sans";
+  src: url("/static/vendor/fonts/anthropic-sans-italic-var.woff2") format("woff2");
+  font-weight: 300 800;
+  font-style: italic;
+  font-display: swap;
+  font-feature-settings: "dlig" 0, "pnum" 1;
+}
+
+@font-face {
+  font-family: "Anthropic Mono";
+  src: url("/static/vendor/fonts/anthropic-mono-roman.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   --bg: #ffffff;
   --sidebar-bg: #ffffff;
@@ -41,7 +67,7 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--ink);
-  font: 14px/1.6 "Google Sans", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font: 14px/1.6 "Anthropic Sans", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -818,7 +844,7 @@ button { cursor: pointer; }
 .text.markdown a:hover { border-bottom-color: var(--accent); }
 
 .text.markdown code {
-  font-family: ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
+  font-family: "Anthropic Mono", ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
   font-size: 13.5px;
   background: var(--tonal);
   color: #1f2937;
@@ -845,7 +871,7 @@ button { cursor: pointer; }
   color: #5f6368;
 }
 .text.markdown .md-code-lang {
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: "Anthropic Mono", ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
   font-weight: 600;
   text-transform: lowercase;
 }
@@ -853,7 +879,7 @@ button { cursor: pointer; }
   margin: 0;
   padding: 13px 16px;
   overflow-x: auto;
-  font: 13.5px/1.65 ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
+  font: 13.5px/1.65 "Anthropic Mono", ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
   color: #1f2937;
 }
 .text.markdown .md-code-block pre code {
@@ -1161,7 +1187,7 @@ button { cursor: pointer; }
 .tool-icon svg { width: 17px; height: 17px; }
 .tool-name {
   font-weight: 620;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: "Anthropic Mono", ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
   color: inherit;
   text-transform: uppercase;
   letter-spacing: 0.03em;
@@ -1237,7 +1263,7 @@ button { cursor: pointer; }
   border-radius: 10px;
   padding: 10px 13px;
   background: #f6f8fc;
-  font: 13.5px/1.65 ui-monospace, SFMono-Regular, Consolas, monospace;
+  font: 13.5px/1.65 "Anthropic Mono", ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
   color: var(--ink-2);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -1251,7 +1277,7 @@ button { cursor: pointer; }
   border-radius: 10px;
   padding: 10px 13px;
   background: #f6f8fc;
-  font: 13.5px/1.65 ui-monospace, SFMono-Regular, Consolas, monospace;
+  font: 13.5px/1.65 "Anthropic Mono", ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
   color: var(--ink-2);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -1309,7 +1335,7 @@ button { cursor: pointer; }
   gap: 6px;
   padding: 2px 10px 2px 8px;
   border-radius: 7px;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: "Anthropic Mono", ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
   font-size: 15px;
   font-weight: 620;
   letter-spacing: 0.03em;
@@ -1476,7 +1502,7 @@ button { cursor: pointer; }
   min-width: 0;
 }
 .slash-item-name {
-  font: 600 13px/1.35 ui-monospace, SFMono-Regular, Consolas, monospace;
+  font: 600 13px/1.35 "Anthropic Mono", ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
   color: var(--ink);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1739,7 +1765,7 @@ button { cursor: pointer; }
 .ws-item svg { width: 15px; height: 15px; color: var(--muted); flex: none; }
 .ws-item-main { flex: 1; min-width: 0; }
 .ws-item-name { display: block; font-size: 13px; font-weight: 560; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ws-item-path { display: block; font: 11px ui-monospace, SFMono-Regular, Consolas, monospace; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-item-path { display: block; font: 11px "Anthropic Mono", ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ws-item-check { width: 14px; height: 14px; color: var(--accent); opacity: 0; flex: none; }
 .ws-item.current .ws-item-check { opacity: 1; }
 .ws-item.current .ws-item-name { color: var(--sky-active-ink); font-weight: 620; }
@@ -1755,7 +1781,7 @@ button { cursor: pointer; }
 .ws-custom-row input {
   flex: 1;
   min-width: 0;
-  font: 12px ui-monospace, SFMono-Regular, Consolas, monospace;
+  font: 12px "Anthropic Mono", ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
   padding: 7px 10px;
   border-radius: 10px;
   border: 1px solid var(--line-strong);
@@ -2056,7 +2082,7 @@ kbd {
   line-height: 1.1;
 }
 .rp-ratio {
-  font: 500 11.5px/1.2 ui-monospace, SFMono-Regular, Consolas, monospace;
+  font: 500 11.5px/1.2 "Anthropic Mono", ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
   color: var(--muted);
 }
 .ctx-badge {
@@ -2137,7 +2163,7 @@ kbd {
 .ctx-dot.tool { background: #7c3aed; }
 .ctx-dot.draft { background: #0ea5e9; }
 .ctx-legend-val {
-  font: 550 11.5px/1.2 ui-monospace, SFMono-Regular, Consolas, monospace;
+  font: 550 11.5px/1.2 "Anthropic Mono", ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
   color: var(--ink);
 }
 
@@ -2160,7 +2186,7 @@ kbd {
   border-radius: 999px;
   background: var(--green-soft);
   color: var(--green);
-  font: 600 11px/1.4 ui-monospace, SFMono-Regular, Consolas, monospace;
+  font: 600 11px/1.4 "Anthropic Mono", ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
 }
 .rp-cache-pill.empty {
   background: var(--gray-pill);
@@ -2380,7 +2406,7 @@ kbd {
 .detail-row { display: flex; justify-content: space-between; gap: 12px; font-size: 12.5px; padding: 5px 0; color: var(--muted); }
 .detail-row > span:first-child { flex: none; white-space: nowrap; }
 .detail-row > span:last-child { color: var(--ink); font-weight: 500; text-align: right; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.detail-row .dir-detail { max-width: 220px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11.5px; }
+.detail-row .dir-detail { max-width: 220px; font-family: "Anthropic Mono", ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace; font-size: 11.5px; }
 
 .section-title { font-size: 13px; font-weight: 600; color: var(--ink); }
 .section-head {
@@ -2434,7 +2460,7 @@ kbd {
   line-height: 1.65;
 }
 .jobs-empty-hint code {
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: "Anthropic Mono", ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
   background: var(--tonal);
   padding: 1px 5px;
   border-radius: 5px;
@@ -2463,7 +2489,7 @@ kbd {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: "Anthropic Mono", ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
   color: var(--ink);
   font-size: 12px;
   font-weight: 550;
@@ -2769,7 +2795,7 @@ kbd {
 .subagent-tl-pre {
   margin: 0;
   padding: 11px 14px;
-  font: 11.5px/1.68 ui-monospace, SFMono-Regular, Consolas, monospace;
+  font: 11.5px/1.68 "Anthropic Mono", ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
   color: #3f4854;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -3191,7 +3217,7 @@ kbd {
   flex-wrap: wrap;
 }
 .skill-name {
-  font: 620 13px/1.35 ui-monospace, SFMono-Regular, Consolas, monospace;
+  font: 620 13px/1.35 "Anthropic Mono", ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
   color: #1f1e1d;
 }
 .skill-pill {
@@ -3289,7 +3315,7 @@ kbd {
 .mcp-config-hint {
   font-size: 12px;
   color: #8b8a86;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: "Anthropic Mono", ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
   overflow-wrap: anywhere;
 }
 .mcp-toolbar-actions {
@@ -3389,7 +3415,7 @@ kbd {
   text-align: center;
 }
 .mcp-empty code {
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: "Anthropic Mono", ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
   background: #f2f1ee;
   padding: 1px 5px;
   border-radius: 5px;
@@ -3511,7 +3537,7 @@ kbd {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: "Anthropic Mono", ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
   overflow-wrap: anywhere;
 }
 .mcp-server-error {
@@ -3608,7 +3634,7 @@ kbd {
   background: #f2f1ee;
   color: #1f1e1d;
   font-size: 12.5px;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: "Anthropic Mono", ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
   outline: 0;
   transition: background .14s ease, border-color .14s ease, box-shadow .14s ease;
 }
@@ -3665,7 +3691,7 @@ kbd {
 .tools-env-value {
   margin-left: auto;
   min-width: 0;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: "Anthropic Mono", ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
   font-size: 12px;
   color: #1f1e1d;
   overflow-wrap: anywhere;
@@ -3742,7 +3768,7 @@ kbd {
 .tool-row:last-child { border-bottom: 0; }
 .tool-row code {
   color: #1f1e1d;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: "Anthropic Mono", ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
   font-size: 12.5px;
   font-weight: 600;
 }
@@ -3869,7 +3895,7 @@ kbd {
   flex: 1;
   overflow: auto;
   background: #1e1f20;
-  font: 12px/1.68 ui-monospace, SFMono-Regular, Consolas, monospace;
+  font: 12px/1.68 "Anthropic Mono", ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
   color: #e8eaed;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -3903,7 +3929,7 @@ kbd {
 
 .compaction-desc code,
 .compaction-slash-tip code {
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: "Anthropic Mono", ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
   font-size: 12px;
   background: #f2f1ee;
   color: #3f3e3b;

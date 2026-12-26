@@ -11,3 +11,10 @@ build/
 dist/
 .zcode/
 .worktrees/
+
+static/vendor/fonts/*.woff2
+static/vendor/fonts/*.woff
+static/vendor/fonts/*.ttf
+static/vendor/fonts/*.otf
+static/vendor/fonts/*.tmp
+static/vendor/fonts/*.bak
