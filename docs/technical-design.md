@@ -1,6 +1,6 @@
 # Astra 技术文档
 
-> 当前基线版本：`v0.14.0`（开发中），对应 [产品总览](./product-overview.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)
+> 当前基线版本：`v0.14.0`（已发布），对应 [产品总览](./product-overview.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)
 >
 > 写作约定：本文件仅保留全局架构与跨模块契约（技术栈、目录树、API/SSE 总表、数据格式、环境变量、安全边界与构建命令）；各单功能的实现逻辑（对应代码锚点、自然语言流程图与论文式伪代码）统一维护在 [需求卡片/已实现需求/_索引.md](./需求卡片/已实现需求/_索引.md)，不再在此处重复展开。已有内容使用正常字重；当前版本新增的全局架构/契约使用粗体标注，发布后转为正常字重。
 
@@ -12,10 +12,10 @@
 | Web / ASGI | FastAPI + Uvicorn | 本地 REST API、静态页面、内容哈希注入与 SSE 推送 |
 | 数据校验 | Pydantic v2 | API 请求体与工具参数校验 |
 | 模型 SDK | OpenAI Python SDK（`AsyncOpenAI`）+ `httpx` | 对接本地 Magpie 网关与 DeepSeek 直连配置 |
-| **联网工具接口** | **DeepSeek Search / Fetch REST API（`httpx`）** | **`web_search` 与 `fetch_url` 内置工具，Bearer `DEEPSEEK_API_KEY` 鉴权** |
+| 联网工具接口 | DeepSeek Search / Fetch REST API（`httpx`） | `web_search` 与 `fetch_url` 内置工具，Bearer `DEEPSEEK_API_KEY` 鉴权 |
 | 前端 | 原生 HTML + CSS + JavaScript | 零构建链单页工作台，Web 与桌面端共用 |
 | 排版与公式 | `static/markdown.js` + 内置 KaTeX 0.19.1 | 离线防 XSS Markdown 与 LaTeX 数学公式渲染 |
-| **界面字体** | **Anthropic Sans / Anthropic Mono（本地 `woff2`）** | **Claude 同款界面/代码字体，由 `tools/extract_claude_fonts.py` 从本机 Claude 安装包提取到 `static/vendor/fonts/`（不入库，缺失回退系统字体）** |
+| 界面字体 | Anthropic Sans / Anthropic Mono（本地 `woff2`） | Claude 同款界面/代码字体，由 `tools/extract_claude_fonts.py` 从本机 Claude 安装包提取到 `static/vendor/fonts/`（不入库，缺失回退系统字体） |
 | 实时通信 | Server-Sent Events（SSE） | 推送任务状态、原始 Thinking、流式正文、工具与子 Agent 进展 |
 | 存储 | 本地 JSON（`~/.astra/`，兼容旧 `~/.myagent/` 迁移）+ 进程内存 | 原子持久化会话、配置、附件元数据与后台任务日志 |
 | 桌面壳与打包 | `pywebview`（Windows WebView2 / macOS WKWebView）+ PyInstaller + `tkinter` + `hdiutil` | Windows `Astra.exe` / `Astra-Setup.exe`（显式收集并校验 WebView2 运行时）；macOS arm64 `Astra.app` / DMG（临时 staging 内复制 `Astra.app` 并创建指向 `/Applications` 的符号链接，支持 Finder 拖拽安装） |
@@ -41,7 +41,7 @@ FastAPI（app/main.py）
   └─ AgentRunner（app/agent.py）
        ├─ OpenAICompatClient（app/model.py）
        ├─ ThinkingTracker（app/thinking.py）
-       └─ ToolRegistry（app/tools/registry.py：files / commands / subagents / skills / mcp / **web / search**）
+       └─ ToolRegistry（app/tools/registry.py：files / commands / subagents / skills / mcp / web / search）
 ```
 
 模块级细节逻辑请直接查阅 [需求卡片/已实现需求/_索引.md](./需求卡片/已实现需求/_索引.md) 对应卡片的第 5 节。
@@ -71,10 +71,10 @@ astra/
 │  ├─ thinking.py             # 思考标点分段、并发摘要与降级
 │  ├─ model.py                # OpenAI 兼容流式客户端、缓存粘性与标题生成
 │  ├─ events.py               # SSE 事件模型与序列化
-│  └─ tools/                  # base / registry / files / commands / subagents / skills / mcp / **web（web_search、fetch_url）/ search（grep、glob、patch_file）**
-├─ static/                    # index.html / styles.css / markdown.js / app.js / vendor/katex/ / **vendor/fonts/（README 入库，woff2 本机提取不入库）**
+│  └─ tools/                  # base / registry / files / commands / subagents / skills / mcp / web（web_search、fetch_url）/ search（grep、glob、patch_file）
+├─ static/                    # index.html / styles.css / markdown.js / app.js / vendor/katex/ / vendor/fonts/（README 入库，woff2 本机提取不入库）
 ├─ assets/                    # icon.ico / icon.icns
-├─ tools/                     # make_icon / build_desktop / installer_app / build_installer / **extract_claude_fonts**
+├─ tools/                     # make_icon / build_desktop / installer_app / build_installer / extract_claude_fonts
 ├─ Astra.spec / Astra-Setup.spec / Astra-macOS.spec
 ├─ docs/
 │  ├─ product-overview.md     # 产品总览（精炼）
@@ -82,7 +82,7 @@ astra/
 │  ├─ version-control.md      # 版本控制文档
 │  ├─ testing.md              # 测试规范与聚焦模块映射
 │  └─ 需求卡片/                # _模板.md / 已实现需求/（含 _索引.md 与 6 分类） / 待实现需求/
-├─ tests/                     # **32 个聚焦测试模块** + support/fake_openai_server.py + support/fake_mcp_server.py
+├─ tests/                     # 32 个聚焦测试模块 + support/fake_openai_server.py + support/fake_mcp_server.py
 └─ requirements.txt / requirements-build.txt / .env.example / AGENTS.md / README.md
 ```
 
@@ -95,7 +95,7 @@ astra/
 | `GET` | `/`、`/static/{path}` | 注入 12 位 SHA256 `?v=<hash>` 的首页与 `no-store` 静态资源 |
 | `GET` | `/api/state` | 指定（可选 `?session_id=`）或当前会话、并发摘要、模型与 `context_usage`/`compaction_config` 快照 |
 | `GET` / `PUT` | `/api/compaction/config` | 读取与持久化上下文自动压缩开关及阈值（按比例或固定 Token，校验基础占用下限） |
-| **`GET` / `PUT` / `DELETE`** | **`/api/web-tools/config`** | **读取联网工具配置状态（`configured` / 掩码 `key_preview` / `effective`）、写入或清除 `~/.astra/.env` 的 `DEEPSEEK_API_KEY`（即时生效，不回显完整 Key）** |
+| `GET` / `PUT` / `DELETE` | `/api/web-tools/config` | 读取联网工具配置状态（`configured` / 掩码 `key_preview` / `effective`）、写入或清除 `~/.astra/.env` 的 `DEEPSEEK_API_KEY`（即时生效，不回显完整 Key） |
 | `POST` | `/api/sessions/{session_id}/compact` | 同会话手动执行 `/compact` 全量上下文压缩（运行中 `409`，空/失败 `422`） |
 | `GET` | `/api/models` | 可用模型目录（`?refresh=1` 强刷）与目标会话模型选择 |
 | `PATCH` | `/api/models/selection` | 按 `session_id` 切换主模型、effort、独立压缩模型与标题模型（运行中 `409`，非法 `422`） |
@@ -125,7 +125,7 @@ astra/
 ## 5. 核心数据格式与状态机
 
 - 会话 JSON（`~/.astra/sessions/<session_id>.json`）：含 `version`、`id`（正则 `^[A-Za-z0-9_-]{8,64}$`）、`title`、`title_source`（`draft`/`pending`/`auto`/`fallback`/`user`）、`workspace`、`permission_mode`（`auto`/`bypass`）、`created_at`/`updated_at`、`tool_count`、`system_prompt`/`system_prompt_workspace`/`system_prompt_permission_mode`、`model_selection`、`last_usage`、`compaction_epoch`、`messages`、`transcript`、`subagents`（快照含继承的 `permission_mode`）。
-- 内置工具统一返回：`{"ok": true|false, "data": {}, "error": null|{"code": ..., "message": ...}, "duration_ms": 12}`（主工具含 `read_file`（支持 1 起始 `offset`/`limit` 流式按行读取、行元数据与可选 `numbered_content`，保持 `asyncio.to_thread`）、`write_file`（仅写入且保持同步：支持 `write` 整写及 `replace`/`insert`/`delete` 按行修改，保留原编码/换行风格/POSIX 权限位并复用 `replace_with_retry` 原子替换）、`list_files`、`run_command`（支持可选 `cwd` 覆盖；**Windows 前台与后台统一在 PowerShell 中执行，优先 `pwsh` 回退 `powershell.exe`，POSIX 保持 `/bin/sh -c`**）、`command_status`、`stop_command`、`run_subagent`、`subagent_status`、`load_skill`、`read_skill_resource`、**`web_search`、`fetch_url`（DeepSeek Search/Fetch，64 KB 截断与错误映射）、`grep`、`glob`、`patch_file`（工作区检索与精确片段替换）**，及按任务快照挂载的 `mcp__*` / `mcp_list_resources` / `mcp_read_resource`；子 Agent 挂载基础 **11** 工具与有效 MCP 工具/资源快照，不含递归与 Skills 工具；`ToolContext` 携 `permission_mode` 全链路透传）。
+- 内置工具统一返回：`{"ok": true|false, "data": {}, "error": null|{"code": ..., "message": ...}, "duration_ms": 12}`（主工具含 `read_file`（支持 1 起始 `offset`/`limit` 流式按行读取、行元数据与可选 `numbered_content`，保持 `asyncio.to_thread`）、`write_file`（仅写入且保持同步：支持 `write` 整写及 `replace`/`insert`/`delete` 按行修改，保留原编码/换行风格/POSIX 权限位并复用 `replace_with_retry` 原子替换）、`list_files`、`run_command`（支持可选 `cwd` 覆盖；Windows 前台与后台统一在 PowerShell 中执行，优先 `pwsh` 回退 `powershell.exe`，POSIX 保持 `/bin/sh -c`）、`command_status`、`stop_command`、`run_subagent`、`subagent_status`、`load_skill`、`read_skill_resource`、`web_search`、`fetch_url`（DeepSeek Search/Fetch，64 KB 截断与错误映射）、`grep`、`glob`、`patch_file`（工作区检索与精确片段替换），及按任务快照挂载的 `mcp__*` / `mcp_list_resources` / `mcp_read_resource`；子 Agent 挂载基础 11 工具与有效 MCP 工具/资源快照，不含递归与 Skills 工具；`ToolContext` 携 `permission_mode` 全链路透传）。
 - 任务状态机（终态不可逆，停止操作幂等）：`pending → running → completed | failed | stopped`。
 
 ## 6. 配置项、路径分层与安全边界
@@ -135,7 +135,7 @@ astra/
 | 配置项 | 说明 | 默认值 |
 |---|---|---|
 | `MAGPIE_ENABLED` / `MAGPIE_BASE_URL` / `MAGPIE_API_KEY` / `MAGPIE_GATEWAY_FILE` | 本地 Magpie 网关发现与覆盖 | `true` / 可选 / 可选 / `~/.config/magpie/gateway.json` |
-| `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` / `DEEPSEEK_REASONING_EFFORT` | 直连回退配置（如 `deepseek-flash`）；**`DEEPSEEK_API_KEY` 同时供 `web_search` / `fetch_url` 使用，可在设置「联网工具」面板写入 `~/.astra/.env`（仅改该键并即时生效）** | 可选 / 可选 / 可选 / `high` |
+| `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` / `DEEPSEEK_REASONING_EFFORT` | 直连回退配置（如 `deepseek-flash`）；`DEEPSEEK_API_KEY` 同时供 `web_search` / `fetch_url` 使用，可在设置「联网工具」面板写入 `~/.astra/.env`（仅改该键并即时生效） | 可选 / 可选 / 可选 / `high` |
 | `COMPACTION_MODEL` / `TITLE_MODEL` | 独立压缩与标题默认模型；旧 `THINKING_SUMMARY_MODEL` 仅兼容回退到压缩模型 | 空（均跟随主模型） |
 | `ASTRA_HOST` / `ASTRA_PORT` / `ASTRA_HOME` / `ASTRA_SKILLS_DIR` | 监听地址、首选端口、用户目录隔离、全局 Skills 覆盖目录；旧 `MYAGENT_*` 兼容，新变量优先 | `127.0.0.1` / `8000` / `~/.astra` / `~/.agents/skills` |
 
@@ -143,9 +143,9 @@ astra/
 
 全局安全红线：
 - 默认绑定 `127.0.0.1`，不对外暴露；`Auto` 模式下文件与工作区接口解析真实路径后强校验位于工作目录内，阻止 `..`、绝对路径与符号链接逃逸，命令固定工作目录非交互执行；仅当用户在当前会话（或全局默认设置）通过二次风险确认显式开启 `Bypass Permission` 后，才对对应会话及其派发子 Agent 放开跨目录/`cwd`/Skill `.env` 限制（同时持续保留防内存溢出/二进制文件/非图片 415 技术护栏）。
-- POSIX 前台命令、后台 job 与 MCP stdio 均创建独立进程组，统一执行整组 SIGTERM → 有界等待 → SIGKILL；Windows 继续 `CREATE_NO_WINDOW` 与 `taskkill /F /T /PID`，**并追加 Toolhelp 快照补杀漏网后代进程**。**Windows 前台与后台命令统一通过 PowerShell 执行（`-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command`，注入 UTF-8 输出引导与退出码守卫），不再使用 `cmd.exe`。**
-- **联网工具仅访问 DeepSeek 官方 Search/Fetch 接口（固定 `https://api.deepseek.com`），`GET /api/web-tools/config` 仅返回掩码预览；`grep`/`glob`/`patch_file` 全部复用真实路径边界校验与写入保真/原子替换原语。**
-- **界面字体 `static/vendor/fonts/*.woff2` 被 `.gitignore` 排除、不入库不推送，仅由本机提取脚本生成，缺失时回退系统字体。**
+- POSIX 前台命令、后台 job 与 MCP stdio 均创建独立进程组，统一执行整组 SIGTERM → 有界等待 → SIGKILL；Windows 继续 `CREATE_NO_WINDOW` 与 `taskkill /F /T /PID`，并追加 Toolhelp 快照补杀漏网后代进程。Windows 前台与后台命令统一通过 PowerShell 执行（`-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command`，注入 UTF-8 输出引导与退出码守卫），不再使用 `cmd.exe`。
+- 联网工具仅访问 DeepSeek 官方 Search/Fetch 接口（固定 `https://api.deepseek.com`），`GET /api/web-tools/config` 仅返回掩码预览；`grep`/`glob`/`patch_file` 全部复用真实路径边界校验与写入保真/原子替换原语。
+- 界面字体 `static/vendor/fonts/*.woff2` 被 `.gitignore` 排除、不入库不推送，仅由本机提取脚本生成，缺失时回退系统字体。
 - 路径分组按 Windows/POSIX 语义分别归一化；安装与卸载仅处理 Astra 所有权文件（兼容旧 MyAgent），危险路径在任何删除前拒绝。
 - `DEEPSEEK_API_KEY` 等密钥不进入前端、HTTP 响应、日志或安装包载荷（绿色版目录与安装包仅含 `.env.example`）；原始 HTML 全转义防 XSS，KaTeX 强制 `trust: false`。两平台构建还拦截 `config.json`、`mcp.json`、会话、附件、日志与 WebView 用户数据。
 - 本限制用于降低本地误操作风险，不等同于操作系统级强隔离沙箱。
