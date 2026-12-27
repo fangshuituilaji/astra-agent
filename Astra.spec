@@ -14,7 +14,7 @@ hiddenimports = [
     "clr",
 ]
 
-for package in ("webview", "pythonnet", "clr_loader"):
+for package in ("webview", "pythonnet", "clr_loader", "pymupdf"):
     package_datas, package_binaries, package_hiddenimports = collect_all(package)
     datas += package_datas
     binaries += package_binaries

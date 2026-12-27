@@ -26,6 +26,7 @@ from app.tools.base import (
     is_bypass_permissions,
     truncate_utf8_bytes,
 )
+from app.tools.pdf import normalize_nullable_str
 from app.tools.registry import ToolSpec
 
 
@@ -47,28 +48,55 @@ class ReadFileArgs(BaseModel):
     offset: int | None = Field(
         default=None,
         ge=1,
-        description="可选，1 起始的读取起始行号；仅用于文本文件，读取图片时忽略。",
+        description="可选，1 起始的读取起始行号；仅用于文本文件，读取图片或 PDF 时忽略。",
     )
     limit: int | None = Field(
         default=None,
         ge=1,
         description=(
             f"可选，最多读取的行数；传 offset 但未传 limit 时默认 {DEFAULT_READ_LINE_LIMIT} 行；"
-            "两者均未传时从第 1 行读取至 256 KB 上限；仅用于文本文件，读取图片时忽略。"
+            "两者均未传时从第 1 行读取至 256 KB 上限；仅用于文本文件，读取图片或 PDF 时忽略。"
         ),
     )
     include_line_numbers: bool = Field(
         default=False,
         description=(
             "可选，为 true 时额外返回 cat -n 风格的 numbered_content 字段"
-            "（content 始终保留纯原文）；读取图片时忽略。"
+            "（content 始终保留纯原文）；读取图片或 PDF 时忽略。"
         ),
+    )
+    pages: str | None = Field(
+        default=None,
+        description=(
+            "可选，PDF 物理页码范围（1 起始），如 3-8 或 1,3,5-7；"
+            "不传时默认返回概览（目录、章节与第 1 页正文）。"
+        ),
+    )
+    query: str | None = Field(
+        default=None,
+        description="可选，PDF 关键词检索（大小写不敏感），返回命中页码、上下文片段与次数。",
+    )
+    render: bool = Field(
+        default=False,
+        description="可选，仅 PDF：为 true 时渲染目标页面为 PNG 图像附带返回（单次最多 3 页，默认第 1 页）。",
     )
 
     @field_validator("offset", "limit", mode="before")
     @classmethod
     def _coerce_null_like(cls, value: Any) -> Any:
         return coerce_optional_int(value)
+
+    @field_validator("pages", "query", mode="before")
+    @classmethod
+    def _coerce_optional_str(cls, value: Any) -> Any:
+        return normalize_nullable_str(value)
+
+    @field_validator("render", mode="before")
+    @classmethod
+    def _coerce_render_flag(cls, value: Any) -> Any:
+        if value is None or (isinstance(value, str) and value.strip().lower() in {"", "null", "none"}):
+            return False
+        return value
 
 
 class WriteFileArgs(BaseModel):
@@ -686,6 +714,21 @@ def _read_file_sync(params: ReadFileArgs, ctx: ToolContext) -> dict:
                 {"path": display},
             )
 
+    if head.startswith(b"%PDF-") or target.lower().endswith(".pdf"):
+        from app.tools.pdf import read_pdf
+
+        try:
+            return read_pdf(
+                params,
+                target,
+                display,
+                stat.st_size,
+                head,
+                ctx,
+            )
+        except OSError as exc:
+            raise _map_os_error(exc, display) from exc
+
     try:
         return _read_text_by_lines(
             target,
@@ -702,6 +745,20 @@ def _read_file_sync(params: ReadFileArgs, ctx: ToolContext) -> dict:
 def _write_file_sync(params: WriteFileArgs, ctx: ToolContext) -> dict:
     _validate_write_params(params)
     target, display = _resolve_tool_target(ctx, params.path)
+
+    is_pdf_target = target.lower().endswith(".pdf")
+    if not is_pdf_target and os.path.isfile(target):
+        try:
+            with open(target, "rb") as handle:
+                is_pdf_target = handle.read(5) == b"%PDF-"
+        except OSError:
+            pass
+    if is_pdf_target:
+        raise ToolError(
+            "not_a_text_file",
+            "PDF 文件不支持写入或按行修改，请使用只读方式读取。",
+            {"path": display},
+        )
 
     if params.mode == "write":
         assert params.content is not None
@@ -888,11 +945,13 @@ async def list_files(params: ListFilesArgs, ctx: ToolContext) -> dict:
 READ_FILE_SPEC = ToolSpec(
     name="read_file",
     description=(
-        "读取当前工作目录内的文本文件或图片文件（支持 PNG/JPEG/WEBP/GIF/BMP，单图上限 10 MB）。"
-        "path 使用相对工作目录的路径；文本文件支持按行读取（1 起始 offset + limit，默认最多 "
+        "读取当前工作目录内的文本、PDF 或图片文件（图片支持 PNG/JPEG/WEBP/GIF/BMP，单图上限 10 MB；PDF 上限 100 MB）。"
+        "path 使用相对工作目录的路径。文本文件按行读取（1 起始 offset + limit，默认最多 "
         f"{DEFAULT_READ_LINE_LIMIT} 行，未传时从第 1 行读取至 {MAX_READ_BYTES} 字节上限），"
-        "支持直接定位大文件靠后行段并可选返回 numbered_content（cat -n 风格，content 始终为纯原文）；"
-        "图片文件会忽略行号参数，自动附带视觉内容供你直接查看。"
+        "可选 numbered_content（cat -n 风格，content 始终为纯原文）。"
+        "PDF 按物理页处理：默认概览返回 toc 书签、sections 虚拟章节和第 1 页正文；"
+        "可用 pages（如 3-8 或 1,3,5-7）按页精读、query 关键词检索、render=true 渲染页面图像（单次最多 3 页）。"
+        "图片与 PDF 均忽略行号参数；引用 PDF 内容请使用返回提示中的物理页码格式 [引用文字](pdf:路径#page=N)，其中 N 取自 [p.N] 页码标记。"
     ),
     args_model=ReadFileArgs,
     handler=read_file,

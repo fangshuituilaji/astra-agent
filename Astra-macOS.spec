@@ -20,7 +20,7 @@ binaries = []
 hiddenimports = ["uvicorn.logging"]
 hiddenimports += ["webview.platforms.cocoa"]
 
-for package in ("webview",):
+for package in ("webview", "pymupdf"):
     package_datas, package_binaries, package_hiddenimports = collect_all(package)
     datas += package_datas
     binaries += package_binaries
