@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import builtins
 import hashlib
+import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -406,6 +408,9 @@ class PdfPagesRangeTests(PdfToolTestCase):
         for page_no in forbidden_pages:
             self.assertNotIn(f"[p.{page_no}]", content)
 
+    def _content_page_numbers(self, content):
+        return [int(n) for n in re.findall(r"\[p\.(\d+)\]", content)]
+
     def test_valid_pages_expressions_and_structure(self):
         self.make_numbered_pdf("pages10.pdf", 10)
 
@@ -416,13 +421,12 @@ class PdfPagesRangeTests(PdfToolTestCase):
         self.assertEqual(data["start_page"], 3)
         self.assertEqual(data["end_page"], 8)
         self.assertEqual(data["page_count"], 10)
-        self.assertIn("pages_content", data)
+        self.assertNotIn("pages_content", data)
         self.assertEqual(
-            [item["page"] for item in data["pages_content"]], [3, 4, 5, 6, 7, 8]
+            self._content_page_numbers(data["content"]), [3, 4, 5, 6, 7, 8]
         )
-        for item in data["pages_content"]:
-            self.assertIsInstance(item["text"], str)
-            self.assertIn("PAGE_MARK_", item["text"])
+        for page_no in (3, 4, 5, 6, 7, 8):
+            self.assertIn(f"PAGE_MARK_{page_no}", data["content"])
         self._assert_page_markers_only(data["content"], [3, 8], [2, 9])
         self.assertIn("pdf:", data["citation_hint"])
         self.assertIn("#page=", data["citation_hint"])
@@ -434,9 +438,9 @@ class PdfPagesRangeTests(PdfToolTestCase):
         )
         self.assertTrue(multi.ok, multi.error)
         self.assertEqual(multi.data.get("kind"), "pdf")
-        self.assertIn("pages_content", multi.data)
+        self.assertNotIn("pages_content", multi.data)
         self.assertEqual(
-            [item["page"] for item in multi.data["pages_content"]], [1, 3, 5, 6, 7]
+            self._content_page_numbers(multi.data["content"]), [1, 3, 5, 6, 7]
         )
         self.assertEqual(multi.data["start_page"], 1)
         self.assertEqual(multi.data["end_page"], 7)
@@ -447,19 +451,17 @@ class PdfPagesRangeTests(PdfToolTestCase):
         )
         self.assertTrue(spaced.ok, spaced.error)
         self.assertEqual(spaced.data.get("kind"), "pdf")
-        self.assertIn("pages_content", spaced.data)
-        self.assertEqual(
-            [item["page"] for item in spaced.data["pages_content"]], [1, 3]
-        )
+        self.assertNotIn("pages_content", spaced.data)
+        self.assertEqual(self._content_page_numbers(spaced.data["content"]), [1, 3])
 
         dup_unsorted = self.execute(
             "read_file", {"path": "pages10.pdf", "pages": "5,2,5,3"}
         )
         self.assertTrue(dup_unsorted.ok, dup_unsorted.error)
         self.assertEqual(dup_unsorted.data.get("kind"), "pdf")
-        self.assertIn("pages_content", dup_unsorted.data)
+        self.assertNotIn("pages_content", dup_unsorted.data)
         self.assertEqual(
-            [item["page"] for item in dup_unsorted.data["pages_content"]], [2, 3, 5]
+            self._content_page_numbers(dup_unsorted.data["content"]), [2, 3, 5]
         )
 
     def test_invalid_pages_syntax_returns_invalid_page_range(self):
@@ -487,10 +489,8 @@ class PdfPagesRangeTests(PdfToolTestCase):
         data = result.data
         self.assertEqual(data["start_page"], 8)
         self.assertEqual(data["end_page"], 10)
-        self.assertIn("pages_content", data)
-        self.assertEqual(
-            [item["page"] for item in data["pages_content"]], [8, 9, 10]
-        )
+        self.assertNotIn("pages_content", data)
+        self.assertEqual(self._content_page_numbers(data["content"]), [8, 9, 10])
         self._assert_page_markers_only(data["content"], [8, 10], [7, 11])
         self.assertIs(data["truncated"], True)
         self.assertTrue(isinstance(data.get("note"), str) and data["note"].strip())
@@ -500,12 +500,12 @@ class PdfPagesRangeTests(PdfToolTestCase):
         result = self.execute("read_file", {"path": "pages30.pdf", "pages": "1-30"})
         self.assert_pdf_ok(result)
         data = result.data
-        self.assertIn("pages_content", data)
-        returned_pages = [item["page"] for item in data["pages_content"]]
-        self.assertEqual(len(returned_pages), 20)
+        self.assertNotIn("pages_content", data)
+        returned_pages = self._content_page_numbers(data["content"])
         self.assertEqual(returned_pages, list(range(1, 21)))
         self.assertIn("[p.20]", data["content"])
         self.assertNotIn("[p.21]", data["content"])
+        self.assertNotIn("PAGE_MARK_21", data["content"])
         self.assertIs(data["truncated"], True)
         self.assertIs(data["has_more"], True)
 
@@ -525,13 +525,13 @@ class PdfPagesRangeTests(PdfToolTestCase):
         result = self.execute("read_file", {"path": "long_page.pdf", "pages": "1"})
         self.assert_pdf_ok(result)
         data = result.data
-        self.assertNotIn("�", data["content"])
-        self.assertIn("pages_content", data)
-        text = data["pages_content"][0]["text"]
-        text_bytes = text.encode("utf-8")
-        self.assertGreater(len(text_bytes), 0)
-        self.assertLessEqual(len(text_bytes), MAX_PDF_TEXT_BYTES)
-        self.assertNotIn("�", text)
+        self.assertNotIn("pages_content", data)
+        content = data["content"]
+        self.assertTrue(content.startswith("[p.1]"), content[:40])
+        content_bytes = content.encode("utf-8")
+        self.assertGreater(len(content_bytes), 0)
+        self.assertLessEqual(len(content_bytes), MAX_PDF_TEXT_BYTES)
+        self.assertNotIn("�", content)
         self.assertTrue(data["truncated"] or data["has_more"])
 
     def test_two_column_text_not_interleaved_line_by_line(self):
@@ -555,8 +555,8 @@ class PdfPagesRangeTests(PdfToolTestCase):
 
         result = self.execute("read_file", {"path": "twocol.pdf", "pages": "1"})
         self.assert_pdf_ok(result)
-        self.assertIn("pages_content", result.data)
-        text = result.data["pages_content"][0]["text"]
+        self.assertNotIn("pages_content", result.data)
+        text = result.data["content"]
 
         positions = [text.find(token) for token in [
             "LEFT_A1", "LEFT_A2", "LEFT_A3", "RIGHT_B1", "RIGHT_B2", "RIGHT_B3"
@@ -637,17 +637,23 @@ class PdfQueryTests(PdfToolTestCase):
         self.assertIn(1, matched_pages)
         self.assertIn(3, matched_pages)
         for item in data["matches"]:
-            self.assertIn("page", item)
-            self.assertIn("snippet", item)
-            self.assertIn("match_count", item)
-            self.assertIsInstance(item["snippet"], str)
-            self.assertTrue(item["snippet"])
+            self.assertEqual(set(item.keys()), {"page", "match_count"})
+            self.assertNotIn("snippet", item)
+            self.assertIsInstance(item["page"], int)
+            self.assertIn(item["page"], (1, 3))
+            self.assertIsInstance(item["match_count"], int)
             self.assertGreaterEqual(item["match_count"], 1)
 
-        self.assertTrue(
-            any("Drone" in item["snippet"] for item in data["matches"]),
-            f"snippet 未保留原文大小写：{str(data['matches'])[:400]}",
-        )
+        matches_json = json.dumps(data["matches"], ensure_ascii=False)
+        self.assertNotIn("Drone", matches_json)
+        self.assertIn("Drone", data["content"])
+        self.assertIn("Drone flies over", data["content"])
+        snippet_lines = [
+            line for line in data["content"].splitlines() if "drone" in line.lower()
+        ]
+        self.assertTrue(snippet_lines, data["content"][:400])
+        for line in snippet_lines:
+            self.assertNotIn(line, matches_json)
 
     def test_query_scoped_by_pages_and_zero_hits(self):
         self._make_query_pdf()
@@ -695,6 +701,8 @@ class PdfRenderTests(PdfToolTestCase):
         self.assertEqual(len(data["images"]), 1)
         self.assertIsInstance(data["content"], str)
         self.assertTrue(data["content"])
+        self.assertIn("[p.1]", data["content"])
+        self.assertIn("PAGE_MARK_1", data["content"])
 
         extracted = extract_tool_images("read_file", data)
         self.assertEqual(len(extracted), len(data["images"]))
@@ -737,6 +745,11 @@ class PdfRenderTests(PdfToolTestCase):
         for img, page_no in zip(images, (2, 3, 4)):
             self.assertEqual(img["filename"], f"render_sample_p{page_no}.png")
             self.assertEqual(img["mime_type"], "image/png")
+        for page_no in (2, 3, 4):
+            self.assertIn(f"[p.{page_no}]", data["content"])
+            self.assertIn(f"PAGE_MARK_{page_no}", data["content"])
+        self.assertNotIn("[p.5]", data["content"])
+        self.assertNotIn("PAGE_MARK_5", data["content"])
         self.assertEqual(len(extract_tool_images("read_file", data)), 3)
 
     def test_render_without_attachment_store_does_not_crash(self):
@@ -751,6 +764,267 @@ class PdfRenderTests(PdfToolTestCase):
         )
         self.assert_pdf_ok(result)
         self.assertIsInstance(result.data.get("images", []), list)
+
+
+class PdfV0151ContractTests(PdfToolTestCase):
+    def test_精读无_pages_content_且完整序列化不重复(self):
+        doc = pymupdf.open()
+        for page_no in range(1, 6):
+            page = doc.new_page(width=595, height=842)
+            page.insert_text(
+                (50, 80),
+                f"UNIQUE_FEATURE_SENTENCE_P{page_no}_alpha appears here once.",
+                fontsize=11,
+            )
+            page.insert_text(
+                (50, 110),
+                f"Ordinary body paragraph on page {page_no} with extra context words.",
+                fontsize=11,
+            )
+        self.save_pdf("dedup.pdf", doc)
+
+        result = self.execute("read_file", {"path": "dedup.pdf", "pages": "2-3"})
+        self.assert_pdf_ok(result)
+        data = result.data
+        self.assertNotIn("pages_content", data)
+        content = data["content"]
+        self.assertEqual(content.count("[p.2]"), 1)
+        self.assertEqual(content.count("[p.3]"), 1)
+
+        serialized = json.dumps(data, ensure_ascii=False)
+        for page_no in (2, 3):
+            token = f"UNIQUE_FEATURE_SENTENCE_P{page_no}_alpha"
+            self.assertEqual(content.count(token), 1, content[:500])
+            self.assertEqual(serialized.count(token), 1, serialized[:500])
+
+    def test_单栏多行公式视觉行顺序与上下标合并(self):
+        doc = pymupdf.open()
+        page = doc.new_page(width=595, height=842)
+        page.insert_text(
+            (50, 90),
+            "BODY_PARAGRAPH_ABOVE ordinary introduction text before the displayed equation.",
+            fontsize=11,
+        )
+        # 求和上限视觉行 y=200：窄片段跨中线附近分布
+        page.insert_text((255, 200), "UPPER_LIMIT_L", fontsize=9)
+        page.insert_text((318, 200), "N", fontsize=9)
+        page.insert_text((332, 200), "T", fontsize=9)
+        # 主体行 y=228
+        page.insert_text((150, 228), "MAIN_MIN_BODY", fontsize=12)
+        page.insert_text((252, 228), "∑", fontsize=13, fontname="china-s")
+        page.insert_text((272, 228), "EXPR_TAIL", fontsize=11)
+        # 求和下限视觉行 y=256（小字号，中心略偏中线右侧）
+        page.insert_text((282, 256), "LOWER_t1", fontsize=8)
+        # 约束行 y=280：主词 + 小字号偏移窄片段
+        page.insert_text((120, 280), "ST_CONSTRAINT_ALPHA", fontsize=11)
+        page.insert_text((265, 282), "sub_k", fontsize=8)
+        page.insert_text((308, 282), "cond_idx", fontsize=8)
+        # WHERE 正文行 y=315：主词 + 下标窄 span + 右侧解释词在同一视觉行
+        page.insert_text((60, 315), "WHERE_CLAUSE", fontsize=10)
+        page.insert_text((145, 316.5), "idx", fontsize=8)
+        page.insert_text((162, 315), "follows_here", fontsize=10)
+        page.insert_text(
+            (50, 360),
+            "BODY_PARAGRAPH_BELOW ordinary conclusion text after the displayed equation.",
+            fontsize=11,
+        )
+        self.save_pdf("formula.pdf", doc)
+
+        result = self.execute("read_file", {"path": "formula.pdf", "pages": "1"})
+        self.assert_pdf_ok(result)
+        content = result.data["content"]
+
+        ordered_tokens = [
+            "UPPER_LIMIT_L",
+            "MAIN_MIN_BODY",
+            "LOWER_t1",
+            "ST_CONSTRAINT_ALPHA",
+            "WHERE_CLAUSE",
+        ]
+        positions = [content.find(token) for token in ordered_tokens]
+        for token, pos in zip(ordered_tokens, positions):
+            self.assertGreaterEqual(pos, 0, f"缺少 {token}：\n{content}")
+        self.assertTrue(
+            positions[0] < positions[1] < positions[2] < positions[3] < positions[4],
+            f"公式视觉行顺序错误：{positions}\n{content}",
+        )
+
+        where_lines = [line for line in content.splitlines() if "WHERE_CLAUSE" in line]
+        self.assertEqual(len(where_lines), 1, content)
+        self.assertIn("idx", where_lines[0])
+        self.assertIn("follows_here", where_lines[0])
+        self.assertIsNone(
+            re.search(r" {5,}", content), f"存在连续对齐空格：{content!r}"
+        )
+
+    def test_真双栏至少5行先左后右(self):
+        doc = pymupdf.open()
+        page = doc.new_page(width=595, height=842)
+        for i in range(5):
+            y = 60 + i * 22
+            page.insert_text(
+                (50, y),
+                f"LEFT_COL_SENTENCE_{i + 1} alpha beta",
+                fontsize=10,
+            )
+            page.insert_text(
+                (340, y),
+                f"RIGHT_COL_SENTENCE_{i + 1} epsilon zeta",
+                fontsize=10,
+            )
+        self.save_pdf("true_twocol.pdf", doc)
+
+        result = self.execute("read_file", {"path": "true_twocol.pdf", "pages": "1"})
+        self.assert_pdf_ok(result)
+        content = result.data["content"]
+        left_positions = [content.find(f"LEFT_COL_SENTENCE_{i}") for i in range(1, 6)]
+        right_positions = [content.find(f"RIGHT_COL_SENTENCE_{i}") for i in range(1, 6)]
+        self.assertTrue(all(p >= 0 for p in left_positions), content)
+        self.assertTrue(all(p >= 0 for p in right_positions), content)
+        self.assertTrue(
+            left_positions == sorted(left_positions)
+            and right_positions == sorted(right_positions)
+            and max(left_positions) < min(right_positions),
+            f"真双栏未先左后右：L={left_positions} R={right_positions}\n{content}",
+        )
+
+    def test_细填充矩形三线表转Markdown管道表(self):
+        doc = pymupdf.open()
+        page = doc.new_page(width=595, height=842)
+        for y in (200, 250, 300, 350, 400):
+            page.draw_rect(
+                pymupdf.Rect(50, y, 545, y + 0.6), color=None, fill=(0, 0, 0)
+            )
+        page.insert_text(
+            (50, 120),
+            "BEFORE_TABLE_PARAGRAPH intro text with ordinary sentence length.",
+            fontsize=11,
+        )
+        page.insert_text(
+            (50, 450),
+            "AFTER_TABLE_PARAGRAPH outro text with ordinary sentence length.",
+            fontsize=11,
+        )
+        # 表头带 (200, 250)：col2 两行表头 Disp / retention
+        page.insert_text((60, 228), "Config", fontsize=9)
+        page.insert_text((180, 222), "Disp", fontsize=9)
+        page.insert_text((180, 240), "retention", fontsize=9)
+        page.insert_text((280, 228), "RMSE", fontsize=9)
+        page.insert_text((365, 228), "MAE", fontsize=9)
+        page.insert_text((450, 228), "Score", fontsize=9)
+        # 数据带 1 (250, 300)：两行标签 + 垂直居中数字
+        page.insert_text((60, 272), "Enhanced field and joint", fontsize=9)
+        page.insert_text((60, 292), "optimization", fontsize=9)
+        for x, val in zip((180, 280, 365, 450), ("2.782", "4.648", "0.751", "1.902")):
+            page.insert_text((x, 283), val, fontsize=10)
+        # 数据带 2 (300, 350) 与数据带 3 (350, 400)
+        page.insert_text((60, 330), "Equal-weight base", fontsize=9)
+        for x, val in zip((180, 280, 365, 450), ("1.234", "2.345", "0.456", "0.789")):
+            page.insert_text((x, 330), val, fontsize=10)
+        page.insert_text((60, 380), "Baseline config", fontsize=9)
+        for x, val in zip((180, 280, 365, 450), ("3.456", "5.678", "0.987", "2.345")):
+            page.insert_text((x, 380), val, fontsize=10)
+        self.save_pdf("table.pdf", doc)
+
+        result = self.execute("read_file", {"path": "table.pdf", "pages": "1"})
+        self.assert_pdf_ok(result)
+        data = result.data
+        content = data["content"]
+
+        pipe_lines = [
+            line.strip() for line in content.splitlines() if line.strip().startswith("|")
+        ]
+        self.assertTrue(pipe_lines, f"未输出 Markdown 管道表：\n{content}")
+        self.assertTrue(all(line.count("|") >= 3 for line in pipe_lines), pipe_lines)
+        self.assertTrue(
+            any(
+                all(
+                    token in line
+                    for token in (
+                        "Enhanced field and joint",
+                        "optimization",
+                        "2.782",
+                        "4.648",
+                        "0.751",
+                    )
+                )
+                for line in pipe_lines
+            ),
+            f"两行标签与数字未合到同一行：{pipe_lines}",
+        )
+        self.assertTrue(
+            any(
+                any("Disp" in cell and "retention" in cell for cell in line.split("|"))
+                for line in pipe_lines
+            ),
+            f"两行表头未合到同一单元格：{pipe_lines}",
+        )
+
+        data_pipe_lines = [line for line in pipe_lines if "---" not in line]
+        self.assertTrue(data_pipe_lines)
+        cell_lengths = {len(line.split("|")) for line in data_pipe_lines}
+        self.assertEqual(len(cell_lengths), 1, f"各行列数不一致：{pipe_lines}")
+        for line in data_pipe_lines:
+            non_empty_cells = [c for c in line.split("|") if c.strip()]
+            self.assertEqual(len(non_empty_cells), 5, f"列对齐出现多余空列：{line}")
+
+        for marker in ("BEFORE_TABLE_PARAGRAPH", "AFTER_TABLE_PARAGRAPH"):
+            self.assertIn(marker, content)
+            self.assertFalse(any(marker in line for line in pipe_lines))
+
+        self.assertIn("render=true", data.get("note", ""))
+        self.assertFalse(data.get("images"))
+
+    def test_公式页note提示看图且未传render不出图(self):
+        doc = pymupdf.open()
+        page = doc.new_page(width=595, height=842)
+        page.insert_text((50, 70), "Ordinary body paragraph before formulas.", fontsize=11)
+        for row in range(4):
+            y = 160 + row * 32
+            page.insert_text((60, y), "∑", fontsize=12, fontname="china-s")
+            page.insert_text((74, y + 3), "i=1", fontsize=8)
+            page.insert_text((94, y - 4), "T", fontsize=8)
+            page.insert_text(
+                (110, y), f"formula body expression row {row} terms", fontsize=11
+            )
+        target = self.save_pdf("formula_note.pdf", doc)
+        with pymupdf.open(str(target)) as check_doc:
+            sigma_lines = [
+                line for line in check_doc[0].get_text("text").splitlines() if "∑" in line
+            ]
+        self.assertGreaterEqual(len(sigma_lines), 3, sigma_lines)
+
+        result = self.execute("read_file", {"path": "formula_note.pdf", "pages": "1"})
+        self.assert_pdf_ok(result)
+        data = result.data
+        self.assertIn("render=true", data.get("note", ""))
+        self.assertFalse(data.get("images"))
+
+    def test_render_无文字层页同时出图与文字层提示(self):
+        doc = pymupdf.open()
+        page1 = doc.new_page(width=595, height=842)
+        page1.insert_text((50, 60), "Page one ordinary text layer.", fontsize=11)
+        pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 120, 120))
+        pix.clear_with(180)
+        png_bytes = pix.tobytes("png")
+        page2 = doc.new_page(width=595, height=842)
+        page2.insert_image(pymupdf.Rect(50, 50, 250, 250), stream=png_bytes)
+        self.save_pdf("render_scanned.pdf", doc)
+
+        result = self.execute(
+            "read_file",
+            {"path": "render_scanned.pdf", "render": True, "pages": "2"},
+        )
+        self.assert_pdf_ok(result)
+        data = result.data
+        self.assertEqual(len(data["images"]), 1)
+        self.assertEqual(data["images"][0]["mime_type"], "image/png")
+        self.assertIn("[p.2]", data["content"])
+        combined = str(data.get("content", "")) + "\n" + str(data.get("note", ""))
+        self.assertTrue(
+            "无可提取文字层" in combined or "render=true" in combined.lower(),
+            f"缺少无文字层提示：{combined[:400]}",
+        )
 
 
 class WriteFilePdfGuardTests(PdfToolTestCase):
