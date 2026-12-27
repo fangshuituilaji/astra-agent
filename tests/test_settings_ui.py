@@ -531,6 +531,96 @@ class SettingsShellStaticTests(unittest.TestCase):
             "styles.css 必须保留 .tool-row code 工具名样式",
         )
 
+    def test_builtin_tool_group_card_layout_title_and_badge_css_contract(self):
+        rules = _base_css_rules()
+
+        def padding_vh(decls: dict[str, str]) -> tuple[float, float]:
+            raw = decls.get("padding", "")
+            parts = raw.split()
+            self.assertTrue(parts and all(p.endswith("px") for p in parts), f"padding 必须为 px 值：{raw!r}")
+            nums = [float(p[:-2]) for p in parts]
+            if len(nums) == 1:
+                return nums[0], nums[0]
+            if len(nums) == 2:
+                return nums[0], nums[1]
+            if len(nums) == 3:
+                return nums[0], nums[1]
+            self.assertEqual(len(nums), 4, f"非法 padding 简写：{raw!r}")
+            return (nums[0] + nums[2]) / 2, (nums[1] + nums[3]) / 2
+
+        group = rules.get(".tool-group", {})
+        self.assertTrue(group, "缺少 .tool-group 基础规则")
+        self.assertEqual(group.get("background"), "var(--bg)", ".tool-group 背景须为 var(--bg)")
+        self.assertEqual(group.get("border"), "1px solid var(--line-strong)", ".tool-group 描边须为 1px solid var(--line-strong)")
+        self.assertIn(group.get("border-radius"), ("11px", "12px"), ".tool-group 圆角须为 11px 或 12px")
+        self.assertEqual(group.get("overflow"), "hidden", ".tool-group 须 overflow: hidden 裁剪头部圆角")
+
+        spacing = rules.get(".tool-group + .tool-group", {})
+        self.assertEqual(spacing.get("margin-top"), "20px", "相邻分组卡片垂直间距须为 20px")
+
+        title = rules.get(".tool-group-title", {})
+        self.assertTrue(title, "缺少 .tool-group-title 基础规则")
+        self.assertEqual(title.get("display"), "flex")
+        self.assertEqual(title.get("align-items"), "center")
+        self.assertEqual(title.get("justify-content"), "space-between")
+        self.assertEqual(title.get("background"), "var(--tonal)", "分组头部横条背景须为 var(--tonal)")
+        border_bottom = title.get("border-bottom", "")
+        self.assertIn("1px", border_bottom)
+        self.assertIn("solid", border_bottom)
+        self.assertIn("var(--line-strong)", border_bottom)
+        tv, th = padding_vh(title)
+        self.assertTrue(7 <= tv <= 11, f".tool-group-title 上下内边距应约 9px，实际 {tv}")
+        self.assertTrue(12 <= th <= 16, f".tool-group-title 左右内边距应约 14px，实际 {th}")
+        self.assertEqual(title.get("font-size"), "13px")
+        self.assertEqual(title.get("font-weight"), "650")
+        self.assertEqual(title.get("color"), "var(--ink)")
+
+        badge = rules.get(".tool-group-count", {}) or _find_rule(rules, ".tool-group-count")
+        self.assertTrue(badge, "缺少 .tool-group-count 数量角标样式规则")
+        self.assertEqual(badge.get("background"), "var(--bg)", "角标背景须用 var(--bg) 而非硬编码 #fff")
+        self.assertNotIn("#", badge.get("background", ""))
+        badge_border = badge.get("border", "")
+        self.assertIn("1px", badge_border)
+        self.assertIn("solid", badge_border)
+        self.assertIn("var(--line-strong)", badge_border)
+        self.assertEqual(badge.get("color"), "var(--ink-2)")
+        self.assertEqual(badge.get("font-size"), "11px")
+        self.assertEqual(badge.get("font-weight"), "600")
+        bv, bh = padding_vh(badge)
+        self.assertEqual(bv, 1, "角标上下内边距须为 1px")
+        self.assertEqual(bh, 8, "角标左右内边距须为 8px")
+        self.assertEqual(badge.get("border-radius"), "999px")
+
+        row = rules.get(".tool-row", {})
+        self.assertTrue(row, "缺少 .tool-row 基础规则")
+        rv, rh = padding_vh(row)
+        self.assertTrue(10 <= rv <= 11, f".tool-row 上下内边距应约 10–11px，实际 {rv}")
+        self.assertTrue(12 <= rh <= 16, f".tool-row 左右内边距应约 14px，实际 {rh}")
+        row_border = row.get("border-bottom", "")
+        self.assertIn("1px", row_border)
+        self.assertIn("solid", row_border)
+        self.assertIn("var(--line)", row_border)
+
+        last_child_rules = [
+            decls for selector, decls in rules.items()
+            if ".tool-row" in selector and ":last-child" in selector
+        ]
+        self.assertTrue(
+            any(d.get("border-bottom", "").strip() in ("0", "0px", "none") for d in last_child_rules),
+            "每卡最后一行 .tool-row:last-child 必须无底线（border-bottom: 0 / none）",
+        )
+
+        code_rule = rules.get(".tool-row code", {})
+        self.assertTrue(code_rule, "必须保留精确的 .tool-row code 选择器")
+        self.assertEqual(
+            code_rule.get("font-family"),
+            '"Anthropic Mono", ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace',
+        )
+
+        for label, decls in ((".tool-group", group), (".tool-group-title", title), (".tool-group-count", badge)):
+            for prop in ("background", "color", "border", "border-bottom"):
+                self.assertNotIn("#", decls.get(prop, ""), f"{label} 的 {prop} 不得使用硬编码色值")
+
 
 class SettingsNavigationRuntimeTests(unittest.TestCase):
     def test_navigation_groups_switch_panels_and_preserve_unsaved_drafts(self):
@@ -1012,6 +1102,71 @@ class SettingsNavigationRuntimeTests(unittest.TestCase):
             }
             """,
             initial_state=_base_state(tools=[]),
+        )
+
+    def test_builtin_tools_group_title_badge_direct_child_and_row_dom_contract(self):
+        run_app_js_scenario(
+            """
+            h.clickElement(h.doc.getElementById("openToolsBtn"));
+            await h.flushMicrotasks(12);
+
+            const list = h.doc.getElementById("toolList");
+            const groups = Array.from(list.querySelectorAll(".tool-group"));
+            h.assert.strictEqual(groups.length, 3, "非空分类应渲染对应分组卡片");
+            h.assert.strictEqual(list.children.length, groups.length);
+            for (const child of Array.from(list.children)) {
+              h.assert.ok(child.classList.contains("tool-group"), "#toolList 直接子元素必须全部是 .tool-group");
+            }
+
+            const expectedCategories = ["文件与检索", "联网工具", "MCP / 其他工具"];
+            groups.forEach((group, index) => {
+              const category = expectedCategories[index];
+              const title = group.querySelector(".tool-group-title");
+              h.assert.ok(title, category + " 缺少分组标题");
+              h.assert.strictEqual(title.tagName, "DIV", "分组标题应为普通非按钮元素");
+              h.assert.notStrictEqual(title.tagName, "BUTTON");
+              h.assert.strictEqual(title.getAttribute("aria-expanded"), null);
+
+              const badges = title.querySelectorAll(".tool-group-count");
+              h.assert.strictEqual(badges.length, 1, "每个 .tool-group-title 内必须恰有 1 个 .tool-group-count");
+              const badge = badges[0];
+              h.assert.strictEqual((badge.parentElement || badge.parentNode), title, "角标必须是 .tool-group-title 的直接子元素");
+              h.assert.strictEqual(badge.textContent.trim(), String(group.querySelectorAll(".tool-row").length), "角标文本须精确等于组内工具数量");
+
+              const categoryNode = Array.from(title.childNodes).find(
+                (node) => node !== badge && node.textContent.includes(category) && !(node.contains && node.contains(badge))
+              );
+              h.assert.ok(categoryNode, `分类名 ${category} 必须与角标分离存放于 title 内：${title.textContent}`);
+              h.assert.ok(title.textContent.includes(category) && title.textContent.includes(String(group.querySelectorAll(".tool-row").length)));
+
+              const rows = Array.from(group.querySelectorAll(".tool-row"));
+              h.assert.ok(rows.length > 0);
+              rows.forEach((row) => {
+                h.assert.strictEqual(row.children.length, 2, ".tool-row 必须恰有 <code> 与 <span> 两个子元素");
+                h.assert.strictEqual(row.children[0].tagName, "CODE", ".tool-row 第一个子元素须为 <code>");
+                h.assert.strictEqual(row.children[1].tagName, "SPAN", ".tool-row 第二个子元素须为 <span>");
+                h.assert.ok(row.children[0].textContent.trim().length > 0, "<code> 内工具名非空");
+                h.assert.ok(row.children[1].textContent.trim().length > 0, "中文说明 <span> 文本非空");
+                h.assert.strictEqual(row.querySelectorAll("span").length, 1, ".tool-row 内不得额外新增 <span>");
+              });
+            });
+
+            const panel = h.doc.getElementById("toolsTabBuiltin");
+            const panelChildren = Array.from(panel.children);
+            const listIndex = panelChildren.indexOf(list);
+            h.assert.ok(listIndex > 0 && listIndex < panelChildren.length - 1);
+            h.assert.strictEqual(panelChildren[listIndex - 1].textContent.trim(), "内置工具", "顶部「内置工具」标题须紧贴列表上方");
+            h.assert.strictEqual(panelChildren[listIndex + 1].textContent.trim(), "运行环境与边界", "底部「运行环境与边界」区块须紧贴列表下方");
+            h.assert.ok(h.doc.getElementById("securityNote"));
+            """,
+            initial_state=_base_state(
+                tools=[
+                    {"name": "read_file", "description": "读取工作目录内的文本文件"},
+                    {"name": "write_file", "description": "写入文本文件"},
+                    {"name": "web_search", "description": "搜索网页"},
+                    {"name": "mcp__github__create_issue", "description": "创建 GitHub 议题"},
+                ],
+            ),
         )
 
     def test_compaction_panel_toggle_modes_presets_and_preview_still_work(self):
