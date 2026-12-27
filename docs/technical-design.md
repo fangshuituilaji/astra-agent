@@ -1,6 +1,6 @@
 # Astra 技术文档
 
-> 当前基线版本：`v0.14.2`（已发布），对应 [产品总览](./product-overview.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)
+> 当前基线版本：`v0.15.0`（已发布），对应 [产品总览](./product-overview.md)、[版本控制文档](./version-control.md)、[测试文档](./testing.md)
 >
 > 写作约定：本文件仅保留全局架构与跨模块契约（技术栈、目录树、API/SSE 总表、数据格式、环境变量、安全边界与构建命令）；各单功能的实现逻辑（对应代码锚点、自然语言流程图与论文式伪代码）统一维护在 [需求卡片/已实现需求/_索引.md](./需求卡片/已实现需求/_索引.md)，不再在此处重复展开。已有内容使用正常字重；当前版本新增的全局架构/契约使用粗体标注，发布后转为正常字重。
 
@@ -15,7 +15,7 @@
 | 联网工具接口 | DeepSeek Search / Fetch REST API（`httpx`） | `web_search` 与 `fetch_url` 内置工具，Bearer `DEEPSEEK_API_KEY` 鉴权 |
 | 前端 | 原生 HTML + CSS + JavaScript | 零构建链单页工作台，Web 与桌面端共用 |
 | 排版与公式 | `static/markdown.js` + 内置 KaTeX 0.19.1 | 离线防 XSS Markdown 与 LaTeX 数学公式渲染 |
-| **PDF 解析与查看** | **`pymupdf>=1.26,<2`（后端，懒加载）+ PDF.js 4.10.38 legacy ESM（前端 `static/vendor/pdfjs/`，改 `.js` 后缀）** | **`read_file` PDF 文本/检索/渲染与内置查看器页码预览** |
+| PDF 解析与查看 | `pymupdf>=1.26,<2`（后端，懒加载）+ PDF.js 4.10.38 legacy ESM（前端 `static/vendor/pdfjs/`，改 `.js` 后缀） | `read_file` PDF 文本/检索/渲染与内置查看器页码预览 |
 | 界面字体 | Anthropic Sans / Anthropic Mono（本地 `woff2`） | Claude 同款界面/代码字体，由 `tools/extract_claude_fonts.py` 从本机 Claude 安装包提取到 `static/vendor/fonts/`（不入库，缺失回退系统字体） |
 | 实时通信 | Server-Sent Events（SSE） | 推送任务状态、原始 Thinking、流式正文、工具与子 Agent 进展 |
 | 存储 | 本地 JSON（`~/.astra/`，兼容旧 `~/.myagent/` 迁移）+ 进程内存 | 原子持久化会话、配置、附件元数据与后台任务日志 |
@@ -102,7 +102,7 @@ astra/
 | `PATCH` | `/api/models/selection` | 按 `session_id` 切换主模型、effort、独立压缩模型与标题模型（运行中 `409`，非法 `422`） |
 | `POST` / `GET` | `/api/attachments`、`/api/attachments/{attachment_id}` | 上传（魔数校验、10 MB）与读取持久化图片附件 |
 | `GET` | `/api/workspace/file` | 工作目录沙界内位图直读（`no-store`、无 `ETag`、`nosniff`，拒 `.env`/`.svg`；支持可选 `?session_id=` 按会话判定是否允许读工作区外真实位图） |
-| **`GET`** | **`/api/workspace/pdf`** | **工作目录内 PDF 流式直读：按 `session_id` 与 `permission_mode` 校验边界（403/404/413/415），校验 `%PDF-` 头，支持单段 `Range`（206/416）与 `Accept-Ranges`，强 `no-store` + `nosniff`、无 `ETag`/`Last-Modified`，256 KB 分块并在 `finally` 关闭文件句柄** |
+| `GET` | `/api/workspace/pdf` | 工作目录内 PDF 流式直读：按 `session_id` 与 `permission_mode` 校验边界（403/404/413/415），校验 `%PDF-` 头，支持单段 `Range`（206/416）与 `Accept-Ranges`，强 `no-store` + `nosniff`、无 `ETag`/`Last-Modified`，256 KB 分块并在 `finally` 关闭文件句柄 |
 | `PATCH` | `/api/sessions/{session_id}/permission` | 切换指定会话权限模式（`auto` / `bypass`，`bypass` 须 `confirmed=true`、运行中/压缩中 `409`） |
 | `GET` / `PUT` | `/api/permissions/default` | 读取与持久化新会话默认权限模式到 `~/.astra/config.json`（设 `bypass` 须 `confirmed=true`） |
 | `GET` / `POST` | `/api/jobs`、`/api/jobs/{job_id}/log`、`/api/jobs/{job_id}/stop` | 后台长耗时命令列表、日志读取与终止进程树 |
@@ -127,7 +127,7 @@ astra/
 ## 5. 核心数据格式与状态机
 
 - 会话 JSON（`~/.astra/sessions/<session_id>.json`）：含 `version`、`id`（正则 `^[A-Za-z0-9_-]{8,64}$`）、`title`、`title_source`（`draft`/`pending`/`auto`/`fallback`/`user`）、`workspace`、`permission_mode`（`auto`/`bypass`）、`created_at`/`updated_at`、`tool_count`、`system_prompt`/`system_prompt_workspace`/`system_prompt_permission_mode`、`model_selection`、`last_usage`、`compaction_epoch`、`messages`、`transcript`、`subagents`（快照含继承的 `permission_mode`）。
-- 内置工具统一返回：`{"ok": true|false, "data": {}, "error": null|{"code": ..., "message": ...}, "duration_ms": 12}`（主工具含 `read_file`（支持 1 起始 `offset`/`limit` 流式按行读取、行元数据与可选 `numbered_content`，保持 `asyncio.to_thread`；**`v0.15.0` 起支持 PDF：新增 `pages`/`query`/`render` 忽略行参数，内部 `app/tools/pdf.py` 懒加载 PyMuPDF `<2`，分栏块排序与 `[p.N]` 页码分段、`toc`/`sections` 章节定位、关键词片段检索与 150 DPI 渲染 PNG 进 `images` 附件多模态通道，返回 `kind="pdf"` 与 `citation_hint` 而不含行号字段，`write_file` 拒写 PDF**）、`write_file`（仅写入且保持同步：支持 `write` 整写及 `replace`/`insert`/`delete` 按行修改，保留原编码/换行风格/POSIX 权限位并复用 `replace_with_retry` 原子替换）、`list_files`、`run_command`（支持可选 `cwd` 覆盖；Windows 前台与后台统一在 PowerShell 中执行，优先 `pwsh` 回退 `powershell.exe`，POSIX 保持 `/bin/sh -c`）、`command_status`、`stop_command`、`run_subagent`、`subagent_status`、`load_skill`、`read_skill_resource`、`web_search`、`fetch_url`（DeepSeek Search/Fetch，64 KB 截断与错误映射）、`grep`、`glob`、`patch_file`（工作区检索与精确片段替换），及按任务快照挂载的 `mcp__*` / `mcp_list_resources` / `mcp_read_resource`；子 Agent 挂载基础 11 工具与有效 MCP 工具/资源快照，不含递归与 Skills 工具；`ToolContext` 携 `permission_mode` 全链路透传）。
+- 内置工具统一返回：`{"ok": true|false, "data": {}, "error": null|{"code": ..., "message": ...}, "duration_ms": 12}`（主工具含 `read_file`（支持 1 起始 `offset`/`limit` 流式按行读取、行元数据与可选 `numbered_content`，保持 `asyncio.to_thread`；`v0.15.0` 起支持 PDF：新增 `pages`/`query`/`render` 忽略行参数，内部 `app/tools/pdf.py` 懒加载 PyMuPDF `<2`，分栏块排序与 `[p.N]` 页码分段、`toc`/`sections` 章节定位、关键词片段检索与 150 DPI 渲染 PNG 进 `images` 附件多模态通道，返回 `kind="pdf"` 与 `citation_hint` 而不含行号字段，`write_file` 拒写 PDF）、`write_file`（仅写入且保持同步：支持 `write` 整写及 `replace`/`insert`/`delete` 按行修改，保留原编码/换行风格/POSIX 权限位并复用 `replace_with_retry` 原子替换）、`list_files`、`run_command`（支持可选 `cwd` 覆盖；Windows 前台与后台统一在 PowerShell 中执行，优先 `pwsh` 回退 `powershell.exe`，POSIX 保持 `/bin/sh -c`）、`command_status`、`stop_command`、`run_subagent`、`subagent_status`、`load_skill`、`read_skill_resource`、`web_search`、`fetch_url`（DeepSeek Search/Fetch，64 KB 截断与错误映射）、`grep`、`glob`、`patch_file`（工作区检索与精确片段替换），及按任务快照挂载的 `mcp__*` / `mcp_list_resources` / `mcp_read_resource`；子 Agent 挂载基础 11 工具与有效 MCP 工具/资源快照，不含递归与 Skills 工具；`ToolContext` 携 `permission_mode` 全链路透传）。
 - 任务状态机（终态不可逆，停止操作幂等）：`pending → running → completed | failed | stopped`。
 
 ## 6. 配置项、路径分层与安全边界
@@ -163,8 +163,8 @@ v0.11.0 / v0.13.0 桌面在线更新与两档权限模式：
 - `v0.13.6` 同版本完成全仓去注释与精简：移除全部源码注释和 docstring、清理未引用死代码并合并重复实现；`/api/state` 单次 Skills 扫描、工具 JSON Schema 共享缓存、会话加载写时复制与 `openai` 延迟导入，使状态接口与启动导入耗时显著下降。
 - `v0.14.0` 新增 `app/tools/web.py`（DeepSeek Search/Fetch：白名单字段、64 KB 截断、30s 超时、408/429/5xx 最多重试 2 次、错误码映射与脱敏）与 `app/config.py` 的 `~/.astra/.env` 单键原子读写，`app/main.py` 新增 `/api/web-tools/config`；新增 `app/tools/search.py`（`grep`/`glob`/`patch_file`，固定忽略目录与 2 MB 文件上限，`patch_file` 唯一片段替换 + 原子写）并通过精简 JSON Schema 控制上下文基线；`app/tools/commands.py` 与 `app/background_jobs.py` 切换 Windows PowerShell 执行并补强进程树终止；`static/` 重构设置弹窗为 Claude 风格两栏布局并切换 Anthropic Sans / Anthropic Mono 字体（`tools/extract_claude_fonts.py` 本机提取，woff2 不入库）。
 - `v0.14.1` 全仓代码精简与去冗余：删除未引用死代码与冗余导入，合并重复实现（附件水合、UTF-8 截断、写入编码校验、MCP 传输层消息处理与 Supervisor 管理、任务停止清理、子 Agent 工具进程终止、附件解析、更新后重启、安装器窗口与注册表查找），清理无引用前端函数/状态/CSS/SVG 图标；新增 `is_valid_image_data` 图片完整性校验（入库与 `to_data_uri` 拒绝损坏附件）与 `app/model.py` 上游 400 拒收图片时的去图重试；`read_file`/`write_file`/`command_status` 可选数值参数容忍 `None` 占位，图片读取忽略行号参数，`insert` 忽略 `end_line`；子 Agent 结束收尾及 `stop_subagent`/批量停止时清理其名下未完成的后台任务；前端折叠工具卡片 `.tool-body` 首次展开时才填充文本（WeakMap 缓存），降低切换含大工具输出会话的布局开销。
-- **`v0.15.0`（开发中）PDF 文献读取与预览**：后端 `app/tools/pdf.py` 函数级懒加载 `pymupdf`（锁定 `<2` 避免引入 onnxruntime 布局模型依赖；`Astra.spec`/`Astra-macOS.spec` 的 `collect_all` 加入 `pymupdf`），按页/检索/渲染结果经既有 `extract_tool_images` `images` 列表通道递交多模态图像，不新增工具名、不改系统提示词。前端 `static/markdown.js` 新增 `sanitizePdfLink` 严格放行 `pdf:<路径>.pdf#page=N` 生成带 `data-pdf-path`/`data-pdf-page` 的 `<a class="pdf-citation" href="#">`；`static/app.js` 提供统一 `openPdfPreview`，通过动态 `import("/static/vendor/pdfjs/pdf.min.js")`（`workerSrc` 指向本地 `pdf.worker.min.js`，配置本地 `cMapUrl`/`standardFontDataUrl`）渲染 canvas，宽屏并排（默认 46%，拖拽 30%–65%）与 `<960px` 覆盖抽屉自适应，`renderToken` 防竞态与离屏 canvas 绘制保证快速翻页不串帧；点击正文引用与 `kind="pdf"` 工具卡片「预览」按钮均拦截默认行为，切换会话或关闭时 `PDFDocument.destroy()` 释放。`static/vendor/pdfjs/**` 与 `*.bcmap` 通过 `.gitattributes` 禁止换行转换以保证字节与跨端哈希一致。**PyMuPDF 许可证为 AGPL-3.0/商业双许可，闭源商业分发前需另行处理授权。**
 - `v0.14.2` 内置工具列表分类展示：纯前端展示层改动，后端 `/api/state` 返回的 `tools` 契约不变；`static/app.js` 在工具列表渲染处通过 `TOOL_GROUPS`（5 个固定分类名及工具名映射 `TOOL_GROUP_INDEX`）分桶聚合，按固定分类顺序渲染非空 `.tool-group` 容器（含 `.tool-group-title`「分类名 · 数量」与原有 `.tool-row` 子行，组内保持输入数组相对顺序），未命中已知分类的工具统一追加到末尾「MCP / 其他工具」兜底分组，空列表不渲染任何分组；`static/styles.css` 新增 `.tool-group` / `.tool-group-title` 样式。
+- `v0.15.0` PDF 文献读取与预览：后端 `app/tools/pdf.py` 函数级懒加载 `pymupdf`（锁定 `<2` 避免引入 onnxruntime 布局模型依赖；`Astra.spec`/`Astra-macOS.spec` 的 `collect_all` 加入 `pymupdf`），按页/检索/渲染结果经既有 `extract_tool_images` `images` 列表通道递交多模态图像，不新增工具名、不改系统提示词。前端 `static/markdown.js` 新增 `sanitizePdfLink` 严格放行 `pdf:<路径>.pdf#page=N` 生成带 `data-pdf-path`/`data-pdf-page` 的 `<a class="pdf-citation" href="#">`；`static/app.js` 提供统一 `openPdfPreview`，通过动态 `import("/static/vendor/pdfjs/pdf.min.js")`（`workerSrc` 指向本地 `pdf.worker.min.js`，配置本地 `cMapUrl`/`standardFontDataUrl`）渲染 canvas，宽屏并排（默认 46%，拖拽 30%–65%）与 `<960px` 覆盖抽屉自适应，`renderToken` 防竞态与离屏 canvas 绘制保证快速翻页不串帧；点击正文引用与 `kind="pdf"` 工具卡片「预览」按钮均拦截默认行为，切换会话或关闭时 `PDFDocument.destroy()` 释放。`static/vendor/pdfjs/**` 与 `*.bcmap` 通过 `.gitattributes` 禁止换行转换以保证字节与跨端哈希一致。PyMuPDF 许可证为 AGPL-3.0/商业双许可，闭源商业分发前需另行处理授权。
 
 v0.10.2 长会话首屏置底：`static/app.js` 在初始最近 30 条窗口插入后添加 `history-initializing`，由 `static/styles.css` 临时将窗口内条目设为 `content-visibility: visible`；同步读取真实 `scrollHeight` 后置底并同步滚动基线，下一帧恢复 `content-visibility: auto` 后立即重新置底并同步基线，避免屏外条目按 `96px` 估值及恢复优化时高度缩回造成滚动漂移。布局令牌在会话重置与窗口重建时递增，旧窗口的恢复回调不会作用于新会话；用户主动上翻与渐进补渲染规则不变。
 
