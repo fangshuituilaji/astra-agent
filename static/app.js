@@ -252,6 +252,17 @@
     mcp_list_resources: "列举 MCP 资源",
     mcp_read_resource: "读取 MCP 资源",
   };
+  const TOOL_GROUPS = [
+    { title: "文件与检索", names: ["read_file", "write_file", "list_files", "grep", "glob", "patch_file"] },
+    { title: "命令执行", names: ["run_command", "command_status", "stop_command"] },
+    { title: "子 Agent", names: ["run_subagent", "subagent_status", "stop_subagent"] },
+    { title: "技能与 MCP 资源", names: ["load_skill", "read_skill_resource", "mcp_list_resources", "mcp_read_resource"] },
+    { title: "联网工具", names: ["web_search", "fetch_url"] },
+  ];
+  const TOOL_GROUP_INDEX = new Map();
+  TOOL_GROUPS.forEach((group, index) => {
+    group.names.forEach((name) => TOOL_GROUP_INDEX.set(name, index));
+  });
   const INTRO_HTML = `
     <div class="intro">
       <h1>Hi,今天想完成什么？</h1>
@@ -5007,16 +5018,34 @@
     const list = $("toolList");
     if (list) {
       list.innerHTML = "";
+      const buckets = TOOL_GROUPS.map(() => []);
+      const fallback = [];
       tools.forEach((tool) => {
-        const row = document.createElement("div");
-        row.className = "tool-row";
-        const name = document.createElement("code");
-        name.textContent = tool.name;
-        const label = document.createElement("span");
-        label.textContent = TOOL_LABELS[tool.name] || truncate(tool.description || "", 28);
-        row.append(name, label);
-        list.appendChild(row);
+        const index = TOOL_GROUP_INDEX.get(tool.name);
+        (index === undefined ? fallback : buckets[index]).push(tool);
       });
+      const renderGroup = (titleText, items) => {
+        if (!items.length) return;
+        const groupEl = document.createElement("div");
+        groupEl.className = "tool-group";
+        const heading = document.createElement("div");
+        heading.className = "tool-group-title";
+        heading.textContent = `${titleText} · ${items.length}`;
+        groupEl.appendChild(heading);
+        items.forEach((tool) => {
+          const row = document.createElement("div");
+          row.className = "tool-row";
+          const name = document.createElement("code");
+          name.textContent = tool.name;
+          const label = document.createElement("span");
+          label.textContent = TOOL_LABELS[tool.name] || truncate(tool.description || "", 28);
+          row.append(name, label);
+          groupEl.appendChild(row);
+        });
+        list.appendChild(groupEl);
+      };
+      TOOL_GROUPS.forEach((group, index) => renderGroup(group.title, buckets[index]));
+      renderGroup("MCP / 其他工具", fallback);
     }
   }
 
