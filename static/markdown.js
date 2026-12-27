@@ -216,6 +216,44 @@
     return cleaned;
   }
 
+  function sanitizePdfLink(raw) {
+    const rawText = String(raw || "");
+    const controlRe = new RegExp("[\\u0000-\\u001F\\u007F]");
+    if (!rawText || controlRe.test(rawText)) return null;
+    const cleaned = rawText.trim();
+    if (!/^pdf:/i.test(cleaned)) return null;
+
+    const body = cleaned.slice(4);
+    const hashIndex = body.indexOf("#");
+    const rawPath = hashIndex === -1 ? body : body.slice(0, hashIndex);
+    let page = "1";
+    if (hashIndex !== -1) {
+      const fragment = body.slice(hashIndex + 1);
+      const pageMatch = /^page=(\d+)$/.exec(fragment);
+      if (pageMatch) {
+        const pageNumber = Number(pageMatch[1]);
+        if (Number.isSafeInteger(pageNumber) && pageNumber > 0) {
+          page = String(pageNumber);
+        }
+      }
+    }
+    if (!rawPath || !/\.pdf$/i.test(rawPath)) return null;
+
+    let decodedPath = "";
+    try {
+      decodedPath = decodeURIComponent(rawPath);
+    } catch (_err) {
+      return null;
+    }
+    if (!decodedPath || !/\.pdf$/i.test(decodedPath)) return null;
+    if (controlRe.test(decodedPath)) return null;
+    decodedPath = decodedPath.slice(0, -4) + ".pdf";
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(decodedPath) && !/^[a-zA-Z]:[\\/]/.test(decodedPath)) {
+      return null;
+    }
+    return { path: decodedPath, page };
+  }
+
   function appendWorkspaceCacheBust(url, cacheBust) {
     const token = cacheBust == null ? "" : String(cacheBust).trim();
     if (!token || !/^\/api\/workspace\/file\b/.test(url)) {
@@ -487,6 +525,12 @@
       if (ch === "[" && i < lastClosingBracket) {
         const link = parseLinkAt(text, i);
         if (link) {
+          const pdfLink = sanitizePdfLink(link.rawUrl);
+          if (pdfLink) {
+            out += `<a href="#" class="pdf-citation" data-pdf-path="${escapeHtml(pdfLink.path)}" data-pdf-page="${escapeHtml(pdfLink.page)}">${renderInline(link.label, depth + 1, options)}</a>`;
+            i = link.nextIndex;
+            continue;
+          }
           const safeUrl = sanitizeUrl(link.rawUrl);
           if (safeUrl) {
             out += `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">${renderInline(link.label, depth + 1, options)}</a>`;
@@ -1097,6 +1141,7 @@
     escapeHtml,
     sanitizeUrl,
     sanitizeImageUrl,
+    sanitizePdfLink,
   };
 
   if (typeof module !== "undefined" && module.exports) {

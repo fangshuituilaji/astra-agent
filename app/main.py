@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 import hashlib
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
@@ -112,6 +113,9 @@ VERSIONED_STATIC_ASSETS = (
 )
 MAX_REQUEST_BYTES = 2 * 1024 * 1024
 MAX_ATTACHMENT_REQUEST_BYTES = int(MAX_IMAGE_BYTES * 1.4) + 64 * 1024
+MAX_PDF_PREVIEW_BYTES = 100 * 1024 * 1024
+PDF_STREAM_CHUNK_BYTES = 256 * 1024
+PDF_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$", re.IGNORECASE)
 SSE_HEARTBEAT_SECONDS = 15.0
 
 
@@ -142,6 +146,31 @@ def _render_index_html(static_dir: Path) -> str:
 
 def _error_detail(message: str) -> dict[str, str]:
     return {"detail": message}
+
+
+def _parse_pdf_range(range_header: str | None, size: int) -> tuple[int, int] | None:
+    if range_header is None:
+        return None
+    match = PDF_RANGE_RE.fullmatch(range_header.strip())
+    if not match:
+        raise ValueError("非法的 Range 格式。")
+    start_text, end_text = match.groups()
+    if size <= 0 or (not start_text and not end_text):
+        raise ValueError("无法满足的 Range。")
+    if not start_text:
+        suffix = int(end_text)
+        if suffix <= 0:
+            raise ValueError("suffix-length 必须大于 0。")
+        start = max(0, size - suffix)
+        end = size - 1
+    else:
+        start = int(start_text)
+        if start >= size:
+            raise ValueError("Range start 越界。")
+        end = size - 1 if not end_text else min(int(end_text), size - 1)
+        if end < start:
+            raise ValueError("Range 区间倒序。")
+    return start, end
 
 
 class WebToolsConfigPayload(BaseModel):
@@ -685,6 +714,116 @@ def create_app(
                 "Expires": "0",
                 "X-Content-Type-Options": "nosniff",
             },
+        )
+
+    @app.get("/api/workspace/pdf")
+    async def get_workspace_pdf_file(
+        request: Request,
+        path: str = Query(..., min_length=1, max_length=1000),
+        session_id: str | None = Query(default=None, max_length=64),
+        v: str | None = Query(default=None, max_length=64),
+    ) -> Any:
+        del v
+        target_session = (
+            task_manager.get_session_by_id(session_id)
+            if session_id
+            else task_manager.session
+        )
+        if session_id and target_session is None:
+            return JSONResponse(
+                status_code=404,
+                content=_error_detail(f"会话不存在：{session_id}"),
+            )
+        ws_root = (
+            (getattr(target_session, "workspace", "") or "").strip()
+            or (getattr(task_manager.session, "workspace", "") or "").strip()
+            or str(app.state.default_workspace)
+        )
+        allow_outside = (
+            getattr(target_session, "permission_mode", "auto") == PERMISSION_MODE_BYPASS
+        )
+        try:
+            target = resolve_path(
+                ws_root,
+                path,
+                allow_outside_workspace=allow_outside,
+            )
+        except ToolError as exc:
+            status_code = 403 if exc.code == "path_outside_workspace" else 400
+            return JSONResponse(status_code=status_code, content=_error_detail(exc.message))
+
+        if not os.path.isfile(target):
+            return JSONResponse(status_code=404, content=_error_detail("PDF 文件不存在。"))
+        base_headers = {
+            "Content-Type": "application/pdf",
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "Pragma": "no-cache",
+            "Expires": "0",
+            "X-Content-Type-Options": "nosniff",
+        }
+        try:
+            size = os.path.getsize(target)
+            if size > MAX_PDF_PREVIEW_BYTES:
+                return JSONResponse(
+                    status_code=413,
+                    content=_error_detail(
+                        f"PDF 文件超过 {MAX_PDF_PREVIEW_BYTES // (1024 * 1024)} MB 上限，无法预览。"
+                    ),
+                )
+            with open(target, "rb") as handle:
+                magic = handle.read(5)
+        except OSError:
+            return JSONResponse(status_code=404, content=_error_detail("无法读取 PDF 文件。"))
+        if magic != b"%PDF-":
+            return JSONResponse(
+                status_code=415,
+                content=_error_detail("目标文件不是有效的 PDF 文件。"),
+            )
+
+        try:
+            byte_range = _parse_pdf_range(request.headers.get("range"), size)
+        except ValueError:
+            return JSONResponse(
+                status_code=416,
+                content=_error_detail("无法满足或非法的 Range 请求。"),
+                headers={
+                    **base_headers,
+                    "Content-Range": f"bytes */{size}",
+                },
+            )
+
+        status_code = 200
+        if byte_range is None:
+            start, end = 0, size - 1
+        else:
+            start, end = byte_range
+            status_code = 206
+        content_length = end - start + 1
+        response_headers = dict(base_headers)
+        response_headers["Content-Length"] = str(content_length)
+        if status_code == 206:
+            response_headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+
+        def _iter_pdf_bytes() -> Any:
+            handle = open(target, "rb")
+            try:
+                handle.seek(start)
+                remaining = content_length
+                while remaining > 0:
+                    chunk = handle.read(min(PDF_STREAM_CHUNK_BYTES, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                    yield chunk
+            finally:
+                handle.close()
+
+        return StreamingResponse(
+            _iter_pdf_bytes(),
+            status_code=status_code,
+            headers=response_headers,
+            media_type="application/pdf",
         )
 
     def _mcp_error_response(exc: Exception) -> JSONResponse:

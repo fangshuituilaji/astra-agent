@@ -271,6 +271,36 @@
   let taskId = null;
   let activeSessionId = null;
   let currentSessionId = null;
+  let pdfViewerBuilt = false;
+  let pdfViewerRoot = null;
+  let pdfSplitterEl = null;
+  let pdfCanvasEl = null;
+  let pdfStatusEl = null;
+  let pdfFilenameEl = null;
+  let pdfPageLabelEl = null;
+  let pdfTotalLabelEl = null;
+  let pdfZoomLabelEl = null;
+  let pdfPageInputEl = null;
+  let pdfPrevBtn = null;
+  let pdfNextBtn = null;
+  let pdfZoomOutBtn = null;
+  let pdfZoomInBtn = null;
+  let pdfJsModulePromise = null;
+  let activePdfDoc = null;
+  let activePdfLoadingTask = null;
+  let activePdfDocKey = "";
+  let pdfOpenSeq = 0;
+  let pdfDragState = null;
+  const pdfState = {
+    open: false,
+    path: "",
+    sessionId: "",
+    page: 1,
+    numPages: 0,
+    scale: 1,
+    renderToken: 0,
+    widthPx: 0,
+  };
   let activeSessionTitle = "新任务";
   let permissionMode = "auto";
   let defaultPermissionMode = "auto";
@@ -1961,6 +1991,7 @@
 
   function selectSession(sessionId) {
     if (!sessionId) return Promise.resolve();
+    if (sessionId !== activeSessionId) closePdfPreview();
     if (sessionId === activeSessionId && pendingSessionSelects === 0) {
       setActiveView("chat");
       return Promise.resolve();
@@ -2866,6 +2897,8 @@
     const wasNearBottom = shouldStickToBottom();
     const wrapper = document.createElement("div");
     wrapper.className = `message ${role}`;
+    const msgSessionId = currentSessionId || activeSessionId || "";
+    if (msgSessionId) wrapper.dataset.sessionId = msgSessionId;
     const avatar = document.createElement("div");
     avatar.className = `avatar ${role}`;
     if (role === "user") avatar.textContent = "你";
@@ -2915,6 +2948,401 @@
     if (!imageLightbox) return;
     imageLightbox.hidden = true;
     if (lightboxImg) lightboxImg.removeAttribute("src");
+  }
+
+  function clampPdfValue(value, min, max) {
+    return Math.min(max, Math.max(min, value));
+  }
+
+  function loadPdfJsModule() {
+    if (!pdfJsModulePromise) {
+      pdfJsModulePromise = import("/static/vendor/pdfjs/pdf.min.js")
+        .then((mod) => {
+          mod.GlobalWorkerOptions.workerSrc = "/static/vendor/pdfjs/pdf.worker.min.js";
+          return mod;
+        })
+        .catch((err) => {
+          pdfJsModulePromise = null;
+          throw err;
+        });
+    }
+    return pdfJsModulePromise;
+  }
+
+  function syncPdfViewerLayout() {
+    if (!pdfViewerBuilt || !pdfViewerRoot) return;
+    const workspace = pdfViewerRoot.parentElement;
+    const narrow = window.innerWidth < 960;
+    pdfViewerRoot.classList.toggle("pdf-drawer-mode", narrow);
+    if (workspace) workspace.classList.toggle("pdf-dock-active", pdfState.open);
+    pdfViewerRoot.hidden = !pdfState.open;
+    if (pdfSplitterEl) pdfSplitterEl.hidden = !pdfState.open || narrow;
+    if (pdfState.open && !narrow && workspace) {
+      const minW = window.innerWidth * 0.3;
+      const maxW = window.innerWidth * 0.65;
+      const baseW = pdfState.widthPx > 0 ? pdfState.widthPx : window.innerWidth * 0.46;
+      const clamped = clampPdfValue(baseW, minW, maxW);
+      workspace.style.setProperty("--pdf-viewer-width", `${Math.round(clamped)}px`);
+    }
+  }
+
+  function updatePdfToolbar(page, total, scale) {
+    if (pdfPageLabelEl) pdfPageLabelEl.textContent = String(page);
+    if (pdfTotalLabelEl) pdfTotalLabelEl.textContent = String(total);
+    if (pdfPageInputEl) {
+      pdfPageInputEl.value = String(page);
+      if (typeof total === "number" && total > 0) pdfPageInputEl.max = String(total);
+    }
+    if (pdfZoomLabelEl) pdfZoomLabelEl.textContent = `${Math.round(scale * 100)}%`;
+    if (pdfPrevBtn) pdfPrevBtn.disabled = page <= 1;
+    if (pdfNextBtn) pdfNextBtn.disabled = typeof total === "number" && page >= total;
+    if (pdfZoomOutBtn) pdfZoomOutBtn.disabled = scale <= 0.5 + 1e-6;
+    if (pdfZoomInBtn) pdfZoomInBtn.disabled = scale >= 3 - 1e-6;
+  }
+
+  async function destroyActivePdfDoc() {
+    const task = activePdfLoadingTask;
+    const doc = activePdfDoc;
+    activePdfLoadingTask = null;
+    activePdfDoc = null;
+    activePdfDocKey = "";
+    if (task && typeof task.destroy === "function") {
+      try { await task.destroy(); } catch (_err) {}
+    } else if (doc && typeof doc.destroy === "function") {
+      try { await doc.destroy(); } catch (_err) {}
+    }
+  }
+
+  function closePdfPreview() {
+    pdfOpenSeq += 1;
+    pdfState.open = false;
+    pdfState.renderToken += 1;
+    pdfState.numPages = 0;
+    pdfState.widthPx = 0;
+    if (pdfViewerRoot) {
+      pdfViewerRoot.hidden = true;
+      if (pdfViewerRoot.parentElement) {
+        pdfViewerRoot.parentElement.classList.remove("pdf-dock-active");
+        pdfViewerRoot.parentElement.style.removeProperty("--pdf-viewer-width");
+      }
+    }
+    if (pdfSplitterEl) pdfSplitterEl.hidden = true;
+    if (pdfCanvasEl) {
+      pdfCanvasEl.hidden = true;
+      const ctx = pdfCanvasEl.getContext("2d");
+      if (ctx && pdfCanvasEl.width && pdfCanvasEl.height) {
+        ctx.clearRect(0, 0, pdfCanvasEl.width, pdfCanvasEl.height);
+      }
+    }
+    return destroyActivePdfDoc();
+  }
+
+  function showPdfError(err) {
+    const rawMessage = String((err && err.message) || err || "未知错误");
+    let status = Number(err && (err.status || err.statusCode)) || 0;
+    if (!status && err && err.name === "MissingPDFException") status = 404;
+    if (!status) {
+      const statusMatch = /(?:Unexpected server response\s*\(|HTTP\s+|\b)(403|404|413|415)\b/.exec(rawMessage);
+      if (statusMatch) status = Number(statusMatch[1]);
+    }
+    let friendly = "";
+    if (status === 403) friendly = "没有权限预览该 PDF：路径超出当前会话工作目录或权限受限（403）。";
+    else if (status === 404) friendly = "找不到该 PDF 文件，可能已被移动或删除（404）。";
+    else if (status === 413) friendly = "该 PDF 文件超过 100 MB 大小上限，无法预览（413）。";
+    else if (status === 415) friendly = "目标文件不是有效的 PDF 文件，无法预览（415）。";
+    else if (err && err.name === "InvalidPDFException") friendly = "PDF 文件已损坏或内容格式无效，无法解析预览。";
+    else friendly = `PDF 预览失败：${rawMessage}`;
+
+    pdfState.renderToken += 1;
+    pdfStatusEl.className = "pdf-viewer-message pdf-viewer-error";
+    pdfStatusEl.hidden = false;
+    if (pdfCanvasEl) pdfCanvasEl.hidden = true;
+    const textEl = document.createElement("div");
+    textEl.className = "pdf-error-text";
+    textEl.textContent = friendly;
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "pdf-error-close-btn";
+    closeBtn.textContent = "关闭预览";
+    closeBtn.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      closePdfPreview();
+    });
+    pdfStatusEl.replaceChildren(textEl, closeBtn);
+    if (pdfTotalLabelEl) pdfTotalLabelEl.textContent = "-";
+  }
+
+  async function renderPdfPage() {
+    const doc = activePdfDoc;
+    if (!doc || !pdfState.open) return;
+    const token = ++pdfState.renderToken;
+    const total = doc.numPages || 1;
+    const targetPage = clampPdfValue(pdfState.page, 1, total);
+    pdfState.page = targetPage;
+    const scale = pdfState.scale;
+    try {
+      const pageObj = await doc.getPage(targetPage);
+      if (token !== pdfState.renderToken || !pdfState.open || doc !== activePdfDoc) return;
+      const viewport = pageObj.getViewport({ scale });
+      const dpr = window.devicePixelRatio || 1;
+      const offscreen = document.createElement("canvas");
+      offscreen.width = Math.max(1, Math.floor(viewport.width * dpr));
+      offscreen.height = Math.max(1, Math.floor(viewport.height * dpr));
+      const offCtx = offscreen.getContext("2d");
+      const renderOptions = { canvasContext: offCtx, viewport };
+      if (dpr !== 1) renderOptions.transform = [dpr, 0, 0, dpr, 0, 0];
+      const renderTask = pageObj.render(renderOptions);
+      await renderTask.promise;
+      if (token !== pdfState.renderToken || !pdfState.open || doc !== activePdfDoc) return;
+
+      pdfCanvasEl.width = offscreen.width;
+      pdfCanvasEl.height = offscreen.height;
+      pdfCanvasEl.style.width = `${Math.floor(viewport.width)}px`;
+      pdfCanvasEl.style.height = `${Math.floor(viewport.height)}px`;
+      pdfCanvasEl.getContext("2d").drawImage(offscreen, 0, 0);
+      pdfCanvasEl.hidden = false;
+      pdfStatusEl.hidden = true;
+      updatePdfToolbar(targetPage, total, scale);
+    } catch (err) {
+      if (err && err.name === "RenderingCancelledException") return;
+      if (token !== pdfState.renderToken || !pdfState.open) return;
+      showPdfError(err);
+    }
+  }
+
+  function goToPdfPage(nextPage) {
+    if (!pdfState.open || !activePdfDoc) return;
+    const total = pdfState.numPages || activePdfDoc.numPages || 1;
+    const target = clampPdfValue(Math.trunc(nextPage), 1, total);
+    if (!Number.isFinite(target)) return;
+    pdfState.page = target;
+    renderPdfPage();
+  }
+
+  function setPdfZoom(nextScale) {
+    if (!pdfState.open || !activePdfDoc) return;
+    const clamped = clampPdfValue(Math.round(nextScale * 100) / 100, 0.5, 3);
+    if (Math.abs(clamped - pdfState.scale) < 1e-6) return;
+    pdfState.scale = clamped;
+    if (pdfZoomLabelEl) pdfZoomLabelEl.textContent = `${Math.round(clamped * 100)}%`;
+    renderPdfPage();
+  }
+
+  function applyPdfViewerWidth(widthPx) {
+    if (!pdfViewerRoot || !pdfViewerRoot.parentElement) return;
+    pdfState.widthPx = widthPx;
+    pdfViewerRoot.parentElement.style.setProperty("--pdf-viewer-width", `${Math.round(widthPx)}px`);
+  }
+
+  function ensurePdfViewerDom() {
+    if (pdfViewerBuilt) return;
+    const workspace = document.querySelector(".workspace");
+    if (!workspace) return;
+    const splitter = document.createElement("div");
+    splitter.id = "pdfViewerSplitter";
+    splitter.className = "pdf-viewer-splitter";
+    splitter.setAttribute("role", "separator");
+    splitter.setAttribute("aria-orientation", "vertical");
+    splitter.setAttribute("aria-label", "拖拽调整 PDF 预览宽度");
+    splitter.title = "拖拽调整宽度";
+    splitter.tabIndex = 0;
+    splitter.hidden = true;
+
+    const viewer = document.createElement("section");
+    viewer.id = "pdfViewer";
+    viewer.className = "pdf-viewer";
+    viewer.setAttribute("aria-label", "PDF 预览");
+    viewer.hidden = true;
+    viewer.innerHTML = `
+      <div class="pdf-viewer-bar">
+        <span class="pdf-viewer-file" id="pdfViewerFilename"></span>
+        <div class="pdf-viewer-actions">
+          <button type="button" class="pdf-tool-btn" data-pdf-cmd="prev" title="上一页" aria-label="上一页">‹</button>
+          <span class="pdf-page-count"><span id="pdfViewerPage">1</span> / <span id="pdfViewerTotal">-</span></span>
+          <button type="button" class="pdf-tool-btn" data-pdf-cmd="next" title="下一页" aria-label="下一页">›</button>
+          <span class="pdf-jump-wrap">
+            <input type="number" id="pdfViewerPageInput" class="pdf-page-input" min="1" step="1" value="1" aria-label="跳转页码">
+            <button type="button" class="pdf-tool-btn pdf-jump-btn" data-pdf-cmd="jump">跳转</button>
+          </span>
+          <button type="button" class="pdf-tool-btn" data-pdf-cmd="zoom-out" title="缩小" aria-label="缩小">−</button>
+          <span class="pdf-zoom-value" id="pdfViewerZoom">100%</span>
+          <button type="button" class="pdf-tool-btn" data-pdf-cmd="zoom-in" title="放大" aria-label="放大">+</button>
+          <button type="button" class="pdf-tool-btn pdf-close-btn" data-pdf-cmd="close" title="关闭预览" aria-label="关闭预览">×</button>
+        </div>
+      </div>
+      <div class="pdf-viewer-stage" id="pdfViewerStage">
+        <div class="pdf-viewer-message" id="pdfViewerMessage">正在加载 PDF…</div>
+        <canvas id="pdfViewerCanvas" hidden></canvas>
+      </div>`;
+
+    if (conversationView && conversationView.parentElement === workspace) {
+      conversationView.after(splitter, viewer);
+    } else {
+      workspace.append(splitter, viewer);
+    }
+
+    pdfViewerBuilt = true;
+    pdfViewerRoot = viewer;
+    pdfSplitterEl = splitter;
+    pdfCanvasEl = viewer.querySelector("#pdfViewerCanvas");
+    pdfStatusEl = viewer.querySelector("#pdfViewerMessage");
+    pdfFilenameEl = viewer.querySelector("#pdfViewerFilename");
+    pdfPageLabelEl = viewer.querySelector("#pdfViewerPage");
+    pdfTotalLabelEl = viewer.querySelector("#pdfViewerTotal");
+    pdfZoomLabelEl = viewer.querySelector("#pdfViewerZoom");
+    pdfPageInputEl = viewer.querySelector("#pdfViewerPageInput");
+    pdfPrevBtn = viewer.querySelector('[data-pdf-cmd="prev"]');
+    pdfNextBtn = viewer.querySelector('[data-pdf-cmd="next"]');
+    pdfZoomOutBtn = viewer.querySelector('[data-pdf-cmd="zoom-out"]');
+    pdfZoomInBtn = viewer.querySelector('[data-pdf-cmd="zoom-in"]');
+
+    viewer.querySelector(".pdf-viewer-bar").addEventListener("click", (event) => {
+      const btn = event.target instanceof Element ? event.target.closest("[data-pdf-cmd]") : null;
+      if (!btn) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const cmd = btn.dataset.pdfCmd;
+      if (cmd === "prev") goToPdfPage(pdfState.page - 1);
+      else if (cmd === "next") goToPdfPage(pdfState.page + 1);
+      else if (cmd === "jump") {
+        const val = Number.parseInt(pdfPageInputEl.value, 10);
+        if (Number.isFinite(val) && val > 0) goToPdfPage(val);
+      } else if (cmd === "zoom-out") setPdfZoom(pdfState.scale - 0.25);
+      else if (cmd === "zoom-in") setPdfZoom(pdfState.scale + 0.25);
+      else if (cmd === "close") closePdfPreview();
+    });
+
+    pdfPageInputEl.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        const val = Number.parseInt(pdfPageInputEl.value, 10);
+        if (Number.isFinite(val) && val > 0) goToPdfPage(val);
+      }
+    });
+    pdfPageInputEl.addEventListener("change", () => {
+      const val = Number.parseInt(pdfPageInputEl.value, 10);
+      if (Number.isFinite(val) && val > 0) goToPdfPage(val);
+    });
+
+    splitter.addEventListener("mousedown", (event) => {
+      if (event.button !== 0 || window.innerWidth < 960) return;
+      event.preventDefault();
+      pdfDragState = { active: true, clientX: event.clientX, rafId: 0, pendingWidth: 0 };
+      document.body.classList.add("pdf-resizing");
+    });
+    window.addEventListener("mousemove", (event) => {
+      if (!pdfDragState || !pdfDragState.active) return;
+      const workspaceRect = workspace.getBoundingClientRect();
+      const minW = window.innerWidth * 0.3;
+      const maxW = window.innerWidth * 0.65;
+      const nextWidth = clampPdfValue(workspaceRect.right - event.clientX, minW, maxW);
+      pdfDragState.pendingWidth = nextWidth;
+      if (!pdfDragState.rafId) {
+        pdfDragState.rafId = window.requestAnimationFrame(() => {
+          if (!pdfDragState) return;
+          pdfDragState.rafId = 0;
+          applyPdfViewerWidth(pdfDragState.pendingWidth);
+        });
+      }
+    });
+    window.addEventListener("mouseup", () => {
+      if (!pdfDragState || !pdfDragState.active) return;
+      if (pdfDragState.rafId) window.cancelAnimationFrame(pdfDragState.rafId);
+      if (pdfDragState.pendingWidth > 0) applyPdfViewerWidth(pdfDragState.pendingWidth);
+      pdfDragState = null;
+      document.body.classList.remove("pdf-resizing");
+      if (pdfState.open && activePdfDoc) renderPdfPage();
+    });
+  }
+
+  async function openPdfPreview(options = {}) {
+    const path = String((options && options.path) || "").trim();
+    if (!path) return;
+    const sid = String(
+      (options && options.sessionId) || currentSessionId || activeSessionId || ""
+    ).trim();
+    const parsedPage = Number.parseInt(options.page, 10);
+    const initialPage = Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1;
+
+    ensurePdfViewerDom();
+    if (!pdfViewerRoot) return;
+    const prevScrollTop = messagesEl ? messagesEl.scrollTop : 0;
+    const openSeq = ++pdfOpenSeq;
+    const docKey = `${sid}${String.fromCharCode(0)}${path}`;
+    const sameDoc = Boolean(activePdfDoc && activePdfDocKey === docKey);
+
+    pdfState.open = true;
+    pdfState.path = path;
+    pdfState.sessionId = sid;
+    if (!sameDoc) pdfState.scale = 1;
+    pdfState.numPages = 0;
+    pdfFilenameEl.textContent = path.split(/[\\/]/).pop() || path;
+    pdfFilenameEl.title = path;
+    syncPdfViewerLayout();
+    pdfStatusEl.className = "pdf-viewer-message pdf-viewer-loading";
+    pdfStatusEl.textContent = "正在加载 PDF…";
+    pdfStatusEl.hidden = false;
+    pdfCanvasEl.hidden = true;
+    updatePdfToolbar(initialPage, "-", pdfState.scale);
+    if (messagesEl) messagesEl.scrollTop = prevScrollTop;
+
+    try {
+      const pdfjs = await loadPdfJsModule();
+      if (openSeq !== pdfOpenSeq || !pdfState.open) return;
+      let doc = sameDoc ? activePdfDoc : null;
+      if (!doc) {
+        await destroyActivePdfDoc();
+        if (openSeq !== pdfOpenSeq || !pdfState.open) return;
+        const params = new URLSearchParams({ path });
+        if (sid) params.set("session_id", sid);
+        params.set("v", String(Date.now()));
+        const loadingTask = pdfjs.getDocument({
+          url: `/api/workspace/pdf?${params.toString()}`,
+          cMapUrl: "/static/vendor/pdfjs/cmaps/",
+          cMapPacked: true,
+          standardFontDataUrl: "/static/vendor/pdfjs/standard_fonts/",
+        });
+        activePdfLoadingTask = loadingTask;
+        doc = await loadingTask.promise;
+        if (openSeq !== pdfOpenSeq || !pdfState.open) {
+          try { doc.destroy(); } catch (_err) {}
+          return;
+        }
+        activePdfDoc = doc;
+        activePdfDocKey = docKey;
+        activePdfLoadingTask = null;
+      }
+      pdfState.numPages = doc.numPages || 1;
+      pdfState.page = clampPdfValue(initialPage, 1, pdfState.numPages);
+      updatePdfToolbar(pdfState.page, pdfState.numPages, pdfState.scale);
+      await renderPdfPage();
+    } catch (err) {
+      if (openSeq !== pdfOpenSeq || !pdfState.open) return;
+      showPdfError(err);
+    }
+  }
+
+  function initPdfPreviewEntry() {
+    if (messagesEl) {
+      messagesEl.addEventListener("click", (event) => {
+        const link = event.target instanceof Element ? event.target.closest(".pdf-citation") : null;
+        if (!link || !messagesEl.contains(link)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const path = link.dataset.pdfPath || "";
+        const parsed = Number.parseInt(link.dataset.pdfPage || "1", 10);
+        const page = Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+        const msgWrap = link.closest("[data-session-id]");
+        const sid = (msgWrap && msgWrap.dataset.sessionId) || currentSessionId || activeSessionId || "";
+        if (path) openPdfPreview({ path, page, sessionId: sid });
+      });
+    }
+    window.addEventListener("resize", () => {
+      if (pdfViewerBuilt) syncPdfViewerLayout();
+    });
+    window.openPdfPreview = openPdfPreview;
+    window.closePdfPreview = closePdfPreview;
   }
 
   function addUserMessage(text, timestamp, attachments = null) {
@@ -3235,6 +3663,7 @@
   }
 
   function resetChatViewState() {
+    closePdfPreview();
     taskId = null;
     turnHasOutput = false;
     clearStreamingMessages();
@@ -3736,6 +4165,7 @@
     const initStatus = call.status || "running";
     wrapper.className = `tool step-row status-${initStatus} no-body`;
     wrapper.dataset.callId = call.tool_call_id || "";
+    wrapper.dataset.sessionId = currentSessionId || activeSessionId || "";
     const iconName = toolIconName(call.name);
     wrapper.innerHTML = `
       <div class="tool-head">
@@ -3849,6 +4279,32 @@
       cardImages.forEach((imgItem) => {
         wrapper.insertBefore(buildToolImageStrip(imgItem), bodyWrap);
       });
+    }
+    wrapper.querySelectorAll(".pdf-preview-btn").forEach((el) => el.remove());
+    if (payload.name === "read_file" && payload.data && payload.data.kind === "pdf") {
+      const pdfPath = payload.data.path || (payload.arguments && payload.arguments.path) || "";
+      if (pdfPath) {
+        if (!wrapper.dataset.sessionId) {
+          wrapper.dataset.sessionId = currentSessionId || activeSessionId || "";
+        }
+        const previewBtn = document.createElement("button");
+        previewBtn.type = "button";
+        previewBtn.className = "pdf-preview-btn";
+        previewBtn.textContent = "预览";
+        previewBtn.title = `预览 PDF：${pdfPath}`;
+        previewBtn.addEventListener("click", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          openPdfPreview({
+            path: pdfPath,
+            page: 1,
+            sessionId: wrapper.dataset.sessionId || currentSessionId || activeSessionId || "",
+          });
+        });
+        const mainRow = wrapper.querySelector(".tool-main");
+        const caret = wrapper.querySelector(".tool-caret");
+        if (mainRow) mainRow.insertBefore(previewBtn, caret || null);
+      }
     }
     scrollBottom(wasNearBottom);
     toolCards.delete(key);
@@ -6990,6 +7446,7 @@
   }
 
   function bindEvents() {
+    initPdfPreviewEntry();
     sendBtn.addEventListener("click", submitTask);
     stopBtn.addEventListener("click", stopTask);
     newTaskBtn.addEventListener("click", () => newSession());
