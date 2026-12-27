@@ -5486,7 +5486,12 @@
         groupEl.className = "tool-group";
         const heading = document.createElement("div");
         heading.className = "tool-group-title";
-        heading.textContent = `${titleText} · ${items.length}`;
+        const titleLabel = document.createElement("span");
+        titleLabel.textContent = titleText;
+        const countBadge = document.createElement("span");
+        countBadge.className = "tool-group-count";
+        countBadge.textContent = String(items.length);
+        heading.append(titleLabel, countBadge);
         groupEl.appendChild(heading);
         items.forEach((tool) => {
           const row = document.createElement("div");
