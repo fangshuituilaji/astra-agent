@@ -71,7 +71,7 @@
 
 1. **本机验证与合并**：功能分支完成后，在当前电脑完成聚焦测试与本机原生环境真实交互验证（优先用源码/预览环境验证），并在 Worktree 分支提交推送。随后在主目录拉取并 `git merge` 合回主分支（合并冲突由当前电脑解决，确保不破坏任一任务已确认或测试锁定的 Q/D 规则），并直接推送主分支到远端。
 2. **合并后全量回归**：在合并后的主目录执行全量回归测试（Windows：`.venv\Scripts\python.exe -m unittest discover -s tests -q`；Mac：`.venv/bin/python -m unittest discover -s tests -q`）。涉及前端或桌面交互时先在源码运行做真实页面/窗口交互验证。
-3. **默认打包安装包交付（用户实测的默认方式）**：凡涉及用户可见功能或界面改动的任务，全量回归通过后**默认在本机主目录构建安装包交付给用户实测**（不再等“正式发版”才打包，也不以源码服务入口代替安装包）：在主目录更新 `app/__init__.py` 的 `__version__`（patch 版本号递增，**不更新任何 `docs/` 公共文档**），用虚拟环境 Python 执行 `tools/build_installer.py`（Windows：`.venv\Scripts\python.exe tools/build_installer.py`；Mac：`.venv/bin/python tools/build_installer.py`）。若 `dist/Astra-update.json` 存在且版本与新版不一致，先按惯例备份为 `dist/Astra-update.v<旧版本>.json.bak` 再构建。完成后向用户提供**安装包路径 + 3–5 步验收清单 + 本次实际生效的 Q/D 清单**，交由用户安装实测。仅纯后端内部逻辑/测试/文档改动可不做安装包、只汇报自动验证结果。
+3. **默认打包安装包交付（用户实测的默认方式）**：凡涉及用户可见功能或界面改动的任务，全量回归通过后**默认在本机主目录构建安装包交付给用户实测**（不再等“正式发版”才打包，也不以源码服务入口代替安装包）：在主目录更新 `app/__init__.py` 的 `__version__`（patch 版本号递增，**不更新任何 `docs/` 公共文档**），用虚拟环境 Python 执行 `tools/build_installer.py`（Windows：`.venv\Scripts\python.exe tools/build_installer.py`；Mac：`.venv/bin/python tools/build_installer.py`）。若 `dist/Astra-update.json` 存在且版本与新版不一致，先备份为 `dist/Astra-update.v<旧版本>.json.bak` 并移走原 `Astra-update.json`（清单生成器要求原文件不存在或版本一致），再构建。完成后向用户提供**安装包路径 + 3–5 步验收清单 + 本次实际生效的 Q/D 清单**，交由用户安装实测。仅纯后端内部逻辑/测试/文档改动可不做安装包、只汇报自动验证结果。
 4. **安装包冒烟**：打包后如本机可自动验证安装包或产物内容，先做基础产物校验；用户安装后做冒烟确认。
 
 ### 6. 验收后清理收口
