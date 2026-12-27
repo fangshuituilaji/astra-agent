@@ -520,6 +520,17 @@ class SettingsShellStaticTests(unittest.TestCase):
         self.assertEqual(rules.get(".tools-modal .claude-switch:checked", {}).get("background"), "var(--accent)")
         self.assertEqual(rules.get(".tools-modal .mcp-action-btn.primary", {}).get("background"), "var(--ink)")
 
+    def test_tool_group_title_style_exists_and_tool_code_style_kept(self):
+        rules = _base_css_rules()
+        self.assertTrue(
+            _find_rule(rules, ".tool-group-title"),
+            "styles.css 缺少 .tool-group-title 分组标题样式规则",
+        )
+        self.assertTrue(
+            _find_rule(rules, ".tool-row", "code"),
+            "styles.css 必须保留 .tool-row code 工具名样式",
+        )
+
 
 class SettingsNavigationRuntimeTests(unittest.TestCase):
     def test_navigation_groups_switch_panels_and_preserve_unsaved_drafts(self):
@@ -550,11 +561,11 @@ class SettingsNavigationRuntimeTests(unittest.TestCase):
             const toolRows = Array.from(h.doc.querySelectorAll("#toolList .tool-row"));
             h.assert.deepStrictEqual(
               toolRows.map((row) => row.querySelector("code").textContent),
-              ["read_file", "write_file", "web_search", "fetch_url", "grep", "glob", "patch_file"],
+              ["read_file", "write_file", "grep", "glob", "patch_file", "web_search", "fetch_url"],
             );
             h.assert.ok(toolRows[0].textContent.includes("读取文件/图片"));
-            h.assert.ok(toolRows[2].textContent.includes("网页搜索"));
-            h.assert.ok(toolRows[4].textContent.includes("内容检索"));
+            h.assert.ok(toolRows[5].textContent.includes("网页搜索"));
+            h.assert.ok(toolRows[2].textContent.includes("内容检索"));
             h.assert.ok(h.doc.getElementById("securityNote").textContent.includes("127.0.0.1"));
 
             h.clickElement(btn("web"));
@@ -809,7 +820,7 @@ class SettingsNavigationRuntimeTests(unittest.TestCase):
             h.assert.strictEqual(securityNote.textContent, autoNote, "安全提示继续展示工作目录边界说明");
             h.assert.strictEqual(securityNote.hidden, false);
             h.assert.strictEqual(h.doc.getElementById("toolsTabBuiltin").hidden, false, "确认后设置仍停留在内置工具面板");
-            h.assert.strictEqual(h.doc.getElementById("toolList").children.length, 3);
+            h.assert.strictEqual(h.doc.querySelectorAll("#toolList .tool-row").length, 3);
             h.assert.strictEqual(h.doc.getElementById("toolsModalWorkspace").textContent, "C:/demo/workspace");
 
             h.clickElement(autoBtn);
@@ -825,6 +836,182 @@ class SettingsNavigationRuntimeTests(unittest.TestCase):
                     {"name": "web_search", "description": "搜索"},
                 ],
             ),
+        )
+
+    def test_builtin_tools_render_fixed_category_groups_with_counts_order_and_fallback_last(self):
+        run_app_js_scenario(
+            """
+            const expectedGroups = [
+              { title: "文件与检索", names: ["patch_file", "read_file", "glob", "write_file", "list_files", "grep"] },
+              { title: "命令执行", names: ["stop_command", "run_command", "command_status"] },
+              { title: "子 Agent", names: ["subagent_status", "run_subagent", "stop_subagent"] },
+              { title: "技能与 MCP 资源", names: ["read_skill_resource", "load_skill", "mcp_read_resource", "mcp_list_resources"] },
+              { title: "联网工具", names: ["fetch_url", "web_search"] },
+              { title: "MCP / 其他工具", names: ["mcp__github__create_issue", "custom_mystery_tool"] },
+            ];
+
+            h.clickElement(h.doc.getElementById("openToolsBtn"));
+            await h.flushMicrotasks(12);
+
+            const list = h.doc.getElementById("toolList");
+            h.assert.strictEqual(h.doc.getElementById("toolTotal").textContent, "20 个");
+
+            const groups = Array.from(list.querySelectorAll(".tool-group"));
+            h.assert.strictEqual(groups.length, 6, "应只渲染 6 个非空分组容器");
+            h.assert.strictEqual(list.children.length, groups.length, "#toolList 直接子元素必须全部为分组容器");
+            h.assert.ok(Array.from(list.children).every((el) => el.classList.contains("tool-group")));
+
+            const allNames = [];
+            expectedGroups.forEach((spec, index) => {
+              const group = groups[index];
+              const titles = group.querySelectorAll(".tool-group-title");
+              h.assert.strictEqual(titles.length, 1, spec.title + " 必须包含唯一分组标题");
+              const title = titles[0];
+              h.assert.notStrictEqual(title.tagName, "BUTTON", "分组标题不可为 <button>（不可折叠）");
+              h.assert.strictEqual(title.getAttribute("aria-expanded"), null, "分组标题不得带 aria-expanded 折叠属性");
+              h.assert.ok(title.textContent.includes(spec.title), `标题缺少分类名 ${spec.title}，实际：${title.textContent}`);
+              h.assert.ok(title.textContent.includes(String(spec.names.length)), `标题缺少数量 ${spec.names.length}，实际：${title.textContent}`);
+
+              const rows = Array.from(group.querySelectorAll(".tool-row"));
+              h.assert.strictEqual(rows.length, spec.names.length, `${spec.title} 行数不符`);
+              const names = rows.map((row) => row.querySelector("code") && row.querySelector("code").textContent);
+              h.assert.deepStrictEqual(names, spec.names, `${spec.title} 组内工具顺序或成员不符`);
+
+              rows.forEach((row) => {
+                h.assert.ok(row.querySelector("code"), "每行 .tool-row 必须含 <code>");
+                const label = row.querySelector("span");
+                h.assert.ok(label, "每行 .tool-row 必须含中文说明 <span>");
+                h.assert.strictEqual(row.closest(".tool-group"), group, ".tool-row 必须归属于所在分组");
+              });
+              allNames.push(...names);
+            });
+
+            h.assert.strictEqual(allNames.length, 20, "分组内工具总数必须等于输入工具数（含未知工具）");
+            h.assert.strictEqual(new Set(allNames).size, 20, "工具不得重复渲染");
+            const allRowNames = Array.from(list.querySelectorAll(".tool-row")).map((row) => row.querySelector("code").textContent);
+            h.assert.deepStrictEqual(allRowNames.slice().sort(), allNames.slice().sort(), "所有工具必须位于分组内且不遗漏");
+
+            const labelOf = (name) => {
+              const row = Array.from(list.querySelectorAll(".tool-row"))
+                .find((el) => el.querySelector("code").textContent === name);
+              return row.querySelector("span").textContent;
+            };
+            h.assert.ok(labelOf("read_file").includes("读取文件/图片"), labelOf("read_file"));
+            h.assert.ok(labelOf("mcp_list_resources").includes("列举 MCP 资源"), labelOf("mcp_list_resources"));
+            h.assert.ok(labelOf("mcp__github__create_issue").includes("创建 GitHub 议题"), labelOf("mcp__github__create_issue"));
+            h.assert.ok(labelOf("custom_mystery_tool").includes("自定义外部工具说明"), labelOf("custom_mystery_tool"));
+            """,
+            initial_state=_base_state(
+                tools=[
+                    {"name": "mcp__github__create_issue", "description": "创建 GitHub 议题"},
+                    {"name": "patch_file", "description": "按片段替换修改文件"},
+                    {"name": "stop_command", "description": "停止后台命令"},
+                    {"name": "subagent_status", "description": "查询子 Agent 状态"},
+                    {"name": "read_skill_resource", "description": "读取技能资源"},
+                    {"name": "fetch_url", "description": "抓取网页正文"},
+                    {"name": "custom_mystery_tool", "description": "自定义外部工具说明"},
+                    {"name": "read_file", "description": "读取工作目录内的文本文件"},
+                    {"name": "glob", "description": "按模式匹配文件"},
+                    {"name": "write_file", "description": "写入文本文件"},
+                    {"name": "list_files", "description": "列出目录"},
+                    {"name": "grep", "description": "在文件中检索文本"},
+                    {"name": "run_command", "description": "执行命令"},
+                    {"name": "command_status", "description": "后台命令状态"},
+                    {"name": "run_subagent", "description": "调用子 Agent"},
+                    {"name": "stop_subagent", "description": "停止子 Agent"},
+                    {"name": "load_skill", "description": "加载技能"},
+                    {"name": "mcp_read_resource", "description": "读取 MCP 资源"},
+                    {"name": "mcp_list_resources", "description": "列举 MCP 资源"},
+                    {"name": "web_search", "description": "通过搜索引擎搜索网页"},
+                ],
+            ),
+        )
+
+    def test_builtin_tools_only_render_non_empty_groups_and_omit_empty_fallback(self):
+        run_app_js_scenario(
+            """
+            h.clickElement(h.doc.getElementById("openToolsBtn"));
+            await h.flushMicrotasks(12);
+
+            const list = h.doc.getElementById("toolList");
+            const groups = Array.from(list.querySelectorAll(".tool-group"));
+            h.assert.strictEqual(groups.length, 2, "空分类与空兜底组不得渲染");
+            h.assert.strictEqual(h.doc.getElementById("toolTotal").textContent, "3 个");
+
+            const titles = groups.map((group) => {
+              const title = group.querySelector(".tool-group-title");
+              h.assert.ok(title, "每个非空分组必须有 .tool-group-title");
+              h.assert.notStrictEqual(title.tagName, "BUTTON");
+              h.assert.strictEqual(title.getAttribute("aria-expanded"), null);
+              h.assert.ok(group.querySelectorAll(".tool-row").length > 0, "分组容器不得为空");
+              return title.textContent;
+            });
+            h.assert.ok(titles[0].includes("文件与检索") && titles[0].includes("2"), titles[0]);
+            h.assert.ok(titles[1].includes("联网工具") && titles[1].includes("1"), titles[1]);
+
+            const namesInGroup = (group) => Array.from(group.querySelectorAll(".tool-row")).map((row) => row.querySelector("code").textContent);
+            h.assert.deepStrictEqual(namesInGroup(groups[0]), ["write_file", "read_file"]);
+            h.assert.deepStrictEqual(namesInGroup(groups[1]), ["web_search"]);
+
+            for (const absent of ["命令执行", "子 Agent", "技能与 MCP 资源", "MCP / 其他工具"]) {
+              h.assert.ok(!list.textContent.includes(absent), `空分组标题不应出现：${absent}`);
+            }
+            """,
+            initial_state=_base_state(
+                tools=[
+                    {"name": "web_search", "description": "搜索网页"},
+                    {"name": "write_file", "description": "写入文件"},
+                    {"name": "read_file", "description": "读取文件"},
+                ],
+            ),
+        )
+
+    def test_builtin_tools_only_unknown_tools_render_single_fallback_group(self):
+        run_app_js_scenario(
+            """
+            h.clickElement(h.doc.getElementById("openToolsBtn"));
+            await h.flushMicrotasks(12);
+
+            const list = h.doc.getElementById("toolList");
+            const groups = Array.from(list.querySelectorAll(".tool-group"));
+            h.assert.strictEqual(groups.length, 1, "仅未知工具时只渲染兜底分组");
+            const title = groups[0].querySelector(".tool-group-title");
+            h.assert.ok(title, "兜底分组必须有标题");
+            h.assert.ok(title.textContent.includes("MCP / 其他工具"), title.textContent);
+            h.assert.ok(title.textContent.includes("1"), title.textContent);
+            h.assert.deepStrictEqual(
+              Array.from(groups[0].querySelectorAll(".tool-row")).map((row) => row.querySelector("code").textContent),
+              ["mcp__github__create_issue"],
+            );
+            h.assert.strictEqual(h.doc.getElementById("toolTotal").textContent, "1 个");
+            for (const absent of ["文件与检索", "命令执行", "子 Agent", "技能与 MCP 资源", "联网工具"]) {
+              h.assert.ok(!list.textContent.includes(absent), `已知空分组标题不应出现：${absent}`);
+            }
+            """,
+            initial_state=_base_state(
+                tools=[
+                    {"name": "mcp__github__create_issue", "description": "创建 GitHub 议题"},
+                ],
+            ),
+        )
+
+    def test_builtin_tools_empty_state_renders_no_groups_titles_or_rows(self):
+        run_app_js_scenario(
+            """
+            h.clickElement(h.doc.getElementById("openToolsBtn"));
+            await h.flushMicrotasks(12);
+
+            const list = h.doc.getElementById("toolList");
+            h.assert.strictEqual(list.querySelectorAll(".tool-row").length, 0);
+            h.assert.strictEqual(list.querySelectorAll(".tool-group").length, 0);
+            h.assert.strictEqual(list.querySelectorAll(".tool-group-title").length, 0);
+            h.assert.strictEqual(list.children.length, 0, "空工具列表不应产生分组容器");
+            h.assert.strictEqual(h.doc.getElementById("toolTotal").textContent, "0 个");
+            for (const absent of ["文件与检索", "命令执行", "子 Agent", "技能与 MCP 资源", "联网工具", "MCP / 其他工具"]) {
+              h.assert.ok(!list.textContent.includes(absent), `空状态不应出现分组标题：${absent}`);
+            }
+            """,
+            initial_state=_base_state(tools=[]),
         )
 
     def test_compaction_panel_toggle_modes_presets_and_preview_still_work(self):

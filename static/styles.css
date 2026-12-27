@@ -3792,6 +3792,14 @@ kbd {
   margin-top: 6px;
 }
 
+.tool-group + .tool-group { margin-top: 14px; }
+.tool-group-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+  padding: 8px 0 2px;
+  letter-spacing: 0.01em;
+}
 .tool-row {
   display: flex;
   align-items: baseline;
