@@ -950,7 +950,7 @@ READ_FILE_SPEC = ToolSpec(
         f"{DEFAULT_READ_LINE_LIMIT} 行，未传时从第 1 行读取至 {MAX_READ_BYTES} 字节上限），"
         "可选 numbered_content（cat -n 风格，content 始终为纯原文）。"
         "PDF 按物理页处理：默认概览返回 toc 书签、sections 虚拟章节和第 1 页正文；"
-        "可用 pages（如 3-8 或 1,3,5-7）按页精读、query 关键词检索、render=true 渲染页面图像（单次最多 3 页）。"
+        "可用 pages（如 3-8 或 1,3,5-7）按页精读（正文在 content 返回）、query 关键词检索、render=true 渲染页面图像并同时返回正文（单次最多 3 页）。"
         "图片与 PDF 均忽略行号参数；引用 PDF 内容请使用返回提示中的物理页码格式 [引用文字](pdf:路径#page=N)，其中 N 取自 [p.N] 页码标记。"
     ),
     args_model=ReadFileArgs,
