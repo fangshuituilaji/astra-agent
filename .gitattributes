@@ -1,0 +1,2 @@
+*.bcmap binary
+static/vendor/pdfjs/** -text
